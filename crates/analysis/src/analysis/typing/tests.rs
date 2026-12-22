@@ -2056,6 +2056,35 @@ fn a_call_result_returned_beside_a_constant_keeps_its_width() {
     assert!(ir.ret_type.is_32_bit_int());
 }
 
+#[test]
+fn a_value_computed_from_the_call_just_before_the_return_keeps_its_width() {
+    let saved = vlk_ir::ir::VARIABLE_BASE;
+    let result = || Expr::reg(saved, 64);
+    let next = || Expr::bin(BinOp::Add, result(), Expr::Const(1));
+    let low = Expr::bin(BinOp::And, next(), Expr::Const(0xffff_ffff));
+    for (name, value, bits) in [
+        ("the next number", next(), 64),
+        (
+            "twice the result",
+            Expr::bin(BinOp::Mul, result(), Expr::Const(2)),
+            64,
+        ),
+        ("the low word of the next number", low, 32),
+        ("a constant", Expr::Const(1), 32),
+    ] {
+        let mut ir = call_width_case(|ir| {
+            ir.ret_type = CType::U64;
+            ir.blocks[0].stmts[1] = Stmt::Ret { value, at: None };
+        });
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        assert_eq!(
+            ir.ret_type.integer().map(|(bits, _)| bits),
+            Some(bits),
+            "{name}"
+        );
+    }
+}
+
 /// The address of a string is returned whole though it fits 32 bits, and a
 /// number of the same size is not.
 #[test]

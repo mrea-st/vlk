@@ -498,7 +498,6 @@ impl<'shared> Globals<'shared> {
                 format!(
                     "extern {}; /* address: 0x{address:x} */\n\n",
                     match self.ty(address) {
-                        Some(CType::Array(element)) => format!("{element} {name}[]"),
                         Some(ty) => super::declaration(ty, name),
                         None => name.clone(),
                     }
@@ -871,6 +870,29 @@ mod tests {
         assert!(code.contains("uint8_t *"), "{code}");
         assert!(code.contains("float *"), "{code}");
         assert!(code.contains("+ 1"), "{code}");
+    }
+
+    #[test]
+    fn an_array_of_pointers_to_functions_is_declared_around_its_name() {
+        let symbols = super::super::Symbols {
+            data: FxHashMap::from_iter([(0x1000, "handlers".to_owned())]),
+            ..Default::default()
+        };
+        let mut globals = Globals::new(&symbols, [], []);
+        let handler = CType::pointer_to(CType::Function {
+            params: vec![CType::Named("int".to_owned())],
+            ret: Box::new(CType::Named("int".to_owned())),
+            variadic: false,
+            convention: vlk_types::types::Convention::Cdecl,
+        });
+        globals
+            .types
+            .insert(0x1000, CType::Array(Box::new(handler)));
+        assert_eq!(globals.object_pointer(0x1000).as_deref(), Some("handlers"));
+        assert_eq!(
+            globals.object_declarations("handlers[1](2)"),
+            "extern int (*handlers[])(int); /* address: 0x1000 */\n\n"
+        );
     }
 
     #[test]

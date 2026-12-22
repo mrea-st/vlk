@@ -52,6 +52,13 @@ pub(super) fn properties(image: &Image, addr: u64) -> (Convention, Option<u16>) 
     }) else {
         return (named.unwrap_or(Convention::Cdecl), None);
     };
+    // The code may read or push a register that holds no parameter.
+    let inputs = declared_registers(image)
+        .get(&addr)
+        .map_or(inputs, |registers| {
+            let bits = |dwarf: u32, bits: u16| if registers >> dwarf & 1 != 0 { bits } else { 0 };
+            ((bits(1, ECX) | bits(2, EDX)) >> 4) as u8
+        });
     let convention = named.unwrap_or_else(|| match inputs {
         _ if registers() => Convention::Regparm,
         mask if mask & 0xf0 != 0 => Convention::Fastcall,
@@ -60,6 +67,12 @@ pub(super) fn properties(image: &Image, addr: u64) -> (Convention, Option<u16>) 
         _ => Convention::Cdecl,
     });
     (convention, cleanup)
+}
+
+fn declared_registers(image: &Image) -> &FxHashMap<u64, u32> {
+    image
+        .i386_declared_registers
+        .get_or_init(|| vlk_loader::loader::dwarf::entry_registers(image))
 }
 
 /// The convention a decorated name tells.
@@ -311,10 +324,10 @@ fn flow_in(bytes: &[u8], addr: u64, relocated: impl Fn(u64) -> Option<u64>) -> F
 
 /// The functions that take their first argument in eax. The debug
 /// information tells it of a parameter in a register on entry. Without it,
-/// the function reads eax as its caller left it, no other module can call it,
-/// and each caller known sets eax, or takes it from its own caller in turn.
-/// A push may only move the stack pointer: it counts as reading eax where a
-/// caller sets eax and has no other use for the value.
+/// the function reads eax as its caller left it, and each caller known sets
+/// eax, or takes it from its own caller in turn. A push may only move the
+/// stack pointer: it counts as reading eax where no other module can call the
+/// function and a caller sets eax and has no other use for the value.
 fn register_callees(image: &Image) -> FxHashSet<u64> {
     let flows: FxHashMap<u64, Flow> = image
         .functions
@@ -325,29 +338,37 @@ fn register_callees(image: &Image) -> FxHashSet<u64> {
         })
         .filter_map(|function| Some((function.addr, flow(image, function.addr, function.size?)?)))
         .collect();
+    let undecided = |addr| {
+        image.entry != Some(addr)
+            && image
+                .functions
+                .get(&addr)
+                .is_some_and(|function| named_convention(function).is_none())
+    };
     solve(
         &flows,
+        undecided,
         |addr| {
             image.functions.get(&addr).is_some_and(|function| {
                 !function
                     .sources
                     .iter()
                     .any(|source| matches!(source, NameSource::Entry | NameSource::Dynamic))
-                    && image.entry != Some(addr)
                     && !image.global_functions.contains(&addr)
-                    && named_convention(function).is_none()
             })
         },
-        &vlk_loader::loader::dwarf::entry_registers(image),
+        declared_registers(image),
     )
 }
 
-/// `local` tells whether only the callers in `flows` can call a function,
+/// `undecided` tells whether nothing but its code says how a function is
+/// called, `only_known_callers` whether all its callers are in `flows`,
 /// `declared` the registers debug information has parameters in on entry, by
 /// the DWARF numbers, of which eax's is zero.
 fn solve(
     flows: &FxHashMap<u64, Flow>,
-    local: impl Fn(u64) -> bool,
+    undecided: impl Fn(u64) -> bool,
+    only_known_callers: impl Fn(u64) -> bool,
     declared: &FxHashMap<u64, u32>,
 ) -> FxHashSet<u64> {
     let mut callers: FxHashMap<u64, Vec<(u64, State)>> = FxHashMap::default();
@@ -359,15 +380,18 @@ fn solve(
                 .push((*caller, site.state));
         }
     }
+    let local = |addr| undecided(addr) && only_known_callers(addr);
     let seed = |addr: u64, flow: &Flow| {
         if let Some(registers) = declared.get(&addr) {
             return registers & 1 != 0;
         }
-        let Some(callers) = callers.get(&addr).filter(|_| local(addr)) else {
-            return false;
+        let set_for_it = || {
+            local(addr)
+                && callers
+                    .get(&addr)
+                    .is_some_and(|callers| callers.iter().any(|(_, state)| state.unread & EAX != 0))
         };
-        flow.reads & EAX != 0
-            || (flow.pushed & EAX != 0 && callers.iter().any(|(_, state)| state.unread & EAX != 0))
+        undecided(addr) && (flow.reads & EAX != 0 || flow.pushed & EAX != 0 && set_for_it())
     };
     let seeds: Vec<u64> = flows
         .iter()

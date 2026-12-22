@@ -270,7 +270,7 @@ pub fn wide(ty: &CType) -> bool {
     ty.integer().is_some_and(|(bits, _)| bits == 64)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Location {
     Register(u16),
     Stack(i64),
@@ -338,13 +338,14 @@ fn call_locations(
     abi: vlk_base::target::FloatAbi,
     params: &[CType],
 ) -> Option<Vec<(Location, bool)>> {
-    let locations = locations(image.isa, convention, abi, params)?;
+    let removed = target.and_then(|target| super::callee_cleanup(image, target));
+    let locations = locations(image.isa, convention, abi, params, removed)?;
     let caller_may_remove = match convention {
         Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => false,
         Convention::Regparm => true,
         _ => return Some(locations),
     };
-    if let Some(removed) = target.and_then(|target| super::callee_cleanup(image, target))
+    if let Some(removed) = removed
         && stack_bytes(&locations) != removed
         && !(caller_may_remove && removed == 0)
     {
@@ -391,7 +392,7 @@ pub(crate) fn declared_places(
         return None;
     }
     let params: Vec<CType> = params.iter().map(|ty| passed_as(ty, abi)).collect();
-    let locations = locations(isa, convention, abi, &params)?;
+    let locations = locations(isa, convention, abi, &params, None)?;
     let removed = match convention {
         Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => {
             stack_bytes(&locations)
@@ -441,20 +442,56 @@ pub(crate) fn declared_call(
     Some(after)
 }
 
+/// The places of parameters of the types `params`, of a function that
+/// removes `removed` bytes from the stack where that is known.
+///
+/// i386 compilers differ in whether a word after a 64-bit value on the stack
+/// still takes a register. None where that matters and `removed` does not tell.
 pub(crate) fn locations(
     isa: Isa,
     convention: Convention,
     abi: vlk_base::target::FloatAbi,
     params: &[CType],
+    removed: Option<u16>,
 ) -> Option<Vec<(Location, bool)>> {
     let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
-    allocate(isa, convention, abi, &arguments, false, arguments.len())?
+    let places = |after_pair| -> Option<Vec<(Location, bool)>> {
+        allocate_with(
+            isa,
+            convention,
+            abi,
+            &arguments,
+            false,
+            arguments.len(),
+            after_pair,
+        )?
         .into_iter()
         .map(|placed| match placed {
             Placed::Scalar(location, pair) => Some((location, pair)),
             Placed::Composite(_) => None,
         })
         .collect()
+    };
+    let register = places(AfterPair::Register)?;
+    if isa != Isa::I386 {
+        return Some(register);
+    }
+    let stack = places(AfterPair::Stack)?;
+    if register == stack {
+        return Some(register);
+    }
+    [register, stack]
+        .into_iter()
+        .find(|places| Some(stack_bytes(places)) == removed)
+}
+
+/// Where a word goes that follows a 64-bit value on the stack while an i386
+/// convention has registers left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterPair {
+    Register,
+    Stack,
+    Unknown,
 }
 
 /// A structure, union or array passed by value: its size, its alignment,
@@ -508,6 +545,26 @@ pub(crate) fn allocate(
     arguments: &[Argument<'_>],
     hidden_result: bool,
     named: usize,
+) -> Option<Vec<Placed>> {
+    allocate_with(
+        isa,
+        convention,
+        abi,
+        arguments,
+        hidden_result,
+        named,
+        AfterPair::Unknown,
+    )
+}
+
+fn allocate_with(
+    isa: Isa,
+    convention: Convention,
+    abi: vlk_base::target::FloatAbi,
+    arguments: &[Argument<'_>],
+    hidden_result: bool,
+    named: usize,
+    after_pair: AfterPair,
 ) -> Option<Vec<Placed>> {
     let registers = register_words(convention);
     let mut word = u16::from(hidden_result);
@@ -572,10 +629,18 @@ pub(crate) fn allocate(
             continue;
         }
         if word < registers {
-            // Compilers differ in whether a word after a 64-bit value on the
-            // stack still takes a register.
             if pair && isa == Isa::I386 && convention != Convention::Regparm {
-                return None;
+                match after_pair {
+                    AfterPair::Register => {}
+                    AfterPair::Stack => word = registers,
+                    AfterPair::Unknown => return None,
+                }
+                result.push(Placed::Scalar(
+                    Location::Stack(stack_first(isa) + i64::from(stack) * 4),
+                    pair,
+                ));
+                stack = stack.checked_add(words)?;
+                continue;
             }
             if pair && starts >> (word % 64) & 1 == 0 {
                 word += 1;
@@ -1469,7 +1534,7 @@ mod tests {
         abi: vlk_base::target::FloatAbi,
         params: &[CType],
     ) -> Vec<String> {
-        locations(isa, convention, abi, params)
+        locations(isa, convention, abi, params, None)
             .expect("scalar parameters have places")
             .into_iter()
             .map(|(location, pair)| match location {
@@ -1788,7 +1853,16 @@ mod tests {
         );
         for convention in [Convention::Fastcall, Convention::Thiscall] {
             let params = [wide.clone(), word.clone()];
-            assert!(locations(Isa::I386, convention, soft, &params).is_none());
+            let places = |removed| locations(Isa::I386, convention, soft, &params, removed);
+            let pair = (Location::Stack(4), true);
+            assert!(places(None).is_none());
+            assert!(places(Some(4)).is_none());
+            assert!(places(Some(8)) == Some(vec![pair, (Location::Register(1), false)]));
+            assert!(places(Some(12)) == Some(vec![pair, (Location::Stack(12), false)]));
+            assert_eq!(
+                placed(convention, &[wide.clone(), wide.clone()]),
+                ["sp+4", "sp+12"]
+            );
         }
     }
 

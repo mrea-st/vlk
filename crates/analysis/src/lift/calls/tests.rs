@@ -5,7 +5,7 @@ use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, RegRef, Stmt, Table};
 use vlk_loader::loader::{Image, Summary};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CallKind, Convention, Registers};
 
 const START: u64 = 0x1000;
 const CALLEE: u64 = 0x2000;
@@ -568,7 +568,7 @@ fn counted(isa: Isa, text: &[u8], set: &[usize]) -> Option<Vec<Expr>> {
     let registers = convention.arguments();
     let held = super::Held {
         set: set.iter().map(|position| registers[*position]).collect(),
-        entered: Default::default(),
+        ..Default::default()
     };
     super::count_further(&image, &|_| summary, &mut call, &held, |register| {
         (register == registers[0]).then_some(START + 64)
@@ -680,6 +680,7 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
         let held = super::Held {
             set: set.iter().copied().collect(),
             entered: entered.iter().copied().collect(),
+            ..Default::default()
         };
         super::count_further(&image, &|_| summary, &mut call, &held, |_| None);
         let Stmt::Call { args, .. } = call else {
@@ -721,4 +722,134 @@ fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
     // The ninth is on the stack.
     assert_eq!(placed(&"%f".repeat(8)).map(|args| args.len()), Some(9));
     assert_eq!(placed(&"%f".repeat(9)), None);
+}
+
+/// The arguments of the call to a function that takes `summary`, in blocks
+/// that run one after another.
+fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
+    let image = image(isa);
+    let summaries = |target| {
+        if target == CALLEE {
+            summary
+        } else {
+            Summary::default()
+        }
+    };
+    let convention = Convention::of(image.isa, image.format, false);
+    let mut blocks: Vec<_> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut stmts)| {
+            for stmt in &mut stmts {
+                if let Stmt::Call {
+                    target: Some(CALLEE),
+                    ..
+                } = stmt
+                {
+                    *stmt =
+                        super::placed_call(CallKind::Invoke, &image, &summaries, Some(CALLEE), 0);
+                }
+            }
+            vlk_ir::ir::Block {
+                start: START + 0x10 * index as u64,
+                stmts,
+            }
+        })
+        .collect();
+    super::count_formats(
+        &image,
+        &summaries,
+        convention,
+        &Rules::default(),
+        &Default::default(),
+        &mut blocks,
+    );
+    blocks
+        .into_iter()
+        .flat_map(|block| block.stmts)
+        .find_map(|stmt| match stmt {
+            Stmt::Call {
+                target: Some(CALLEE),
+                args,
+                ..
+            } => args,
+            _ => None,
+        })
+        .expect("a call with known arguments")
+}
+
+#[test]
+fn an_argument_the_callee_does_not_read_is_what_its_register_holds_for_it() {
+    let registers = Convention::SysV.arguments();
+    let callee = Summary {
+        arity: Some(2),
+        inputs: Some(Registers::from_iter([registers[0]])),
+        ..Default::default()
+    };
+    let declared = Summary {
+        declared: Some(registers[..2].iter().copied().collect()),
+        ..callee
+    };
+    let image = image(Isa::X86_64);
+    let call = || bare(CallKind::Invoke, &image, Some(CALLEE));
+    let other = || bare(CallKind::Invoke, &image, Some(0x3000));
+    let set = |position: usize| assign(registers[position], Expr::Const(8));
+    let used = |position: usize| assign(3, Expr::reg(registers[position], 64));
+    let second = |summary, blocks| {
+        let args = passed(Isa::X86_64, summary, blocks);
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], Expr::reg(registers[0], 64));
+        args[1].clone()
+    };
+    let (held, unset) = (Expr::reg(registers[1], 64), Expr::Const(0));
+    for summary in [callee, declared] {
+        assert_eq!(second(summary, vec![vec![set(1), call()]]), held);
+        assert_eq!(second(summary, vec![vec![set(1)], vec![call()]]), held);
+        assert_eq!(second(summary, vec![vec![call()]]), unset);
+        assert_eq!(second(summary, vec![vec![set(1), other(), call()]]), unset);
+        // The caller's own second parameter, or a register after its last.
+        assert_eq!(second(summary, vec![vec![used(1), call()]]), held);
+        assert_eq!(second(summary, vec![vec![used(2), call()]]), held);
+        assert_eq!(second(summary, vec![vec![used(0), call()]]), unset);
+        assert_eq!(second(summary, vec![vec![used(1), other(), call()]]), unset);
+    }
+    // A value the caller uses first may be none for the callee, unless its
+    // declaration has every caller set it.
+    let first = || vec![vec![set(1), used(1), call()]];
+    assert_eq!(second(callee, first()), unset);
+    assert_eq!(second(declared, first()), held);
+}
+
+#[test]
+fn a_general_register_keeps_its_place_where_no_float_takes_it() {
+    let registers = Convention::N64.arguments();
+    let floats = Convention::N64.float_arguments();
+    let args = passed(
+        Isa::Mips64,
+        Summary {
+            arity: Some(4),
+            floats: Some(1),
+            inputs: Some(Registers::from_iter([
+                floats[0],
+                registers[1],
+                registers[3],
+            ])),
+            ..Default::default()
+        },
+        vec![vec![bare(
+            CallKind::Invoke,
+            &image(Isa::Mips64),
+            Some(CALLEE),
+        )]],
+    );
+    assert_eq!(
+        args,
+        [
+            Expr::reg(registers[1], 64),
+            // Not read, but the caller's own: it hands on the one after it.
+            Expr::reg(registers[2], 64),
+            Expr::reg(registers[3], 64),
+            Expr::reg(floats[0], 64),
+        ]
+    );
 }

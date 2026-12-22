@@ -154,6 +154,7 @@ fn aggregate(
                         signed,
                         param: false,
                         integer: true,
+                        truth: false,
                     };
                     crate::render::expr::print_declared_value(value, ctx, Some(declared)).text
                 } else {
@@ -183,6 +184,43 @@ fn aggregate(
         words.len(),
         crate::render::declaration(ty, "value"),
         words.join(", ")
+    )
+}
+
+/// The structure `ty` that a callee shown to take one on the stack is passed
+/// in the register-wide `words`. A member of another type than its word takes
+/// the bits of it.
+pub(super) fn gathered(ty: &CType, words: &[Expr], ctx: &Ctx<'_>) -> String {
+    let bytes = vlk_arch::arch::pointer_bytes(ctx.isa);
+    let bits = u32::from(bytes) * 8;
+    let integer = crate::render::expr::Declared {
+        bits,
+        signed: true,
+        param: false,
+        integer: true,
+        truth: false,
+    };
+    let values: Vec<_> = words
+        .iter()
+        .map(|word| crate::render::expr::print_declared_value(word, ctx, Some(integer)).text)
+        .collect();
+    let values = values.join(", ");
+    let whole = |field: &CType| {
+        !field.is_pointer() && field.integer().is_some_and(|(width, _)| width == bits)
+    };
+    let one_by_one = ctx.ir.structures.iter().any(|structure| {
+        matches!(ty, CType::Named(name) if name.strip_prefix("struct ") == Some(&structure.name))
+            && structure.fields.len() == words.len()
+            && structure.fields.iter().all(|(_, field)| whole(field))
+    });
+    if one_by_one {
+        return format!("({ty}){{ {values} }}");
+    }
+    format!(
+        "((union {{ {} words[{}]; {}; }}){{ .words = {{ {values} }} }}).value",
+        type_of(bytes, false),
+        words.len(),
+        crate::render::declaration(ty, "value"),
     )
 }
 

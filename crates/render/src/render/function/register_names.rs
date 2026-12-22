@@ -424,6 +424,11 @@ pub(super) fn function_reservations(
     if let Some(logical) = logical {
         reserved.extend(logical.reserved_names());
     }
+    reserved.push(vlk_ir::ir::reg_name(
+        ir.isa,
+        vlk_arch::arch::stack_pointer(ir.isa),
+        64,
+    ));
     reserved.push(sanitize(
         &symbols
             .functions

@@ -15,6 +15,25 @@ pub(super) struct Plan {
     pub result: String,
 }
 
+impl Plan {
+    pub fn start(&self, ctx: &Ctx<'_>) -> String {
+        let last = ctx
+            .interface
+            .params
+            .last()
+            .map_or(&self.last, |param| &param.name);
+        format!("va_start({}, {last});", self.name)
+    }
+}
+
+/// A `va_start` past the first, which the function's declarations have.
+pub(super) fn restart(start: vlk_ir::ir::va_list::Start, ctx: &Ctx<'_>) -> String {
+    match ctx.variadic {
+        Some(plan) if start.again => format!("va_end({});\n{}", plan.name, plan.start(ctx)),
+        _ => String::new(),
+    }
+}
+
 /// What recovery takes from the program, when the C the function prints can
 /// use the names of the argument list macros.
 pub(super) fn facts<'a>(
@@ -79,6 +98,23 @@ pub(super) fn is_structure(ir: &FunctionIr, symbols: &Symbols) -> bool {
         Convention::Aapcs32 => true,
         Convention::Aapcs64 => symbols.target_format != Some(vlk_base::target::Format::MachO),
         _ => false,
+    }
+}
+
+pub(super) fn list_name(ctx: &Ctx<'_>) -> String {
+    ctx.variadic
+        .map_or_else(|| "varargs".to_owned(), |plan| plan.name.clone())
+}
+
+/// The address a call that takes the list gets, which a list that is a
+/// pointer holds.
+pub(super) fn address(ctx: &Ctx<'_>) -> String {
+    let bits = u32::from(vlk_arch::arch::pointer_bytes(ctx.isa)) * 8;
+    let name = list_name(ctx);
+    if is_structure(ctx.ir, ctx.symbols) {
+        format!("*(uint{bits}_t *)&{name}")
+    } else {
+        format!("(uint{bits}_t){name}")
     }
 }
 
@@ -182,10 +218,13 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
     let [dest] = outputs.as_slice() else {
         return None;
     };
+    // C leaves open whether a call's `va_arg` argument comes before the list
+    // itself is handed over.
     if arg.float
         || !ctx.read_once.contains(&dest.index)
         || !matches!(next, Node::Stmt(next)
-            if vlk_ir::ir::visit::statement_reads_register(next, dest.index))
+            if vlk_ir::ir::visit::statement_reads_register(next, dest.index)
+                && !next.operands().into_iter().any(vlk_ir::ir::va_list::is_list))
     {
         return None;
     }

@@ -1032,6 +1032,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         first: 1,
         floats: 8,
         guarded: true,
+        again: false,
     };
     same(
         &original,
@@ -1077,6 +1078,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         first: 1,
         floats: 8,
         guarded: false,
+        again: false,
     };
     same(
         &original,
@@ -1117,6 +1119,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         first: 1,
         floats: 8,
         guarded: true,
+        again: false,
     };
     same(
         &original,
@@ -1141,6 +1144,7 @@ fn each_va_start_does_what_the_sequence_it_replaces_does() {
         first: 1,
         floats: 0,
         guarded: false,
+        again: false,
     };
     same(
         &original,
@@ -1440,7 +1444,19 @@ fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
 /// The splits of `ir`, whose arguments past the parameters start at 16.
 fn splits(ir: &FunctionIr, declared: bool) -> Vec<FunctionIr> {
     let layout = Layout::Pointer { area: 16, word: 8 };
-    split_setups(ir, layout, declared, LIST, &mut FxHashSet::default())
+    let facts = Facts {
+        format: None,
+        declared_variadic: declared,
+        takes_list: &|_| None,
+    };
+    split_setups(
+        ir,
+        layout,
+        &facts,
+        declared,
+        LIST,
+        &mut FxHashSet::default(),
+    )
 }
 
 fn uses_arguments(ir: &FunctionIr) -> bool {
@@ -1512,11 +1528,112 @@ fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
         .count();
     assert_eq!(moves, 3);
     // Only a declaration tells them from parameters on the stack, and a list
-    // reads neither the second alone nor one of them again.
+    // does not read the second alone, or before the first.
     assert!(splits(&ir, false).is_empty());
-    for offsets in [&[24][..], &[24, 16], &[16, 16]] {
+    for offsets in [&[24][..], &[24, 16]] {
         assert!(splits(&reading(offsets), true).is_empty(), "{offsets:?}");
     }
+    // One read again is read from the list once.
+    let ir = reading(&[16, 16]);
+    let [split] = splits(&ir, true).try_into().expect("a list");
+    let stores = split
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+        .count();
+    assert_eq!(stores, 2, "{}", split.render());
+    assert!(!uses_arguments(&split), "{}", split.render());
+}
+
+#[test]
+fn a_call_takes_the_list_past_the_arguments_read_before() {
+    let call = |taken: i64| {
+        let mut call = crate::lift::call(
+            vlk_types::types::CallKind::Invoke,
+            &vlk_loader::loader::Image::from_code(Isa::RiscV64, 0, Vec::new()),
+            &|_| Default::default(),
+            Some(0x1000),
+            0,
+        );
+        if let Stmt::Call { args, .. } = &mut call {
+            *args = Some(vec![value(1, 8), field(taken)]);
+        }
+        let stmts = vec![
+            set(1, 8, read(field(16), 8)),
+            put(field(-8), field(24), 8),
+            call,
+            give(Expr::Const(0)),
+        ];
+        let mut ir = function(Isa::RiscV64, false, vec![stmts]);
+        ir.convention = Convention::Lp64;
+        splits(&ir, true)
+    };
+    let taken = |split: &FunctionIr| {
+        split.blocks[1].stmts.iter().any(|stmt| {
+            matches!(stmt, Stmt::Call { args: Some(args), .. }
+                if matches!(&args[1], Expr::Load { addr, .. }
+                    if slot(addr, LIST).is_some_and(|at| at < 0)))
+        })
+    };
+    assert!(call(24).iter().any(taken));
+    // The list stands at neither the argument read nor the one after next.
+    for other in [16, 32] {
+        assert!(!call(other).iter().any(taken), "{other}");
+    }
+}
+
+#[test]
+fn bits_the_entry_alignment_leaves_clear_are_added() {
+    let normalized = |convention, offset, bits| {
+        let or = Expr::Bin {
+            op: BinOp::Or,
+            lhs: Box::new(field(offset)),
+            rhs: Box::new(Expr::Const(bits)),
+        };
+        let mut ir = function(Isa::RiscV64, false, vec![vec![give(or)]]);
+        ir.convention = convention;
+        normalize_addresses(&mut ir, LIST);
+        ir.blocks[0].stmts[0]
+            .operands()
+            .into_iter()
+            .next()
+            .and_then(|expr| slot(expr, LIST))
+    };
+    assert_eq!(normalized(Convention::Lp64, -48, 8), Some(-40));
+    // The bit is set already, or the alignment does not reach it.
+    assert_eq!(normalized(Convention::Lp64, -40, 8), None);
+    assert_eq!(normalized(Convention::Lp64, -48, 16), None);
+    assert_eq!(normalized(Convention::SysV, -48, 8), None);
+    assert_eq!(normalized(Convention::SysV, -40, 8), Some(-32));
+}
+
+#[test]
+fn a_register_is_read_as_what_it_holds_until_it_changes() {
+    let argument = Convention::Lp64.arguments()[1];
+    let copy = |width| Expr::Reg {
+        index: variable(1),
+        width,
+    };
+    let mut stmts = vec![
+        set(1, 8, Expr::reg(argument, 64)),
+        put(field(-8), copy(64), 8),
+        set(1, 8, field(16)),
+        put(field(-16), copy(64), 8),
+        // Half of an address is no address.
+        put(field(-24), copy(32), 4),
+        set(1, 8, Expr::Const(1)),
+        put(field(-32), copy(64), 8),
+    ];
+    forward(&mut stmts, &[argument], (LIST, 64));
+    let stored = |position: usize| match &stmts[position] {
+        Stmt::Store { value, .. } => value.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(stored(1), Expr::reg(argument, 64));
+    assert_eq!(stored(3), field(16));
+    assert_eq!(stored(4), copy(32));
+    assert_eq!(stored(6), copy(64));
 }
 
 #[test]
@@ -1590,11 +1707,11 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
         let read = read.expect("read from its save");
         assert_eq!(value(&ir), value(&read));
     }
-    // One left out, one written, and a save area used for something else.
+    // One left out, one written before it is read, and a save area used for
+    // something else.
     for stmts in [
         vec![give(argument(1, 64))],
         vec![
-            give(argument(0, 64)),
             Stmt::Assign {
                 dest: RegRef {
                     index: arguments[0],
@@ -1603,6 +1720,7 @@ fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
                 value: Expr::Const(1),
                 at: None,
             },
+            give(argument(0, 64)),
         ],
         vec![put(field(24), Expr::Const(1), 8), give(argument(0, 64))],
     ] {

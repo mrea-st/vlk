@@ -585,3 +585,35 @@ fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
     let (_, integer) = arguments(" first(");
     assert!(integer.contains("+ 7"), "{code}");
 }
+
+/// A `_Bool` is zero or one: the code's mask to its low bit says nothing more.
+#[test]
+fn a_bool_parameter_is_read_without_a_mask() {
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "i386-linux-gnu",
+        "riscv64-linux-gnu",
+    ] {
+        let mut binary = functions(
+            target,
+            "bool-parameter",
+            &["-g"],
+            "#define W __attribute__((weak, noinline))\n\
+             W int pick(_Bool b) { return b ? 3 : 5; }\n\
+             W int add(_Bool b, int n) { return n + b; }\n\
+             W int pass(_Bool b, int n) { return pick(b) + n; }\n\
+             W int compare(int a, int n) { return pick(a > n) + n; }\n\
+             int use(int n) { return add(n, n) + pass(n, n) + compare(n, 3); }\n",
+        );
+        for name in ["pick", "add", "pass", "compare"] {
+            let code = printed(&mut binary, name);
+            assert!(!code.contains(" & "), "{target}\n{code}");
+        }
+        // On i386 it is copied from the stack first.
+        if target != "i386-linux-gnu" {
+            let code = printed(&mut binary, "pass");
+            assert!(code.contains("pick(b)"), "{target}\n{code}");
+        }
+    }
+}

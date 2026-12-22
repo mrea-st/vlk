@@ -15,7 +15,8 @@ fn a_32_bit_targets_structures_keep_its_pointer_size_on_the_host() {
             int (*step)(struct state *s, int flush);\n    \
             char **names;\n    \
             char *labels[2];\n    \
-            struct counts tree[2];\n\
+            struct counts tree[2];\n    \
+            uint32_t next; /* struct state * */\n\
         };\n\
         int32_t first(struct state *s) { unsigned char *w = s->window; return (int32_t)(uintptr_t)w; }\n";
     let narrowed = narrow_member_pointers(code);
@@ -36,7 +37,7 @@ fn a_32_bit_targets_structures_keep_its_pointer_size_on_the_host() {
             _Static_assert(sizeof(*((struct state *)0)->names) == 4, \"name\");\n\
             _Static_assert(offsetof(struct state, labels) == 20, \"labels\");\n\
             _Static_assert(offsetof(struct state, tree) == 28, \"tree\");\n\
-            _Static_assert(sizeof(struct state) == 36, \"size\");\n"
+            _Static_assert(sizeof(struct state) == 40, \"size\");\n"
         ),
     )
     .unwrap();

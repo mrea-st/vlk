@@ -353,6 +353,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
         }
     }
+    decided_branches(application, &mut push);
     // An assignment one side has and the other lacks: its register on that
     // side may hold what its expression computes on the other.
     let mut copies: Vec<(u16, u16)> = Vec::new();
@@ -774,6 +775,77 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     (found, all)
+}
+
+/// What may say why a branch goes the one way the rewritten side leaves it: the registers it
+/// compares may stay a constant apart from others, and other branches on any of these may
+/// have gone either way.
+fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
+    let constant = |stmt: &&Stmt| {
+        matches!(
+            stmt,
+            Stmt::Brif {
+                lhs: Expr::Const(_),
+                rhs: Expr::Const(_),
+                ..
+            }
+        )
+    };
+    let mut compared = BTreeSet::new();
+    for (old, new) in application.before.iter().zip(&application.after) {
+        if let Some(old @ Stmt::Brif { .. }) = old.stmts.last()
+            && !constant(&old)
+            && new.stmts.last().filter(constant).is_some()
+        {
+            for expr in expressions(old) {
+                registers_read(expr, &mut compared);
+            }
+        }
+    }
+    if compared.is_empty() {
+        return;
+    }
+    let sp = application.stack_entries.0;
+    let stmts = || application.before.iter().flat_map(|block| &block.stmts);
+    let mut related = compared.clone();
+    for stmt in stmts() {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && dest.width == 64
+            && let Expr::Bin {
+                op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                lhs,
+                rhs,
+            } = value
+            && let (Expr::Reg { index, width: 64 }, Expr::Const(_)) = (lhs.as_ref(), rhs.as_ref())
+            && *index != dest.index
+            && *index != sp
+            && (compared.contains(index) || compared.contains(&dest.index))
+        {
+            related.extend([*index, dest.index]);
+            push((Expr::reg(dest.index, 64), value.clone()));
+        }
+    }
+    for stmt in stmts() {
+        let Stmt::Brif { cond, lhs, rhs, .. } = stmt else {
+            continue;
+        };
+        let mut read = BTreeSet::new();
+        registers_read(lhs, &mut read);
+        registers_read(rhs, &mut read);
+        if loads(lhs) || loads(rhs) || read.is_disjoint(&related) {
+            continue;
+        }
+        for cond in [*cond, cond.invert()] {
+            let holds = Expr::Select {
+                cond,
+                lhs: Box::new(lhs.clone()),
+                rhs: Box::new(rhs.clone()),
+                then: Box::new(Expr::Const(1)),
+                els: Box::new(Expr::Const(0)),
+            };
+            push((holds, Expr::Const(1)));
+        }
+    }
 }
 
 pub(super) fn register_widths(expr: &Expr, widths: &mut BTreeMap<u16, BTreeSet<u8>>) {

@@ -227,11 +227,12 @@ type Input = (Expr, Expr, u32);
 /// the low bits the callee reads; and the registers whose values are compared so, as
 /// an argument one side names and the other reads where the convention passes it.
 /// An error for arguments that do not pair so: a different number named on each side,
-/// or more named than travel in registers one each.
+/// or more named than travel in registers one each, unless those are the registers
+/// themselves and what follows is loaded from the stack.
 fn call_inputs(
     old: &Stmt,
     new: &Stmt,
-    pointer_bits: u32,
+    (sp, pointer_bits, big_endian): (u16, u32, bool),
 ) -> Result<(Vec<Input>, Vec<u16>), &'static str> {
     let (
         Stmt::Call {
@@ -269,7 +270,19 @@ fn call_inputs(
     };
     let registers = convention.arguments();
     if named.len() > convention.register_arguments() {
-        return Err("a call names arguments on one side only, past those in registers");
+        let unnaming = if old_args.is_some() { new } else { old };
+        let Some(words) = stack_words(named, unnaming, (sp, pointer_bits, big_endian)) else {
+            return Err("a call names arguments on one side only, past those in registers");
+        };
+        inputs.extend(words.into_iter().map(|(arg, read, bits)| {
+            if old_args.is_some() {
+                (arg, read, bits)
+            } else {
+                (read, arg, bits)
+            }
+        }));
+        let paired = named.len().min(registers.len());
+        return Ok((inputs, registers[..paired].to_vec()));
     }
     let mut paired = Vec::new();
     for (arg, &register) in named.iter().zip(registers) {
@@ -287,6 +300,56 @@ fn call_inputs(
         paired.push(register);
     }
     Ok((inputs, paired))
+}
+
+/// What a callee reads for each argument `named` of a call that `unnaming` makes without
+/// naming any: every argument register, named as itself, and then the words the convention
+/// places on the stack, named as loads. None where they are named otherwise, as a value of
+/// two words or a floating-point one takes other places.
+fn stack_words(
+    named: &[Expr],
+    unnaming: &Stmt,
+    (sp, pointer_bits, big_endian): (u16, u32, bool),
+) -> Option<Vec<Input>> {
+    let Stmt::Call {
+        kind, convention, ..
+    } = unnaming
+    else {
+        return None;
+    };
+    let pushed = match kind {
+        vlk_types::types::CallKind::Invoke => convention.pushed_by_call(),
+        vlk_types::types::CallKind::Tail => 0,
+        vlk_types::types::CallKind::Syscall => return None,
+    };
+    let first = convention.stack_arguments()? - pushed - stack_depth(unnaming);
+    let word = u8::try_from(pointer_bits / 8).ok()?;
+    let registers = convention.arguments();
+    let mut inputs = Vec::new();
+    for (position, arg) in named.iter().enumerate() {
+        inputs.push(match (registers.get(position), arg) {
+            (Some(register), Expr::Reg { index, width })
+                if index == register && u32::from(*width) <= pointer_bits =>
+            {
+                (arg.clone(), Expr::reg(*register, 64), u32::from(*width))
+            }
+            (None, Expr::Load { width, .. }) if *width == word || *width < word && !big_endian => {
+                let past = i64::try_from(position - registers.len()).ok()? * i64::from(word);
+                let read = Expr::Load {
+                    addr: Box::new(Expr::bin(
+                        vlk_ir::ir::BinOp::Add,
+                        Expr::reg(sp, 64),
+                        Expr::Const((first + past) as u64),
+                    )),
+                    width: *width,
+                    signed: false,
+                };
+                (arg.clone(), read, u32::from(*width) * 8)
+            }
+            _ => return None,
+        });
+    }
+    Some(inputs)
 }
 
 pub(super) fn observable(stmt: &Stmt) -> bool {
@@ -706,7 +769,15 @@ pub(super) fn run(
                 ended = true;
             }
             (Stmt::Call { .. }, Stmt::Call { .. }) => {
-                let (inputs, paired) = call_inputs(old_stmt, new_stmt, u32::from(pointer_bits))?;
+                let (inputs, paired) = call_inputs(
+                    old_stmt,
+                    new_stmt,
+                    (
+                        application.stack_entries.0,
+                        u32::from(pointer_bits),
+                        application.big_endian,
+                    ),
+                )?;
                 for (old, new, bits) in &inputs {
                     let (a, b) = compare(
                         &mut script,

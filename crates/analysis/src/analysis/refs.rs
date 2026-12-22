@@ -511,7 +511,8 @@ pub fn numbers(ir: &FunctionIr, program: &Program) -> Option<BTreeSet<u64>> {
                 .next()
                 .copied()
                 .unwrap_or(ir.addr.saturating_add(size))
-                .min(at + LONGEST_INSTRUCTION);
+                .min(at + LONGEST_INSTRUCTION)
+                .max(at);
             follow_numbers(program, at, end, &mut known, &candidates, &mut numbers);
         }
     }
@@ -552,10 +553,17 @@ fn follow_numbers(
         .filter(|word| !image.relocated_fields.contains(word))
         .and_then(|word| image.read_vaddr(word, 4))
         .map(|bytes| image.value(bytes));
+    // A MIPS branch is lifted with the instruction in its delay slot, which holds the
+    // number.
+    let mips = matches!(
+        image.isa,
+        vlk_base::target::Isa::Mips32 | vlk_base::target::Isa::Mips64
+    );
+    let held = if mips && end - at == 8 { at + 4 } else { at };
     // A field may hold another operand of the instruction than the number.
     let fields: Vec<Option<u64>> = image
         .relocated_fields
-        .range(at..end)
+        .range(held..end)
         .map(|field| image.relocated_addresses.get(field).copied())
         .collect();
     let number = |value: &u64| {
@@ -631,6 +639,43 @@ pub fn addresses(references: &[Reference]) -> std::collections::BTreeSet<u64> {
         .filter(|reference| reference.text.is_some() || reference.guid.is_some())
         .map(|reference| reference.addr)
         .collect()
+}
+
+/// The constants of `ir` that are whole values and the addresses of functions, which
+/// the output names.
+pub fn functions(ir: &FunctionIr, image: &Image) -> BTreeSet<u64> {
+    fn whole(value: &Expr, out: &mut Vec<u64>) {
+        match value {
+            Expr::Const(value) => out.push(*value),
+            Expr::Select { then, els, .. } => {
+                whole(then, out);
+                whole(els, out);
+            }
+            _ => {}
+        }
+    }
+    let mut values = Vec::new();
+    for value in ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+    {
+        whole(value, &mut values);
+    }
+    let named = |value: &u64| {
+        let address = image.code_address(*value);
+        // A small odd number is seldom a Thumb function of a linked file.
+        let small = address != *value && ir.numbers.is_none() && *value <= 0x1000;
+        *value != 0
+            && !small
+            && image.functions.contains_key(&address)
+            && ir
+                .numbers
+                .as_ref()
+                .is_none_or(|numbers| !numbers.contains(value))
+    };
+    values.into_iter().filter(named).collect()
 }
 
 /// Names the `length` bytes at `addr` as a string passed with its length.

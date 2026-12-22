@@ -184,6 +184,7 @@ pub(super) fn parameters(
         vlk_types::types::Convention::Aapcs32,
         FloatAbi::Double,
         &params,
+        None,
     )?;
     expected
         .iter()

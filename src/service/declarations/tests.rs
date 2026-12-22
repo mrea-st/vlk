@@ -1267,3 +1267,81 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
     crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
     assert_eq!(functions[1].callee_parameters.get(&0x1000), None);
 }
+
+#[test]
+fn a_call_gathers_the_words_of_a_structure_its_callee_takes() {
+    use crate::analysis::Passed;
+    let word = CType::int(8, true);
+    for (second, expected) in [
+        (word.clone(), "last(5, (struct last_a1){ 7, 8 })"),
+        (
+            CType::pointer_to(CType::Void),
+            "last(5, ((union { uint64_t words[2]; struct last_a1 value; }){ .words = { 7, 8 } }).value)",
+        ),
+    ] {
+        let mut callee = analysis(
+            Isa::X86_64,
+            0x1000,
+            "last",
+            vec![Stmt::Ret {
+                value: Expr::Const(37),
+                at: None,
+            }],
+        );
+        callee.ir.params.push(Param {
+            index: 7,
+            name: "a0".into(),
+            ty: word.clone(),
+        });
+        let ty = CType::Named("struct last_a1".into());
+        callee.ir.stack_params.push(crate::types::StackParam {
+            offset: 8,
+            size: 16,
+            name: "a1".into(),
+            ty: ty.clone(),
+            position: 1,
+        });
+        callee.ir.structures.push(crate::types::Structure {
+            name: "last_a1".into(),
+            fields: vec![(0, word.clone()), (8, second)],
+            size: None,
+            elements: Vec::new(),
+        });
+        let caller = analysis(
+            Isa::X86_64,
+            0x2000,
+            "caller",
+            vec![
+                call(
+                    Isa::X86_64,
+                    0x1000,
+                    vec![Expr::Const(5), Expr::Const(7), Expr::Const(8)],
+                ),
+                Stmt::Ret {
+                    value: Expr::Const(37),
+                    at: None,
+                },
+            ],
+        );
+        let mut functions = vec![callee, caller];
+        crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
+        let caller = &functions[1];
+        assert_eq!(
+            caller.callee_orders.get(&0x1000),
+            Some(&vec![Passed::Argument(0), Passed::Structure(ty, 1..3)])
+        );
+        assert_eq!(caller.ir.structures, functions[0].ir.structures);
+        let symbols = Symbols {
+            functions: [(0x1000, "last".into())].into_iter().collect(),
+            function_parameters: caller.callee_parameters.clone().into_iter().collect(),
+            function_orders: caller.callee_orders.clone().into_iter().collect(),
+            ..Default::default()
+        };
+        let code = render::render(&caller.ir, &[], &symbols, &[]);
+        assert!(code.contains(expected), "{code}");
+        assert!(
+            code.contains("last(int64_t unused_arg_0, struct last_a1 unused_arg_1);"),
+            "{code}"
+        );
+    }
+}

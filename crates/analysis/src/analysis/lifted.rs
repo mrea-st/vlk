@@ -114,35 +114,32 @@ pub(super) fn tail_calls_through_pointers(
         };
         // A copy of such a register is one too, as an argument moved aside
         // for the arguments the callee takes.
-        let mut pointer = matches!(target, Expr::Load { .. });
         let mut copied = target;
         let mut earlier = block.stmts.iter().rev().skip(1);
-        loop {
-            if image.isa == vlk_base::target::Isa::Arm32
-                && let Expr::Bin {
+        let pointer = loop {
+            match copied {
+                Expr::Load { .. } => break true,
+                Expr::Bin {
                     op: vlk_ir::ir::BinOp::And,
                     lhs,
                     rhs,
-                } = copied
-                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe))
-            {
-                copied = lhs;
-                continue;
-            }
-            let Expr::Reg { index, .. } = copied else {
-                break;
-            };
-            match earlier.find_map(|stmt| match stmt {
-                Stmt::Assign { dest, value, .. } if dest.index == *index => Some(value),
-                _ => None,
-            }) {
-                None | Some(Expr::Load { .. }) => {
-                    pointer = true;
-                    break;
+                } if image.isa == vlk_base::target::Isa::Arm32
+                    && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff | 0xffff_fffe)) =>
+                {
+                    copied = lhs;
                 }
-                Some(value) => copied = value,
+                Expr::Reg { index, .. } => {
+                    match earlier.find_map(|stmt| match stmt {
+                        Stmt::Assign { dest, value, .. } if dest.index == *index => Some(value),
+                        _ => None,
+                    }) {
+                        None => break true,
+                        Some(value) => copied = value,
+                    }
+                }
+                _ => break false,
             }
-        }
+        };
         if !pointer {
             continue;
         }
@@ -728,6 +725,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let mut ir = FunctionIr {
         isa: image.isa,
         convention: lift::convention_of(image, function.addr),
+        stack_removed: lift::callee_cleanup(image, function.addr),
         params: signature.params,
         declared_signature,
         stack_params,
@@ -777,6 +775,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         result_extensions: Default::default(),
         callee_signatures: Default::default(),
         untyped_parameters: Default::default(),
+        wide_parameters: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
         callee_results: Default::default(),

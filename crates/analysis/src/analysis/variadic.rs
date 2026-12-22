@@ -175,18 +175,33 @@ fn read_elsewhere(ir: &FunctionIr, stores: &[(usize, usize)], registers: &[u16])
     })
 }
 
-/// Whether a statement keeps the frame address at `offset` from the stack
-/// pointer on entry, as `va_start` does with the first saved argument.
+/// Whether a statement uses the frame address at `offset` from the stack
+/// pointer on entry for more than one access there, as `va_start` does with
+/// that of the first saved argument.
 fn address_taken(ir: &FunctionIr, offset: u64) -> bool {
+    fn taken(expr: &Expr, offset: u64, sp: u16) -> bool {
+        match expr {
+            Expr::Load { addr, .. } if slot(addr, sp).is_some() => false,
+            expr => match slot(expr, sp) {
+                Some(at) => at == offset,
+                None => vlk_ir::ir::visit::children(expr)
+                    .into_iter()
+                    .any(|expr| taken(expr, offset, sp)),
+            },
+        }
+    }
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
-            Stmt::Store { value, .. } | Stmt::Assign { value, .. } => {
-                slot(value, sp) == Some(offset)
+            Stmt::Store { addr, value, .. } => {
+                taken(value, offset, sp) || slot(addr, sp).is_none() && taken(addr, offset, sp)
             }
-            _ => false,
+            stmt => stmt
+                .operands()
+                .into_iter()
+                .any(|expr| taken(expr, offset, sp)),
         })
 }
 
@@ -224,6 +239,7 @@ fn entry_saves(ir: &FunctionIr, width: u8) -> Vec<(u16, u64, usize)> {
 /// address the function takes for the list. The named registers are saved
 /// as well, so the unnamed ones are those past the last one read elsewhere.
 fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let arguments = ir.convention.arguments();
     let floats = ir.convention.float_arguments();
     let words = entry_saves(ir, 4);
@@ -271,6 +287,24 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             ir.variadic && ir.params.iter().any(|param| param.index == **register)
         })
         .count();
+    // The list starts past the named registers, read or not.
+    let counted =
+        stores.iter().find_map(
+            |(block, position)| match &ir.blocks[*block].stmts[*position] {
+                Stmt::Store {
+                    addr,
+                    value: Expr::Reg { index, .. },
+                    ..
+                } if *index == arguments[0] => powerpc_count(ir, slot(addr, sp)?),
+                _ => None,
+            },
+        );
+    let unread_from = arguments.len() - unnamed.len();
+    let named = named.max(
+        counted
+            .filter(|counted| *counted <= arguments.len())
+            .map_or(0, |counted| counted.saturating_sub(unread_from)),
+    );
     let unnamed = &unnamed[named..];
     if unnamed.is_empty() || unnamed.len() == arguments.len() {
         return None;
@@ -280,6 +314,34 @@ fn powerpc_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
         unnamed_floats: unread(floats).to_vec(),
         stores,
         guard: false,
+    })
+}
+
+/// The count of general registers taken that the first block gives a list
+/// whose register save area is at `area`: the first byte of the list, which
+/// keeps the address of that area 8 bytes on.
+fn powerpc_count(ir: &FunctionIr, area: u64) -> Option<usize> {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let stmts = &ir.blocks[0].stmts;
+    stmts.iter().find_map(|stmt| {
+        let Stmt::Store { addr, value, .. } = stmt else {
+            return None;
+        };
+        if slot(value, sp) != Some(area) {
+            return None;
+        }
+        let list = slot(addr, sp)?.wrapping_sub(8);
+        stmts.iter().find_map(|stmt| match stmt {
+            Stmt::Store {
+                addr,
+                value: Expr::Const(count),
+                width,
+                ..
+            } if slot(addr, sp) == Some(list) => {
+                Some((count >> (8 * (u32::from(*width) - 1)) & 0xff) as usize)
+            }
+            _ => None,
+        })
     })
 }
 

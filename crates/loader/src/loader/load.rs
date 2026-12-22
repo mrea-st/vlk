@@ -314,6 +314,7 @@ pub fn load(
         go_abi0: Default::default(),
         i386_scans: Default::default(),
         i386_register_callees: Default::default(),
+        i386_declared_registers: Default::default(),
         global_functions: global_functions(&file, &bases, arm),
         stack_rows: Default::default(),
         landing_sites: Default::default(),

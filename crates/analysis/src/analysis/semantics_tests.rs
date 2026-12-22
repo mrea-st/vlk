@@ -91,6 +91,10 @@ fn passes_preserve_behavior() {
     }
     let expected = std::fs::read_to_string(&path).unwrap_or_default();
     if expected != actual {
+        let left = root.join("target/expected/tests/golden/semantics.txt");
+        std::fs::create_dir_all(left.parent().expect("a directory of expected files"))
+            .and_then(|()| std::fs::write(&left, &actual))
+            .unwrap_or_else(|error| panic!("{}: {error}", left.display()));
         panic!(
             "behavior changes differ from {}:\n{}",
             path.display(),

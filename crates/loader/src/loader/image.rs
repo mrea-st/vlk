@@ -125,8 +125,14 @@ pub struct Summary {
     pub floats: Option<usize>,
     /// The incoming registers the body uses, excluding unused argument positions.
     pub inputs: Option<vlk_types::types::Registers>,
+    /// The registers its declaration places parameters in, whether or not
+    /// the body uses them, where one is known that takes no structure.
+    #[serde(default)]
+    pub declared: Option<vlk_types::types::Registers>,
     /// How many 8-byte arguments it reads past the registers.
     pub stack: usize,
+    /// Whether the function is declared to take a structure in them.
+    pub stack_structure: bool,
     /// How many bytes it reads of each of its first stack arguments, where
     /// fewer than eight; zero where it reads all eight.
     pub stack_widths: [u8; 16],
@@ -171,6 +177,9 @@ pub struct ParameterKinds {
     pub pointers: u32,
     /// The integer arguments it reads as C strings, one bit for each.
     pub strings: u32,
+    /// The integer arguments it takes as 64-bit integers, one bit for each.
+    #[serde(default)]
+    pub wide: u32,
 }
 
 /// What the code of an i386 function shows of its convention.
@@ -315,6 +324,9 @@ pub struct Image {
     /// The i386 functions that take their first argument in eax. Built on
     /// first use.
     pub i386_register_callees: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
+    /// The registers debug information has the parameters of i386 functions
+    /// in on entry. Built on first use.
+    pub i386_declared_registers: std::sync::OnceLock<FxHashMap<u64, u32>>,
     /// The functions of a relocatable object that other modules can call.
     pub global_functions: rustc_hash::FxHashSet<u64>,
     /// The unwind table's rows, by address. Built on first use.
@@ -554,6 +566,7 @@ impl Image {
             go_abi0: Default::default(),
             i386_scans: Default::default(),
             i386_register_callees: Default::default(),
+            i386_declared_registers: Default::default(),
             global_functions: Default::default(),
             stack_rows: Default::default(),
             landing_sites: Default::default(),

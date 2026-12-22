@@ -592,3 +592,16 @@ fn the_linux_data_is_made_from_the_headers_the_macos_data_is() {
          tests/scripts/generate_type_library.py --platform linux"
     );
 }
+
+#[test]
+fn generated_declarations_know_the_formats_the_table_knows() {
+    for (name, listed) in super::super::table(super::super::LIBRARY) {
+        let macos = super::library().prototype(name);
+        let linux = super::linux()
+            .values()
+            .filter_map(|target| target.library.prototype(name));
+        for generated in macos.into_iter().chain(linux) {
+            assert_eq!(generated.format, listed.format, "{name}");
+        }
+    }
+}

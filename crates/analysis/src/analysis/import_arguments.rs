@@ -147,7 +147,7 @@ pub(super) fn floats(
     addr: u64,
     ir: &FunctionIr,
 ) -> Option<(Vec<Option<Precision>>, Option<Precision>)> {
-    if !undeclared(program, addr) {
+    if !undeclared(&program.image, addr) {
         return None;
     }
     let summary = super::summary::summary(program, addr);
@@ -186,8 +186,8 @@ pub(super) fn floats(
         .then_some((params, None))
 }
 
-fn undeclared(program: &Program, addr: u64) -> bool {
-    let image = &program.image;
+/// Whether the function at `addr` is an import whose arguments nothing tells.
+pub(super) fn undeclared(image: &vlk_loader::loader::Image, addr: u64) -> bool {
     image
         .functions
         .get(&addr)
@@ -202,7 +202,7 @@ fn all(program: &Program) -> FxHashMap<u64, Summary> {
         .functions
         .keys()
         .copied()
-        .filter(|addr| undeclared(program, *addr))
+        .filter(|addr| undeclared(image, *addr))
         .collect();
     let callers: BTreeSet<u64> = imports
         .iter()

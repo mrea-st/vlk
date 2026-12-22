@@ -59,7 +59,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             return None;
         }
         // The operands of each pair to assign, by where they stand.
-        let mut moved: [Vec<(usize, Vec<(usize, u16)>)>; 2] = [Vec::new(), Vec::new()];
+        let mut moved = [Vec::new(), Vec::new()];
         let mut next = first;
         for (&at_old, &at_new) in at_old.iter().zip(&at_new) {
             let (a, b) = (&old.stmts[at_old], &new.stmts[at_new]);

@@ -102,8 +102,20 @@ pub fn blessing() -> bool {
 }
 
 /// Compares `actual` with the file at `path`, or rewrites the file when blessing.
-/// Returns a description of the first difference.
+/// Returns a description of the first difference, and leaves `actual` under
+/// target/expected, from where CI takes it.
 pub fn check_expected(path: &Path, actual: &str) -> Option<String> {
+    let difference = compare_expected(path, actual)?;
+    let left = root()
+        .join("target/expected")
+        .join(path.strip_prefix(root()).expect("a file of the repository"));
+    std::fs::create_dir_all(left.parent().expect("a directory of expected files"))
+        .and_then(|()| std::fs::write(&left, actual))
+        .unwrap_or_else(|error| panic!("{}: {error}", left.display()));
+    Some(difference)
+}
+
+fn compare_expected(path: &Path, actual: &str) -> Option<String> {
     if blessing() {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)

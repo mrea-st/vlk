@@ -443,9 +443,9 @@ fn a_mips_function_whose_float_register_a_caller_reads_returns_a_float() {
     );
 }
 
-fn ends_through_pointer(code: Vec<u8>) -> Option<Stmt> {
+fn ends_through_pointer(isa: Isa, code: Vec<u8>) -> Option<Stmt> {
     let size = code.len() as u64;
-    let program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+    let program = vlk_program::program::Program::new(Image::from_code(isa, 0, code));
     let mut blocks = crate::lift::lift(&program, 0, size, &FxHashSet::default()).expect("lifts");
     super::lifted::tail_calls_through_pointers(
         &mut blocks,
@@ -460,24 +460,43 @@ fn ends_through_pointer(code: Vec<u8>) -> Option<Stmt> {
 fn a_jump_through_a_register_is_a_tail_call_only_with_the_stack_as_on_entry() {
     // jmp rax
     assert!(matches!(
-        ends_through_pointer(vec![0xff, 0xe0]),
+        ends_through_pointer(Isa::X86_64, vec![0xff, 0xe0]),
         Some(Stmt::Call { .. })
     ));
     // mov rax, rdi; jmp rax
     assert!(matches!(
-        ends_through_pointer(vec![0x48, 0x89, 0xf8, 0xff, 0xe0]),
+        ends_through_pointer(Isa::X86_64, vec![0x48, 0x89, 0xf8, 0xff, 0xe0]),
         Some(Stmt::Call { .. })
     ));
     // lea rax, [rdi + 8]; jmp rax
     assert!(!matches!(
-        ends_through_pointer(vec![0x48, 0x8d, 0x47, 0x08, 0xff, 0xe0]),
+        ends_through_pointer(Isa::X86_64, vec![0x48, 0x8d, 0x47, 0x08, 0xff, 0xe0]),
         Some(Stmt::Call { .. })
     ));
     // push rbx; jmp rax
     assert!(!matches!(
-        ends_through_pointer(vec![0x53, 0xff, 0xe0]),
+        ends_through_pointer(Isa::X86_64, vec![0x53, 0xff, 0xe0]),
         Some(Stmt::Call { .. })
     ));
+}
+
+#[test]
+fn an_arm_jump_through_a_loaded_word_is_a_tail_call() {
+    let ends = |words: &[u32]| {
+        let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        matches!(
+            ends_through_pointer(Isa::Arm32, code),
+            Some(Stmt::Call { .. })
+        )
+    };
+    // ldr r2, [r0, #4]; mov r0, r1; bx r2
+    assert!(ends(&[0xe590_2004, 0xe1a0_0001, 0xe12f_ff12]));
+    // push {r4, lr}; ldr r2, [r0, #4]; pop {r4, lr}; bx r2
+    assert!(ends(&[0xe92d_4010, 0xe590_2004, 0xe8bd_4010, 0xe12f_ff12]));
+    // add r2, r0, #4; bx r2
+    assert!(!ends(&[0xe280_2004, 0xe12f_ff12]));
+    // push {r4, lr}; ldr r2, [r0, #4]; bx r2
+    assert!(!ends(&[0xe92d_4010, 0xe590_2004, 0xe12f_ff12]));
 }
 
 #[test]
@@ -778,7 +797,7 @@ fn a_register_written_for_a_statement_simplification_dropped_is_no_argument() {
             start: 0x1000,
             stmts,
         }];
-        let consumed = super::call_arguments::consumed_writes(&ir);
+        let consumed = super::call_arguments::consumed_writes(&mut ir, None);
         for index in dropped.iter().rev() {
             ir.blocks[0].stmts.remove(*index);
         }
@@ -1046,4 +1065,62 @@ fn a_returned_bool_is_the_low_byte_of_its_register() {
     let text = ir.render();
     assert!(!text.contains("rax"), "{text}");
     assert!(!text.contains("0xffffffffffffff00"), "{text}");
+}
+
+#[test]
+fn a_zero_result_takes_the_precision_of_the_other_paths() {
+    use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt};
+    use vlk_types::types::Precision;
+
+    let slot = vlk_arch::arch::aarch64::V0;
+    let written = |value| Stmt::Assign {
+        dest: RegRef {
+            index: slot,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    let sum = |precision| {
+        Expr::apply(
+            Operation::FloatAdd(precision),
+            vec![Expr::reg(slot + 2, 64), Expr::reg(slot + 4, 64)],
+        )
+    };
+    let result = |first: Expr, second: Expr| {
+        let block = |start, stmts| Block { start, stmts };
+        let blocks = [
+            block(
+                0,
+                vec![
+                    written(first),
+                    Stmt::Brif {
+                        cond: vlk_ir::ir::Cond::Eq,
+                        lhs: Expr::reg(1, 64),
+                        rhs: Expr::Const(0),
+                        target: 8,
+                        at: None,
+                    },
+                ],
+            ),
+            block(4, vec![written(second)]),
+            block(
+                8,
+                vec![Stmt::Ret {
+                    value: Expr::reg(0, 64),
+                    at: None,
+                }],
+            ),
+        ];
+        super::float_result::float_result(
+            &blocks,
+            &Image::from_code(Isa::AArch64, 0, Vec::new()),
+            &|_| 0,
+        )
+    };
+    let (single, double) = (Precision::Single, Precision::Double);
+    assert_eq!(result(Expr::Const(0), sum(single)), Some(single));
+    assert_eq!(result(sum(single), Expr::Const(0)), Some(single));
+    assert_eq!(result(Expr::Const(0), sum(double)), Some(double));
+    assert_eq!(result(sum(single), sum(double)), Some(double));
 }

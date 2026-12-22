@@ -48,7 +48,7 @@ pub fn target_flags(isa: Isa) -> &'static [&'static str] {
 
 /// `code` with each pointer in a structure or union definition 4 bytes wide
 /// and zero-extended when read, so the host lays the definitions out as a
-/// 32-bit target does.
+/// 32-bit target does. What a comment says of a member stays.
 pub fn narrow_member_pointers(code: &str) -> String {
     let mut out = String::with_capacity(code.len());
     let mut depth = 0usize;
@@ -68,7 +68,15 @@ pub fn narrow_member_pointers(code: &str) -> String {
             out.push_str(&line[..at]);
             rest = &line[at..];
         }
-        for ch in rest.chars() {
+        let mut comment_end = 0;
+        for (at, ch) in rest.char_indices() {
+            if at >= comment_end && rest[at..].starts_with("/*") {
+                comment_end = rest[at..].find("*/").map_or(rest.len(), |end| at + end + 2);
+            }
+            if at < comment_end {
+                out.push(ch);
+                continue;
+            }
             match ch {
                 '{' => depth += 1,
                 '}' => depth = depth.saturating_sub(1),

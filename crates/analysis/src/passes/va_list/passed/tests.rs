@@ -91,11 +91,12 @@ fn recovered(ir: &FunctionIr) -> bool {
     let stmts = || after.blocks.iter().flat_map(|block| &block.stmts);
     let started = stmts().any(vlk_ir::ir::va_list::is_list_access);
     let passed = stmts()
+        .filter(|stmt| matches!(stmt, Stmt::Call { .. }))
         .flat_map(Stmt::operands)
         .any(vlk_ir::ir::va_list::is_list);
-    assert_eq!(started, passed, "{}", after.render());
+    assert!(started || !passed, "{}", after.render());
     assert_eq!(!started, after.render() == ir.render());
-    started
+    passed
 }
 
 #[test]
@@ -140,11 +141,21 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         (
             "twice",
             vec![set.clone(), print(load(LIST)), print(load(LIST))],
-            false,
+            true,
         ),
         (
             "after a callee got the list",
             vec![set.clone(), other(at(isa, LIST)), print(load(LIST))],
+            false,
+        ),
+        (
+            "to a function of the program",
+            vec![other(at(isa, first))],
+            true,
+        ),
+        (
+            "past the first argument to a function of the program",
+            vec![other(at(isa, first + 8))],
             false,
         ),
         (
@@ -171,7 +182,7 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         let ir = variadic(isa, Convention::Lp64, body);
         assert_eq!(recovered(&ir), expected, "{name}: {}", ir.render());
     }
-    // In a loop the second turn passes a spent list.
+    // In a loop every turn passes the list as it starts.
     let mut looping = variadic(isa, Convention::Lp64, vec![set]);
     let ret = looping.blocks[0].stmts.pop().unwrap();
     let start = looping.blocks[0].start + 0x100;
@@ -192,7 +203,7 @@ fn a_pointer_list_is_handed_on_when_nothing_else_sees_it() {
         start: start + 0x100,
         stmts: vec![ret],
     });
-    assert!(!recovered(&looping), "{}", looping.render());
+    assert!(recovered(&looping), "{}", looping.render());
 }
 
 #[test]
@@ -232,6 +243,15 @@ fn a_list_passed_as_a_copy_needs_every_field_copied() {
     };
     let whole = variadic(isa, Convention::Aapcs64, body(None));
     assert!(recovered(&whole), "{}", whole.render());
+    // The first call takes arguments from the copy; another copy is whole.
+    let mut spent = body(None);
+    spent.push(call(isa, PRINT, vec![format.clone(), at(isa, COPY)]));
+    let spent = variadic(isa, Convention::Aapcs64, spent);
+    assert!(!recovered(&spent), "{}", spent.render());
+    let mut copied = body(None);
+    copied.extend(body(None).split_off(4));
+    let copied = variadic(isa, Convention::Aapcs64, copied);
+    assert!(recovered(&copied), "{}", copied.render());
     // The address of the copy comes from a slot of no list, which a callee
     // given another local may have written.
     for (called, expected) in [(false, true), (true, false)] {

@@ -1110,3 +1110,28 @@ fn narrow_integers_and_pointers_convert_through_uintptr_t() {
     assert!(text.contains("(uintptr_t)"), "{text}");
     assert!(!text.contains("(uint32_t)a0"), "{text}");
 }
+
+#[test]
+fn an_integer_operation_takes_the_bits_of_a_float() {
+    let float = CType::Named("float".to_owned());
+    let sum = Expr::apply(
+        Operation::FloatAdd(Precision::Single),
+        vec![Expr::reg(7, 64), Expr::reg(6, 64)],
+    );
+    for (op, rhs) in [
+        (BinOp::And, Expr::Const(0xffff_ffff)),
+        (BinOp::And, Expr::Const(0x7fff_ffff)),
+        (BinOp::Xor, Expr::reg(2, 64)),
+        (BinOp::Shl, Expr::Const(32)),
+    ] {
+        let text = global_returned(
+            Expr::bin(op, sum.clone(), rhs),
+            CType::U64,
+            &[float.clone(), float.clone(), CType::U64],
+        );
+        assert!(
+            text.contains("(union { float value; uint32_t bits; }){ .value = a0 + a1 }).bits"),
+            "{text}"
+        );
+    }
+}

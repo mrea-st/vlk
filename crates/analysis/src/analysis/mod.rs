@@ -62,15 +62,40 @@ use vlk_types::types::CType;
 
 pub const UNKNOWN_SIZE: u64 = 256;
 
+/// What a call passes for one parameter its callee declares: an argument, by
+/// its position in the call, or the words of a structure passed by value.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Passed {
+    Argument(usize),
+    Structure(CType, std::ops::Range<usize>),
+}
+
+impl Passed {
+    #[must_use]
+    pub fn arguments(&self) -> std::ops::Range<usize> {
+        match self {
+            Self::Argument(at) => *at..at + 1,
+            Self::Structure(_, words) => words.clone(),
+        }
+    }
+
+    /// Whether `passed` takes each of the `count` arguments of a call once.
+    #[must_use]
+    pub fn cover(passed: &[Self], count: usize) -> bool {
+        let mut taken: Vec<usize> = passed.iter().flat_map(Self::arguments).collect();
+        taken.sort_unstable();
+        taken.into_iter().eq(0..count)
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Analysis {
     pub import_parameters: std::collections::BTreeMap<u64, Vec<CType>>,
     pub unused_parameters: std::collections::BTreeMap<u64, prototypes::Prototype>,
     pub callee_parameters: std::collections::BTreeMap<u64, Vec<CType>>,
-    /// For a callee whose arguments a call passes in another order than it
-    /// declares its parameters: the argument each parameter takes, in the
-    /// order of the parameters.
-    pub callee_orders: std::collections::BTreeMap<u64, Vec<usize>>,
+    /// For a callee whose arguments a call passes otherwise than one by one
+    /// in the order it declares its parameters: what each parameter takes.
+    pub callee_orders: std::collections::BTreeMap<u64, Vec<Passed>>,
     /// The callees whose definitions return nothing or an integer, with
     /// the type they return.
     pub callee_returns: std::collections::BTreeMap<u64, CType>,

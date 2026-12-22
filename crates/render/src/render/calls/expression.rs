@@ -3,6 +3,7 @@ use super::{
     return_type,
 };
 use crate::render::interface::Interface;
+use vlk_analysis::analysis::Passed;
 
 /// The expression that names the function a call reaches; `named_syscall`
 /// is the system call a wrapper function stands for.
@@ -230,6 +231,7 @@ fn declared_argument(
             signed,
             param: false,
             integer: true,
+            truth: false,
         };
         return Some(super::super::expr::print_declared_value(value, ctx, Some(declared)).text);
     }
@@ -561,8 +563,14 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             format_arguments(&mut args, values, prototype, *convention, ctx);
         }
     } else {
-        for (text, value) in args.iter_mut().zip(values.iter().flatten()) {
-            if let Some(whole) = extended_argument(value, text, *convention, ctx) {
+        for (position, (text, value)) in args.iter_mut().zip(values.iter().flatten()).enumerate() {
+            let wide = through.is_none()
+                && target
+                    .is_some_and(|target| ctx.ir.wide_parameters.contains(&(target, position)));
+            if let Some(whole) = extended_argument(value, text, *convention, ctx).or_else(|| {
+                wide.then(|| zero_extended_argument(value, text, *convention, ctx))
+                    .flatten()
+            }) {
                 *text = whole;
             }
         }
@@ -578,6 +586,25 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 *text = super::super::conformed(value, address, Some("const void *"), ctx);
             }
         }
+    }
+    // A callee not known to take a list gets its address as it declares it.
+    for (position, (text, value)) in args.iter_mut().zip(values.iter().flatten()).enumerate() {
+        if !vlk_ir::ir::va_list::is_list(value) {
+            continue;
+        }
+        let name = super::super::variadic::list_name(ctx);
+        *text = if super::super::variadic::takes_list(call, ctx.symbols) == Some(position) {
+            name
+        } else {
+            parameters
+                .as_ref()
+                .and_then(|parameters| parameters.get(position))
+                .filter(|ty| ty.is_pointer())
+                .map_or_else(
+                    || super::super::variadic::address(ctx),
+                    |ty| format!("({ty}){name}"),
+                )
+        };
     }
     // A list left as the frame object it is has a type of its own; where
     // `va_list` is a structure, no cast makes it one.
@@ -656,12 +683,18 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     if recovered
         && let Some(order) = target.and_then(|address| ctx.symbols.function_orders.get(&address))
-        && order.len() == args.len()
-        && order.iter().all(|argument| *argument < args.len())
+        && let Some(values) = values
+        && values.len() == args.len()
+        && Passed::cover(order, args.len())
     {
         args = order
             .iter()
-            .map(|argument| args[*argument].clone())
+            .map(|passed| match passed {
+                Passed::Argument(at) => args[*at].clone(),
+                Passed::Structure(ty, words) => {
+                    super::composites::gathered(ty, &values[words.clone()], ctx)
+                }
+            })
             .collect();
     }
     format!("{callee}({})", whole(args, ctx))
@@ -700,9 +733,36 @@ fn extended_argument(
     (extends && printed.text == text).then(|| printed.cast(64, true, 64).text)
 }
 
-/// The values a call passes for the conversions of its constant format, a
-/// floating one as the type it converts: a double, or a `long double`,
-/// which is one on targets where it is no wider.
+/// As [`extended_argument`], where C would pass an `unsigned int` to a
+/// parameter the callee reads whole.
+fn zero_extended_argument(
+    value: &Expr,
+    text: &str,
+    convention: vlk_types::types::Convention,
+    ctx: &Ctx<'_>,
+) -> Option<String> {
+    let format = ctx
+        .symbols
+        .target_format
+        .unwrap_or(vlk_base::target::Format::Elf);
+    if matches!(value, Expr::Const(_))
+        || convention
+            .argument_extension(&vlk_types::types::CType::U32, format)
+            .is_some_and(|extension| extension.width == 64 && !extension.signed)
+    {
+        return None;
+    }
+    let printed = super::super::expr::print_value_at(value, ctx, 64, false);
+    let narrow = printed.kind == crate::render::int::ValueKind::Integer
+        && printed.ty == crate::render::int::Int::promoted(32, false)
+        && printed.exact >= 64;
+    (narrow && printed.text == text).then(|| printed.cast(64, false, 64).text)
+}
+
+/// The values a call passes for the conversions of its constant format, each
+/// as the type it converts, as C converts no argument to it: a floating one
+/// as a double, or a `long double`, which is one on targets where it is no
+/// wider.
 fn format_arguments(
     args: &mut [String],
     values: &[Expr],
@@ -742,7 +802,13 @@ fn format_arguments(
     }
     let passed = args[fixed..].iter_mut().zip(&values[fixed..]).zip(&unnamed);
     for ((text, value), conversion) in passed {
-        if !conversion.floating() || conversion.width.bytes(model) > 8 {
+        if !conversion.floating() {
+            if let Some(converted) = format_argument(value, conversion, model, ctx) {
+                *text = converted;
+            }
+            continue;
+        }
+        if conversion.width.bytes(model) > 8 {
             continue;
         }
         let double = super::super::expr::float_operand(
@@ -758,6 +824,44 @@ fn format_arguments(
             double
         };
     }
+}
+
+/// `value` as the integer or the pointer `conversion` takes; `None` keeps the
+/// text it has as a pointer or as a value whose type the printer does not
+/// follow.
+fn format_argument(
+    value: &Expr,
+    conversion: &vlk_prototypes::prototypes::Conversion,
+    model: vlk_arch::arch::DataModel,
+    ctx: &Ctx<'_>,
+) -> Option<String> {
+    use crate::render::int::ValueKind;
+    if conversion.ty.is_pointer() {
+        let printed = super::super::expr::print_value_at(value, ctx, 64, false);
+        return (printed.kind == ValueKind::Integer)
+            .then(|| prototype_argument(value, &conversion.ty, false, ctx));
+    }
+    let bits = u32::from(conversion.width.bytes(model)) * 8;
+    let printed = super::super::expr::print_value_at(value, ctx, bits, true);
+    if printed.kind != ValueKind::Integer {
+        return None;
+    }
+    if printed.ty.bits == bits {
+        return Some(printed.text);
+    }
+    let ty = conversion.ty.to_string();
+    let ty = match ty.as_str() {
+        "long" | "unsigned long" | "long long" | "unsigned long long" => ty,
+        _ => vlk_types::types::type_of(
+            conversion.width.bytes(model),
+            conversion.ty.integer().is_none_or(|(_, signed)| signed),
+        )
+        .to_string(),
+    };
+    Some(format!(
+        "({ty}){}",
+        printed.uncast(bits).within(12, false).text
+    ))
 }
 
 fn whole(arguments: Vec<String>, ctx: &Ctx<'_>) -> String {

@@ -202,10 +202,15 @@ pub(super) fn callees(input: &Input<'_>) -> String {
                 let ret = call_returns.get(taken).copied().unwrap_or(&CType::U64);
                 let ordered: Vec<CType> = match symbols.function_orders.get(address) {
                     Some(order)
-                        if order.len() == types.len()
-                            && order.iter().all(|argument| *argument < types.len()) =>
+                        if vlk_analysis::analysis::Passed::cover(order, types.len()) =>
                     {
-                        order.iter().map(|argument| types[*argument].clone()).collect()
+                        order
+                            .iter()
+                            .map(|passed| match passed {
+                                vlk_analysis::analysis::Passed::Argument(at) => types[*at].clone(),
+                                vlk_analysis::analysis::Passed::Structure(ty, _) => ty.clone(),
+                            })
+                            .collect()
                     }
                     _ => types.clone(),
                 };

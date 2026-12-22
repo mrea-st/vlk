@@ -192,6 +192,8 @@ fn mips_calls_pass_further_arguments_after_a_text_that_is_no_format() {
                 let code = binary.decompile(address, None, None).unwrap();
                 let call = code
                     .lines()
+                    // Past the declaration of the callee.
+                    .filter(|line| line.starts_with(' '))
                     .find_map(|line| Some(line.split_once(&format!("{callee}("))?.1.to_owned()))
                     .unwrap_or_else(|| panic!("{target} {level}\n{code}"));
                 (call.matches(", ").count(), code)

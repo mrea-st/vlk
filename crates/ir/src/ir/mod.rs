@@ -1312,6 +1312,8 @@ pub struct ArgumentReach {
 pub struct FunctionIr {
     pub isa: Isa,
     pub convention: Convention,
+    /// The bytes of its arguments the function removes from the stack, when known.
+    pub stack_removed: Option<u16>,
     pub params: Vec<Param>,
     /// The source declaration and its ABI mapping, separate from physical inputs.
     pub declared_signature: Option<DeclaredSignature>,
@@ -1380,6 +1382,9 @@ pub struct FunctionIr {
     /// The parameters that the functions called directly declare as pointers to void, by
     /// function and position.
     pub untyped_parameters: std::collections::BTreeSet<(u64, usize)>,
+    /// The parameters that the functions called directly take as 64-bit
+    /// integers, by function and position.
+    pub wide_parameters: std::collections::BTreeSet<(u64, usize)>,
     /// The declarations of functions called directly on 32-bit ARM that
     /// take or return a structure or union, whose words the calls pass.
     pub callee_composites: std::collections::BTreeMap<u64, DeclaredSignature>,
@@ -1431,6 +1436,7 @@ impl FunctionIr {
         Self {
             isa,
             convention: Convention::of(isa, vlk_base::target::Format::Elf, false),
+            stack_removed: None,
             params: Vec::new(),
             declared_signature: None,
             stack_params: Vec::new(),
@@ -1461,6 +1467,7 @@ impl FunctionIr {
             result_extensions: Default::default(),
             callee_signatures: Default::default(),
             untyped_parameters: Default::default(),
+            wide_parameters: Default::default(),
             callee_composites: Default::default(),
             big_endian: false,
             float_abi: vlk_base::target::FloatAbi::default(),

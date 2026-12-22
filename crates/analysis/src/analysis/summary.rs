@@ -351,6 +351,7 @@ pub fn needs_parameter_analysis(program: &Program, addr: u64) -> bool {
     // A float argument is printed as the float it is only when the
     // callee's parameter says which.
     if parameter_kinds(program, addr).promoted != Some(false)
+        || summary.stack_structure
         || summary.floats.is_some_and(|count| count > 0)
     {
         return true;
@@ -1067,6 +1068,7 @@ fn merge_kinds(current: ParameterKinds, next: ParameterKinds) -> ParameterKinds 
         },
         pointers: current.pointers | next.pointers,
         strings: current.strings | next.strings,
+        wide: current.wide | next.wide,
     }
 }
 
@@ -1084,8 +1086,10 @@ fn merge(current: Summary, next: Summary) -> Summary {
             (Some(a), Some(b)) => Some(a.union(b)),
             (_, next) => next,
         },
+        declared: next.declared.or(current.declared),
         noreturn: current.noreturn || next.noreturn,
         stack: current.stack.max(next.stack),
+        stack_structure: next.stack_structure,
         stack_widths: next.stack_widths,
         stack_results: next.stack_results,
         indirect_result: current.indirect_result || next.indirect_result,
@@ -1158,8 +1162,10 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             .filter(|prototype| !prototype.variadic)
             .map(|prototype| prototype.params.iter().filter(in_float_register).count()),
         inputs: None,
+        declared: None,
         noreturn,
         stack: 0,
+        stack_structure: false,
         stack_widths: [0; 16],
         stack_results: [(0, 0); 9],
         indirect_result: false,
@@ -1257,6 +1263,21 @@ fn argument_count(
         .count()
 }
 
+/// The registers and the words of the stack that the declaration of the
+/// function at `addr` places its parameters in.
+fn declared_places(image: &Image, addr: u64) -> Option<(Registers, usize)> {
+    super::typing::declared_places(
+        &vlk_loader::loader::dwarf::function_types(image, addr)?,
+        image.isa,
+        crate::lift::convention_of(image, addr),
+        crate::lift::soft_float::float_abi_at(image, addr),
+    )
+}
+
+pub(crate) fn declared_registers(image: &Image, addr: u64) -> Option<Registers> {
+    declared_places(image, addr).map(|(registers, _)| registers)
+}
+
 fn compute(
     program: &Program,
     addr: u64,
@@ -1311,6 +1332,20 @@ fn compute(
                 && declaration.signature.params.is_empty()
                 && !declaration.signature.variadic);
     let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
+    let (declared, declared_stack) = declared_places(image, addr)
+        .map_or((None, 0), |(registers, stack)| (Some(registers), stack));
+    // A call passes every declared argument, also one the body never reads.
+    let count = |registers: &[u16]| {
+        count(registers).max(
+            declared
+                .and_then(|declared| {
+                    registers
+                        .iter()
+                        .rposition(|register| declared.contains(*register))
+                })
+                .map_or(0, |last| last + 1),
+        )
+    };
     let wide_return = vlk_arch::arch::register_pairs(image.isa)
         && crate::lift::pairs32::types(program, addr).is_some_and(|(_, ret)| {
             crate::lift::pairs32::wide(&crate::lift::pairs32::passed_as(&ret, float_abi))
@@ -1349,13 +1384,16 @@ fn compute(
                 .inputs
                 .map(|inputs| inputs.intersection(signature.arguments))
         },
+        declared,
         noreturn: named.noreturn
             || (!can_return(&blocks)
                 && !function
                     .name
                     .as_deref()
                     .is_some_and(|name| RETURNING_RUNTIME.contains(&name))),
-        stack: signature.stack.len(),
+        stack: signature.stack.len().max(declared_stack),
+        stack_structure: !signature.stack.is_empty()
+            && (signature.aggregate || signature.stack_pair),
         stack_widths: std::array::from_fn(|slot| match signature.stack_widths.get(slot) {
             Some(8) | None => 0,
             Some(width) => *width,
@@ -1485,6 +1523,18 @@ fn kinds_of(
                 })
                 .fold(0, |bits, (position, _)| bits | 1 << position)
         },
+        wide: convention
+            .arguments()
+            .iter()
+            .enumerate()
+            .filter(|(_, register)| {
+                signature.params.iter().any(|param| {
+                    param.index == **register
+                        && !param.ty.is_pointer()
+                        && param.ty.integer().is_some_and(|(bits, _)| bits == 64)
+                })
+            })
+            .fold(0, |bits, (position, _)| bits | 1 << position),
     }
 }
 

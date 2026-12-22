@@ -448,12 +448,13 @@ pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
             // copy takes instead.
             let registers: Option<u32> = parameters
                 .iter()
-                .map(
-                    |parameter| match locals::entry_place(&dwarf, &unit, *parameter, low)? {
+                .map(|parameter| {
+                    match locals::entry_place(image, &dwarf, &unit, entry, *parameter, low)? {
                         locals::EntryPlace::Registers(registers) => Some(registers),
                         locals::EntryPlace::Memory => Some(0),
-                    },
-                )
+                        locals::EntryPlace::Copied => None,
+                    }
+                })
                 .try_fold(0, |all, registers| Some(all | registers?));
             if let Some(registers) = registers {
                 *found.entry(low).or_default() |= registers;
@@ -590,7 +591,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             || variant
                 && !origins_of_entry.is_empty()
                 && listed.iter().any(|parameter| {
-                    locals::entry_place(&dwarf, &unit, *parameter, addr).is_none()
+                    locals::entry_place(image, &dwarf, &unit, entry, *parameter, addr).is_none()
                 });
         let mut params = Vec::new();
         let mut param_function_results = Vec::new();

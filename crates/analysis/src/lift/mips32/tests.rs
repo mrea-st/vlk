@@ -566,8 +566,9 @@ fn an_argument_the_callee_does_not_read_keeps_its_place() {
     };
     let plain = arguments(0);
     assert_eq!(plain.len(), 4, "{plain:?}");
-    assert!(matches!(plain[1], vlk_ir::ir::Expr::Const(0)));
-    assert!(matches!(plain[2], vlk_ir::ir::Expr::Const(0)));
+    // The caller hands on a3 as its own, so a1 and a2 are its own too.
+    assert!(matches!(plain[1], vlk_ir::ir::Expr::Reg { index: 3, .. }));
+    assert!(matches!(plain[2], vlk_ir::ir::Expr::Reg { index: 4, .. }));
     // Where float arguments take the place of general registers, the
     // call passes only what is read.
     assert_eq!(

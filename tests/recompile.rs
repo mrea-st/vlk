@@ -3801,6 +3801,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
     FunctionIr {
         isa: Isa::X86_64,
         convention: Convention::SysV,
+        stack_removed: None,
         declared_signature: None,
         params,
         stack_params: Vec::new(),
@@ -3831,6 +3832,7 @@ fn synthetic_ir(name: &str, params: Vec<Param>, ret_type: CType, stmts: Vec<Stmt
         result_extensions: Default::default(),
         callee_signatures: Default::default(),
         untyped_parameters: Default::default(),
+        wide_parameters: Default::default(),
         big_endian: false,
         float_abi: Default::default(),
         callee_results: Default::default(),

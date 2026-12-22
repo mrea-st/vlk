@@ -10,6 +10,9 @@ use super::run::{observable, same_kind};
 /// The most blocks looked at to pair the two functions, past which they are left as they are.
 const STEPS: usize = 20_000;
 
+/// The most branches followed one inside another, which bounds the stack the search takes.
+const DEPTH: usize = 100;
+
 /// Both functions with the same blocks in the same order.
 pub struct Paired {
     pub before: Vec<Block>,
@@ -52,7 +55,10 @@ pub fn paired(
     let mut pairing = Pairing {
         blocks,
         found: BTreeMap::new(),
+        replaced: Vec::new(),
+        open: Vec::new(),
         steps: 0,
+        depth: 0,
     };
     let entry = before[0].start;
     let common: Vec<u64> = before
@@ -109,7 +115,12 @@ impl Pair {
 struct Pairing {
     blocks: [BTreeMap<u64, Body>; 2],
     found: BTreeMap<u64, Pair>,
+    /// What each pair put into `found` took the place of, for taking it out again.
+    replaced: Vec<(u64, Option<Pair>)>,
+    /// The blocks whose pairs are being searched, each for the one before it.
+    open: Vec<u64>,
     steps: usize,
+    depth: usize,
 }
 
 fn targets(stmt: &Stmt) -> Vec<u64> {
@@ -200,23 +211,50 @@ impl Pairing {
         let Some(pair) = self.matched(old, new, &mut [BTreeSet::new(), BTreeSet::new()]) else {
             return false;
         };
-        self.found
-            .insert(start, pair.clone())
-            .is_none_or(|other| other == pair)
+        let same = self.found.get(&start).is_none_or(|other| *other == pair);
+        self.put(start, pair);
+        same
+    }
+
+    fn put(&mut self, start: u64, pair: Pair) {
+        let other = self.found.insert(start, pair);
+        self.replaced.push((start, other));
+    }
+
+    /// Takes out the pairs found since `replaced` had `kept` entries, and gives them.
+    fn undo(&mut self, kept: usize) -> Vec<(u64, Pair)> {
+        let mut undone = Vec::new();
+        while self.replaced.len() > kept {
+            let (start, other) = self.replaced.pop().expect("more than are kept");
+            let pair = match other {
+                Some(other) => self.found.insert(start, other),
+                None => self.found.remove(&start),
+            };
+            undone.push((start, pair.expect("a pair put there")));
+        }
+        undone.reverse();
+        undone
     }
 
     /// `old` and `new` as they go on side by side, each jump to a block the other side does
     /// not have followed once at most.
-    fn matched(
+    fn matched(&mut self, old: Body, new: Body, followed: &mut [BTreeSet<u64>; 2]) -> Option<Pair> {
+        self.steps += 1;
+        if self.steps > STEPS || self.depth == DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let pair = self.matched_within(old, new, followed);
+        self.depth -= 1;
+        pair
+    }
+
+    fn matched_within(
         &mut self,
         mut old: Body,
         mut new: Body,
         followed: &mut [BTreeSet<u64>; 2],
     ) -> Option<Pair> {
-        self.steps += 1;
-        if self.steps > STEPS {
-            return None;
-        }
         loop {
             let absent = |side: usize, body: &Body| -> Option<u64> {
                 let Some(Stmt::Br {
@@ -300,9 +338,9 @@ impl Pairing {
         };
         match (&last, old.next) {
             (Stmt::Brif { target, .. }, Some(next)) => {
-                let paired = self.found.clone();
-                let on = self.trying(going(next), left.clone(), followed);
-                let past = std::mem::replace(&mut self.found, paired);
+                let kept = self.replaced.len();
+                let on = self.matched(going(next), left.clone(), &mut followed.clone());
+                let past = self.undo(kept);
                 let taken = self.taken(*target, left);
                 // Where the rewritten side may be either way by its kinds of statements, the
                 // statements it still has as they were tell.
@@ -315,7 +353,10 @@ impl Pairing {
                     (on, _) => on,
                 };
                 if let Some(on) = on {
-                    self.found = past;
+                    self.undo(kept);
+                    for (start, pair) in past {
+                        self.put(start, pair);
+                    }
                     new.stmts.push(decided(*target, false));
                     return Some(Pair {
                         old: old.stmts,
@@ -355,16 +396,6 @@ impl Pairing {
         }
     }
 
-    /// As [`Self::matched`], with the pairs found on the way left out where it fails.
-    fn trying(&mut self, old: Body, new: Body, followed: &[BTreeSet<u64>; 2]) -> Option<Pair> {
-        let found = self.found.clone();
-        let pair = self.matched(old, new, &mut followed.clone());
-        if pair.is_none() {
-            self.found = found;
-        }
-        pair
-    }
-
     /// What the rewritten side still assigns before it goes where the original's branch to
     /// `target` does, if `left` goes there: by a jump, or as it holds that block itself. With
     /// it, how many statements are the same there.
@@ -380,13 +411,17 @@ impl Pairing {
         {
             return Some((assigned.to_vec(), 1));
         }
-        if self.blocks[1].contains_key(&target) {
+        // A block searched inside its own search goes on without end.
+        if self.blocks[1].contains_key(&target) || self.open.contains(&target) {
             return None;
         }
-        let found = self.found.clone();
+        let kept = self.replaced.len();
         let old = self.blocks[0].get(&target)?.clone();
-        if !self.pair(target, old, left) {
-            self.found = found;
+        self.open.push(target);
+        let paired = self.pair(target, old, left);
+        self.open.pop();
+        if !paired {
+            self.undo(kept);
             return None;
         }
         Some((Vec::new(), self.found[&target].same()))

@@ -700,6 +700,57 @@ fn object_constants_that_no_relocation_writes_are_read() {
     assert!(code.contains("3.25e0"), "{code}");
 }
 
+/// The code of a shared library starts low, yet a function's address takes a whole
+/// pointer once the library is loaded. Skipped for a target the compiler does not have.
+#[test]
+fn a_function_address_in_a_shared_library_is_held_whole() {
+    let scratch = common::root().join("target/low-functions");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("low.c");
+    std::fs::write(
+        &source,
+        "typedef int (*call)(int); int take(int); int hand(call);\n\
+         #define FUNCTION __attribute__((noinline, visibility(\"hidden\"))) int\n\
+         FUNCTION one(int x) { return take(x) + 1; }\n\
+         FUNCTION two(int x) { return take(x) + 2; }\n\
+         int pick(int c) { call f = c ? one : two; take(3); hand(f); return hand(f); }\n\
+         call back(int c) { take(4); return c ? one : two; }\n\
+         call only(void) { return one; }\n",
+    )
+    .unwrap();
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu"] {
+        let library = scratch.join(format!("{target}.so"));
+        let compiled = std::process::Command::new("clang")
+            .arg(format!("--target={target}"))
+            .args(["-O2", "-fPIC", "-shared", "-nostdlib", "-fuse-ld=lld"])
+            .args(["-Wl,--image-base=0", "-Wl,-z,max-page-size=4096"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&library)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !compiled {
+            vlk_base::skip_test(format!("low functions: no compiler for {target}"));
+            continue;
+        }
+        let mut binary = Binary::open(&library).unwrap();
+        for name in ["pick", "back", "only"] {
+            let address = binary.find(name).unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            assert!(code.contains("(uintptr_t)one"), "{target}: {code}");
+            for narrow in [
+                "int8_t v",
+                "int16_t v",
+                "int32_t v",
+                "int32_t back",
+                "int32_t only",
+            ] {
+                assert!(!code.contains(narrow), "{target}: {code}");
+            }
+        }
+    }
+}
+
 /// The code of an object starts low, where numbers are the addresses of functions
 /// too: one stays a number, while a function whose address is taken keeps its name,
 /// with a relocation or, in the same section, without. Skipped for a target the
@@ -758,13 +809,18 @@ fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
                 ("number", "take(0x100"),
                 ("large", "take(0x10000"),
                 ("built", "take(0x10100"),
-                ("named", "hand(shown"),
                 ("local", "hand(hidden"),
             ] {
                 let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
                 let code = binary.decompile(address, None, None).unwrap();
                 assert!(code.contains(text), "{target} {level} {pic}: {code}");
             }
+            let address = binary.find(&format!("{prefix}named")).unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            assert!(
+                code.contains("hand(shown") || code.contains("int64_t v1 = (uintptr_t)shown"),
+                "{target} {level} {pic}: {code}"
+            );
         }
     }
 }

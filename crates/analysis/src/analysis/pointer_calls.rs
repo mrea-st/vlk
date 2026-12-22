@@ -105,6 +105,7 @@ impl Pointers<'_> {
                 self.ir.convention,
                 super::pairs32::named_float_abi(self.ir, self.types.variadic),
                 &params,
+                self.ir.stack_removed,
             )?;
             Some(params.into_iter().zip(places))
         });
@@ -145,6 +146,24 @@ impl Pointers<'_> {
                     Held::Frame(slot) if *op == BinOp::Add => Some(Held::Frame(slot + delta)),
                     Held::Frame(slot) => Some(Held::Frame(slot - delta)),
                     Held::Typed(_) => None,
+                }
+            }
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } => {
+                let Held::Frame(slot) = self.eval(lhs, state)? else {
+                    return None;
+                };
+                let rounded = Expr::bin(
+                    BinOp::And,
+                    Expr::reg(self.stack.sp, 64),
+                    rhs.as_ref().clone(),
+                );
+                match self.stack.step(slot, &rounded) {
+                    Step::Moves(slot) => Some(Held::Frame(slot)),
+                    Step::Unknown | Step::Other => None,
                 }
             }
             Expr::Load { addr, width: 4, .. } => self.loaded(addr, state),

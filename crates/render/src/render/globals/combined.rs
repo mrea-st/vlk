@@ -67,6 +67,10 @@ impl Declaration {
         let Ok(address) = u64::from_str_radix(address, 16) else {
             return None;
         };
+        // The name of a pointer to a function stands inside its type.
+        if declaration.contains('(') {
+            return None;
+        }
         let Some((ty, name)) = declaration.rsplit_once(' ') else {
             return None;
         };
@@ -393,6 +397,22 @@ mod tests {
         let first = lines.next().expect("a line");
         let parsed = Declaration::parse(first, &mut lines).expect("a definition");
         assert_eq!(parsed.values, Some(values));
+    }
+
+    #[test]
+    fn a_pointer_to_a_function_keeps_its_declaration_where_others_are_merged() {
+        let pointers = "extern int (*gtab[])(int); /* address: 0xb00 */";
+        let code = [
+            function("f", pointers, "gtab[a0](1)"),
+            function("g", pointers, "gtab[a0](2)"),
+            function("h", "extern uint8_t g_b50; /* address: 0xb50 */", "g_b50"),
+            function("i", "extern uint32_t g_b50; /* address: 0xb50 */", "g_b50"),
+        ]
+        .concat();
+        let combined = crate::render::prelude::combine(&code);
+        assert_eq!(combined.matches(pointers).count(), 1, "{combined}");
+        assert_eq!(combined.matches("extern ").count(), 2, "{combined}");
+        assert!(combined.contains("gtab[a0](2)"), "{combined}");
     }
 
     #[test]

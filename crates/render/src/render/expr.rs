@@ -209,7 +209,19 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
 /// An operand of an operation C applies to integers only: a pointer is
 /// taken as its address, an integer.
 fn integral(expr: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed {
-    print(expr, ctx, bits).address_integer()
+    integral_in(expr, ctx, bits, ConstantUse::Number)
+}
+
+/// The result of a floating-point operation is taken as its bits.
+fn integral_in(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
+    let printed = print_in(expr, ctx, bits, usage);
+    match expr {
+        Expr::Apply { op, .. } if !ctx.bit_values() => match op.result_precision() {
+            Some(precision) => float_bits(printed.text, precision),
+            None => printed.address_integer(),
+        },
+        _ => printed.address_integer(),
+    }
 }
 
 fn shift_count(expr: &Expr, ctx: &Ctx<'_>) -> (Printed, u32) {
@@ -299,7 +311,7 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
             .and_then(|amount| bits.checked_add(amount))
             .filter(|read| *read < 64)
     {
-        let value = print_in(lhs, ctx, read, ConstantUse::Hex).address_integer();
+        let value = integral_in(lhs, ctx, read, ConstantUse::Hex);
         if value.ty.signed && either_sign(&value) {
             return Printed::new(
                 format!(
@@ -313,7 +325,7 @@ fn shift(op: BinOp, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>, bits: u32) -> Printed
             );
         }
     }
-    let mut value = print_in(lhs, ctx, read, ConstantUse::Hex).address_integer();
+    let mut value = integral_in(lhs, ctx, read, ConstantUse::Hex);
     let value_bits = value.unsigned_bits().min(if value.exact == ALL {
         value_width(lhs, ctx)
     } else {
@@ -594,7 +606,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 }
             };
             let inverted = widened(
-                print_in(lhs, ctx, bits, ConstantUse::Bits).address_integer(),
+                integral_in(lhs, ctx, bits, ConstantUse::Bits),
                 lhs,
                 bits,
                 keeps,
@@ -759,7 +771,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
                 Expr::Const(value) if matches!(op, BinOp::And | BinOp::Or | BinOp::Xor) => {
                     constant(*value, ConstantUse::Bits)
                 }
-                _ => print_in(side, ctx, read, usage).address_integer(),
+                _ => integral_in(side, ctx, read, usage),
             };
             binary(*op, (side(lhs), lhs), (side(rhs), rhs), bits, ctx)
         }
@@ -1224,6 +1236,8 @@ fn named_register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
         Range::Unsigned(ctx.value_bits[&index])
     } else if declared.signed {
         Range::Signed(declared.bits)
+    } else if declared.param && declared.truth {
+        Range::Unsigned(1)
     } else {
         Range::Unsigned(declared.bits)
     })

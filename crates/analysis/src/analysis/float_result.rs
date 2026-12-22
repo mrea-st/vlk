@@ -135,12 +135,36 @@ pub(super) fn float_readers(program: &Program) -> FxHashSet<u64> {
     }
 }
 
+/// What the float return register holds.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Held {
+    #[default]
+    Unknown,
+    /// Zero, which is zero in either precision.
+    Zero,
+    Float(Precision),
+}
+
+impl Held {
+    fn of(precision: Option<Precision>) -> Self {
+        precision.map_or(Held::Unknown, Held::Float)
+    }
+
+    fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (Held::Zero, held) | (held, Held::Zero) => held,
+            _ if self == other => self,
+            _ => Held::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Written {
     float: bool,
     int: bool,
     float_last: bool,
-    precision: Option<Precision>,
+    held: Held,
 }
 
 impl Written {
@@ -149,11 +173,7 @@ impl Written {
             float: self.float && other.float,
             int: self.int && other.int,
             float_last: self.float_last && other.float_last,
-            precision: if self.precision == other.precision {
-                self.precision
-            } else {
-                None
-            },
+            held: self.held.join(other.held),
         }
     }
 }
@@ -219,14 +239,17 @@ fn written_at_returns(
                 Stmt::Assign { dest, value, .. } if dest.index == slot => {
                     state.float = true;
                     state.float_last = true;
-                    state.precision = written_precision(value, slot);
+                    state.held = match value {
+                        Expr::Const(0) => Held::Zero,
+                        _ => Held::of(written_precision(value, slot)),
+                    };
                 }
                 Stmt::Call { .. } => {
                     let written = vlk_ir::ir::visit::statement_writes(stmt);
                     if written.contains(&slot) {
                         state.float = false;
                         state.float_last = false;
-                        state.precision = None;
+                        state.held = Held::Unknown;
                     }
                     if written.contains(&vlk_arch::arch::RETURN) {
                         state.int = true;
@@ -238,7 +261,7 @@ fn written_at_returns(
                     {
                         state.float = true;
                         state.float_last = true;
-                        state.precision = Some(precision);
+                        state.held = Held::Float(precision);
                     }
                 }
                 Stmt::Ret { .. } => returns.push(state),
@@ -277,10 +300,10 @@ fn float_result_read(
         returns.iter().all(|state| !state.int || state.float_last);
     let single = returns
         .iter()
-        .any(|state| state.precision == Some(Precision::Single))
+        .any(|state| state.held == Held::Float(Precision::Single))
         && returns
             .iter()
-            .all(|state| state.precision != Some(Precision::Double));
+            .all(|state| state.held != Held::Float(Precision::Double));
     // What a caller reads is the function's own when it writes the
     // register or calls something that may.
     let left_by_function = read_by_callers

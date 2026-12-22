@@ -139,6 +139,44 @@ pub(crate) fn untyped_parameters(
     found
 }
 
+/// The parameters that the functions `ir` calls directly take as 64-bit integers.
+pub(crate) fn wide_parameters(
+    program: &Program,
+    ir: &vlk_ir::ir::FunctionIr,
+) -> std::collections::BTreeSet<(u64, usize)> {
+    if vlk_arch::arch::pointer_bytes(ir.isa) != 8 {
+        return Default::default();
+    }
+    let targets: FxHashSet<u64> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match stmt {
+            vlk_ir::ir::Stmt::Call {
+                target: Some(target),
+                through: None,
+                ..
+            } => Some(*target),
+            _ => None,
+        })
+        .collect();
+    targets
+        .into_iter()
+        .flat_map(|target| {
+            let wide = super::summary::parameter_kinds(program, target).wide;
+            // A variadic function saves the registers of its further
+            // arguments whole, whatever they hold.
+            let named = match super::summary::summary(program, target).further_from {
+                0 => 32,
+                named => usize::from(named),
+            };
+            (0..named)
+                .filter(move |position| wide >> position & 1 != 0)
+                .map(move |position| (target, position))
+        })
+        .collect()
+}
+
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {
     let image = &program.image;
     let Some(types) = vlk_loader::loader::dwarf::virtual_calls::function_types(image, address)

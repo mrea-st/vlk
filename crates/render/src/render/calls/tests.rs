@@ -1,5 +1,6 @@
 use rustc_hash::FxHashMap;
 
+use vlk_analysis::analysis::refs::Reference;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Expr, FunctionIr, RegRef, Stmt, VARIABLE_BASE};
 use vlk_types::types::{CType, Convention, Param};
@@ -951,4 +952,96 @@ fn a_byte_result_of_a_wider_callee_keeps_its_variable() {
     let text = byte_result_tested_against_zero(&crate::render::Symbols::default());
     assert!(text.contains("uint8_t v1 = sub_1000();"), "{text}");
     assert!(!text.contains("(uint8_t)"), "{text}");
+}
+
+#[test]
+fn a_value_a_format_reads_is_passed_as_the_type_of_its_conversion() {
+    const FORMAT: u64 = 0x2000;
+    let symbols = crate::render::Symbols {
+        functions: FxHashMap::from_iter([(0x1000, "printf".to_owned())]),
+        ..Default::default()
+    };
+    let render = |format: &str, arg: Expr| {
+        let references = [Reference {
+            addr: FORMAT,
+            section: ".rodata".to_owned(),
+            text: Some(format.to_owned()),
+            pointer: None,
+            guid: None,
+        }];
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                call(0x1000, vec![Expr::Const(FORMAT), arg]),
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        let param = |index: u16, name: &str, ty: CType| Param {
+            index,
+            name: name.to_owned(),
+            ty,
+        };
+        ir.params = vec![param(7, "a0", CType::I32), param(6, "a1", CType::I64)];
+        crate::render::render(&ir, &references, &symbols, &[])
+    };
+    let extended = || Expr::SignExtend {
+        value: Box::new(Expr::reg(7, 32)),
+        width: 4,
+    };
+    let wide = || Expr::reg(6, 64);
+    for (format, arg, printed) in [
+        ("%ld", extended(), "(long)a0"),
+        ("%llx", extended(), "(unsigned long long)a0"),
+        ("%zd", extended(), "(int64_t)a0"),
+        ("%d", extended(), "a0"),
+        ("%d", wide(), "(int32_t)a1"),
+        ("%ld", wide(), "a1"),
+        ("%p", wide(), "(void *)a1"),
+        ("%s", wide(), "(const char *)a1"),
+    ] {
+        let text = render(format, arg);
+        let expected = format!("printf(\"{format}\", {printed});");
+        assert!(text.contains(&expected), "{expected} in {text}");
+    }
+}
+
+#[test]
+fn an_unsigned_argument_a_callee_reads_whole_is_passed_whole() {
+    let render = |wide: bool, arg: Expr| {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                call(0x1000, vec![arg]),
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        ir.params = vec![Param {
+            index: 0,
+            name: "a0".to_owned(),
+            ty: CType::U32,
+        }];
+        if wide {
+            ir.wide_parameters.insert((0x1000, 0));
+        }
+        crate::render::render(&ir, &[], &crate::render::Symbols::default(), &[])
+    };
+    let low = || {
+        Expr::bin(
+            vlk_ir::ir::BinOp::And,
+            Expr::reg(0, 64),
+            Expr::Const(0xffff_ffff),
+        )
+    };
+    let text = render(true, low());
+    assert!(text.contains("sub_1000((uint64_t)a0);"), "{text}");
+    let text = render(false, low());
+    assert!(text.contains("sub_1000(a0);"), "{text}");
+    let text = render(true, Expr::Const(7));
+    assert!(text.contains("sub_1000(7);"), "{text}");
 }

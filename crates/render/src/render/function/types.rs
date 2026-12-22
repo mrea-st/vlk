@@ -560,12 +560,15 @@ pub(super) fn declared(ty: &CType, param: bool) -> Option<expr::Declared> {
             signed,
             param,
             integer: true,
+            truth: matches!(ty, CType::Named(name)
+                if name.split_whitespace().any(|word| matches!(word, "bool" | "_Bool"))),
         }),
         None => ty.is_pointer().then_some(expr::Declared {
             bits: 64,
             signed: false,
             param,
             integer: false,
+            truth: false,
         }),
     }
 }

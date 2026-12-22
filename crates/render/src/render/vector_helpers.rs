@@ -149,6 +149,16 @@ fn table_definition(op: Operation) -> Option<String> {
                 u32::from(position) * per_part
             )
         }
+        Operation::Crc32 { castagnoli, bits } => {
+            let polynomial = if castagnoli {
+                "0x82f63b78"
+            } else {
+                "0xedb88320"
+            };
+            format!(
+                "static inline uint32_t {name}(uint32_t crc, uint64_t value) {{\n    for (unsigned i = 0; i < {bits}; ++i) {{\n        uint32_t bit = (crc ^ (uint32_t)(value >> i)) & 1;\n        crc = crc >> 1 ^ (bit ? {polynomial} : 0);\n    }}\n    return crc;\n}}\n"
+            )
+        }
         Operation::LaneMask(bits) => format!(
             "static inline uint64_t {name}(uint64_t a) {{\n    uint64_t out = 0;\n    for (unsigned i = 0; i < {}; ++i) {{\n        if ((a >> i) & 1) out |= (UINT64_MAX >> {}) << (i * {bits});\n    }}\n    return out;\n}}\n",
             64 / u32::from(bits),
@@ -201,6 +211,26 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
 #[cfg(test)]
 mod tests {
     use vlk_ir::ir::{LaneOp, Operation};
+
+    #[test]
+    fn a_checksum_step_is_defined_where_it_is_called() {
+        use vlk_ir::ir::{Expr, FunctionIr, Stmt};
+        let op = Operation::Crc32 {
+            castagnoli: true,
+            bits: 32,
+        };
+        let value = Expr::apply(op, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
+        let ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![Stmt::Ret { value, at: None }],
+        );
+        let name = super::name(op);
+        let definitions = super::definitions(&ir, &format!("return {name}(a0, a1);"));
+        assert!(
+            definitions.contains(&format!("static inline uint32_t {name}(")),
+            "{definitions}"
+        );
+    }
 
     #[test]
     fn lane_helpers_need_no_128_bit_integers_below_64_bit_lanes() {

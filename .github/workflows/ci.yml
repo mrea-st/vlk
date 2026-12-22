@@ -204,17 +204,17 @@ jobs:
           name: test-seconds-${{ matrix.partition }}
           path: test-seconds.tsv
           retention-days: 7
-      # Some expected outputs differ on Linux; on failure, the failed tests run
-      # again writing what they expect, to review and commit from another machine.
-      - if: failure()
-        run: >
-          docker run --rm --security-opt seccomp=unconfined
-          -v "$PWD:/work" -v "${{ runner.temp }}/tests:/tests"
-          -e CARGO_TERM_COLOR -e VLK_BLESS=1 vlk-reference
-          sh -c '[ -f target/nextest/ci/junit.xml ] || exit 0; filter=$(uv run --no-project python -I tests/scripts/failed_tests.py target/nextest/ci/junit.xml);
-          [ -z "$filter" ] || cargo nextest run --archive-file /tests/tests.tar.zst --extract-to . --extract-overwrite --profile ci --no-tests=pass -E "$filter" || true';
-          git diff --binary > expected-outputs.diff
-      - if: failure()
+      # Some expected outputs differ on Linux; the tests that found others than
+      # expected leave them, to review and commit from another machine.
+      - id: expected
+        if: failure()
+        run: |
+          [ -d target/expected ] || exit 0
+          cp -R target/expected/. .
+          git add --intent-to-add tests
+          git diff --binary -- tests > expected-outputs.diff
+          echo "found=true" >> "$GITHUB_OUTPUT"
+      - if: failure() && steps.expected.outputs.found
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: expected-outputs-${{ matrix.partition }}
@@ -263,15 +263,20 @@ jobs:
       # Leak suppressions match function names, so the sanitizer needs the
       # symbolizer of the runner's clang. One thread keeps the memory the
       # sanitizer holds for freed blocks to what one input uses.
+      # Decompiling the corpus alone takes about four minutes, so it starts first
+      # and the other targets share the runner's three remaining cores.
       - env:
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
           VLK_THREADS: 1
         run: |
           PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
-          for target in elf pe macho functions decompile script_request mcp_request; do
-            cargo +nightly fuzz run --target-dir target/fuzz "$target" -- \
-              -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 || exit 1
-          done
+          cargo +nightly fuzz build --target-dir target/fuzz
+          failed=0
+          printf '%s\n' decompile functions elf pe macho script_request mcp_request |
+            xargs -P 4 -I '{}' sh -c 'cargo +nightly fuzz run --target-dir target/fuzz {} -- \
+              -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-{}.log" 2>&1' || failed=1
+          tail -n +1 "$RUNNER_TEMP"/fuzz-*.log
+          exit "$failed"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

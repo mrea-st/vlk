@@ -31,6 +31,7 @@ mod documented_commands;
 mod emulation;
 mod execution;
 mod function_pointer_types;
+mod gcc_probes;
 mod golden;
 mod hard_float;
 mod i386;

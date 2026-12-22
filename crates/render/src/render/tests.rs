@@ -3590,6 +3590,7 @@ fn variadic_ir(arg: vlk_ir::ir::va_list::Arg) -> FunctionIr {
                     first: 6,
                     floats: 0,
                     guarded: false,
+                    again: false,
                 }),
                 inputs: vec![
                     list.clone(),
@@ -3829,4 +3830,29 @@ fn a_call_given_the_address_of_its_result_says_so() {
         },
     );
     assert!(!rendered(&ir).contains(comment));
+}
+
+#[test]
+fn a_datum_named_like_the_stack_pointer_is_not_hidden_by_it() {
+    let mut symbols = Symbols::default();
+    symbols.data.insert(0x1000, "rsp".to_owned());
+    let datum = Expr::Load {
+        addr: Box::new(Expr::Const(0x1000)),
+        width: 8,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt::Ret {
+            value: Expr::bin(BinOp::Xor, datum, Expr::reg(4, 64)),
+            at: None,
+        }],
+    );
+    ir.ret_type = CType::U64;
+    let code = render(&ir, &[], &symbols, &[(0x1000, 8)]);
+    assert!(
+        code.contains("uint64_t rsp = vlk_entry_stack_pointer();"),
+        "{code}"
+    );
+    assert!(code.contains("return rsp_1000 ^ rsp;"), "{code}");
 }

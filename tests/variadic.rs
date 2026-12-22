@@ -333,7 +333,12 @@ unsigned long long widened_values(int count, ...) {
             .addr;
         let code = binary.decompile(address, None, None).unwrap();
         assert!(!code.contains("va_arg("), "{name}: {code}");
-        assert!(!code.contains("va_start("), "{name}: {code}");
+        // Where a list is a pointer, the reads go through it as they are.
+        assert_eq!(
+            code.contains("va_start("),
+            name == "apple",
+            "{name}: {code}"
+        );
     }
 }
 
@@ -859,7 +864,8 @@ fn wide_pairs_keep_their_accesses(directory: &str, compiler: &Path, target: &str
         .decompile(address, None, None)
         .expect("the compiled fixture must support decompilation");
     assert!(!code.contains("va_arg("), "{target}: {code}");
-    assert!(!code.contains("va_start("), "{target}: {code}");
+    // They go through the list, which is a pointer on these targets.
+    assert!(code.contains("va_start("), "{target}: {code}");
 }
 
 #[test]
@@ -1211,8 +1217,12 @@ fn uncertain_pointer_lists_keep_the_original_accesses() {
                 !code.contains("va_arg("),
                 "{fixture} mutation {mutation}: {code}"
             );
-            assert!(
-                !code.contains("va_start("),
+            // The accesses still go through the list where the address of
+            // the first further argument and every saved register are in
+            // their places.
+            assert_eq!(
+                code.contains("va_start("),
+                !matches!(mutation, 0 | 3 | 5),
                 "{fixture} mutation {mutation}: {code}"
             );
         }
@@ -1751,6 +1761,58 @@ const WRAPPERS: &[(&str, &str)] = &[
     return length + (int)strlen(out);
 }"#,
     ),
+    (
+        "started_twice",
+        r#"int started_twice(char *out, const char *format, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, format);
+    int length = vsnprintf(0, 0, format, args);
+    __builtin_va_end(args);
+    if (length > 250) return -1;
+    __builtin_va_start(args, format);
+    vsnprintf(out, length + 1, format, args);
+    __builtin_va_end(args);
+    return length;
+}"#,
+    ),
+    (
+        "copied_list",
+        r#"int copied_list(char *out, const char *format, ...) {
+    __builtin_va_list args, again;
+    __builtin_va_start(args, format);
+    __builtin_va_copy(again, args);
+    int length = vsnprintf(0, 0, format, args);
+    __builtin_va_end(args);
+    length += vsprintf(out, format, again);
+    __builtin_va_end(again);
+    return length;
+}"#,
+    ),
+    (
+        "tried_again",
+        r#"int tried_again(char *out, const char *format, ...) {
+    int size = 8, length;
+    for (;;) {
+        __builtin_va_list args;
+        __builtin_va_start(args, format);
+        length = vsnprintf(out, size, format, args);
+        __builtin_va_end(args);
+        if (length < size) return size;
+        size *= 2;
+    }
+}"#,
+    ),
+    (
+        "read_first",
+        r#"int read_first(char *out, int unused, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, unused);
+    const char *format = __builtin_va_arg(args, const char *);
+    int length = vsnprintf(out, 250, format, args);
+    __builtin_va_end(args);
+    return length;
+}"#,
+    ),
 ];
 
 const WRAPPER_TARGETS: &[(&str, &str)] = &[
@@ -1815,7 +1877,7 @@ size_t strlen(const char *);
                 if !target.contains("64") {
                     continue;
                 }
-                let (first, middle) = if *function_name == "copied_out" {
+                let (first, middle) = if matches!(*function_name, "copied_out" | "read_first") {
                     ("out", ", count + 2")
                 } else {
                     ("out", "")
@@ -1950,6 +2012,182 @@ char *strcpy(char *, const char *);
                     "{tag}: {}{code}",
                     String::from_utf8_lossy(&output.stderr)
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_passed_to_a_function_of_the_program_compiles() {
+    let text = "__attribute__((noinline)) int total(int count, __builtin_va_list args) {
+    int sum = 0;
+    while (count-- > 0) sum += __builtin_va_arg(args, int);
+    return sum;
+}
+int hands_on(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int sum = total(count, args);
+    __builtin_va_end(args);
+    return sum + 1;
+}
+int hands_on_the_rest(int unused, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, unused);
+    int count = __builtin_va_arg(args, int);
+    int sum = total(count, args);
+    __builtin_va_end(args);
+    return sum + 1;
+}
+";
+    for (name, target) in WRAPPER_TARGETS {
+        let directory = format!("variadic-program-tests-{name}");
+        let Some(compiler) = cross_compiler(&directory, target) else {
+            continue;
+        };
+        let dir = common::root().join("target").join(&directory);
+        let source = dir.join("input.c");
+        fs::write(&source, text).unwrap();
+        // Where a list is a structure, a caller that names one needs a
+        // callee declared to take it.
+        let structure = matches!(*name, "aapcs" | "arm" | "thumb");
+        for (level, debug) in [("-O0", "-g"), ("-O0", "-g0"), ("-O2", "-g"), ("-O2", "-g0")] {
+            let object = dir.join(format!("{name}{level}{debug}.o"));
+            let output = Command::new(&compiler)
+                .args(["-target", target, level, debug, "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for function in ["hands_on", "hands_on_the_rest"] {
+                let address = binary.find(function).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                let tag = format!("{name}{level}{debug}-{function}");
+                // Without debug information nothing says that a function whose
+                // arguments are all on the stack, or in slots that every
+                // function has, takes more than its named ones.
+                if debug == "-g" || matches!(*name, "sysv" | "sysv-macho" | "powerpc") {
+                    assert_eq!(code.contains(")varargs)"), !structure, "{tag}: {code}");
+                }
+                if !target.contains("64") {
+                    continue;
+                }
+                let printed = dir.join(format!("{tag}.c"));
+                fs::write(&printed, &code).unwrap();
+                let output = Command::new(&compiler)
+                    .arg("-fsyntax-only")
+                    .arg(&printed)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{tag}: {}{code}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn integers_read_from_the_stack_of_i386_print_as_va_arg() {
+    let target = "i386-unknown-linux-gnu";
+    let directory = "variadic-i386-tests";
+    let Some(compiler) = cross_compiler(directory, target) else {
+        return;
+    };
+    let dir = common::root().join("target").join(directory);
+    let source = dir.join("input.c");
+    let text = "int sum(int count, ...) {
+    __builtin_va_list args;
+    __builtin_va_start(args, count);
+    int sum = 0;
+    while (count--) sum += __builtin_va_arg(args, int);
+    __builtin_va_end(args);
+    return sum;
+}
+";
+    fs::write(&source, text).unwrap();
+    for level in ["-O0", "-O2"] {
+        let object = dir.join(format!("sum{level}.o"));
+        let output = Command::new(&compiler)
+            .args(["-target", target, level, "-g", "-fno-vectorize", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut binary = Binary::open(&object).unwrap();
+        let address = binary.find("sum").unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        for part in ["va_start(varargs, ", "va_arg(varargs, ", "va_end(varargs);"] {
+            assert!(code.contains(part), "{level} {part}: {code}");
+        }
+        assert!(!code.contains("vlk_entry_stack_pointer"), "{level}: {code}");
+    }
+}
+
+#[test]
+fn an_unknown_import_gets_its_arguments_on_the_stack() {
+    let text = "int logger(int level, const char *text, ...);
+int plain(const char *name, int a, int b, int c, int d);
+int nine(int x) {
+    return logger(3, \"ten\", x, x + 1, x + 2, x + 3, x + 4, x + 5, x + 6, x + 7, x + 8);
+}
+int five(int x) { return plain(\"name\", x, x + 1, x + 2, x + 3); }
+";
+    for (name, target) in WRAPPER_TARGETS.iter().chain(&[
+        ("mipsel", "mipsel-unknown-linux-gnu"),
+        ("win64", "x86_64-pc-windows-msvc"),
+    ]) {
+        // Apple passes further arguments on the stack alone.
+        if *name == "apple" {
+            continue;
+        }
+        let directory = format!("variadic-import-tests-{name}");
+        let Some(compiler) = cross_compiler(&directory, target) else {
+            continue;
+        };
+        let dir = common::root().join("target").join(&directory);
+        let source = dir.join("input.c");
+        fs::write(&source, text).unwrap();
+        for level in ["-O0", "-O2"] {
+            let object = dir.join(format!("{name}{level}.o"));
+            let output = Command::new(&compiler)
+                .args(["-target", target, level, "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let mut binary = Binary::open(&object).unwrap();
+            for (function, callee, count) in [("nine", "logger(", 11), ("five", "plain(", 5)] {
+                let address = binary.find(function).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                let body = code.split("/* end vlk prelude */").last().unwrap();
+                let call = body
+                    .lines()
+                    .find(|line| line.contains(callee) && !line.contains("extern"))
+                    .unwrap_or_else(|| panic!("{name}{level}: {code}"));
+                let given = call.matches(", ").count() + 1;
+                assert_eq!(given, count, "{name}{level} {function}: {code}");
             }
         }
     }

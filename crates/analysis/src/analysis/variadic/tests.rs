@@ -331,6 +331,31 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     assert_eq!(ir.blocks[0].stmts.len(), 3);
 }
 
+#[test]
+fn a_powerpc_list_counts_the_named_registers_nothing_reads() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::PowerPc);
+    let counted = |count: u64| {
+        let ir = powerpc_entry(-0x70, |stmts| {
+            let Some(Stmt::Ret { value, .. }) = stmts.last_mut() else {
+                unreachable!()
+            };
+            *value = Expr::Const(0);
+            stmts.insert(
+                0,
+                Stmt::Store {
+                    addr: Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(-12i64 as u64)),
+                    value: Expr::Const(count << 8),
+                    width: 2,
+                    at: None,
+                },
+            );
+        });
+        super::register_saves(&ir).map(|saves| saves.unnamed)
+    };
+    assert_eq!(counted(2), Some((2..8).collect::<Vec<u16>>()));
+    assert_eq!(counted(0), None);
+}
+
 /// A variadic function that never reads its named parameter still names
 /// it: what its declaration names is not among the further arguments.
 #[test]

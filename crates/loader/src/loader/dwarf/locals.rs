@@ -8,7 +8,8 @@ type Reader<'a> = EndianSlice<'a, RunTimeEndian>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Location {
-    Cfa,
+    /// This far from the canonical frame address.
+    Cfa(i64),
     ValueRegister(Register),
     Frame(i64),
     Register(Register, i64),
@@ -26,7 +27,7 @@ fn expression(
     let location = match operation {
         Operation::Register { register } if frame_base => Location::Register(register, 0),
         Operation::Register { register } => Location::ValueRegister(register),
-        Operation::CallFrameCFA => Location::Cfa,
+        Operation::CallFrameCFA => return cfa_offset(&mut operations).map(Location::Cfa),
         Operation::FrameOffset { offset } => Location::Frame(offset),
         Operation::RegisterOffset {
             register, offset, ..
@@ -37,6 +38,26 @@ fn expression(
         Ok(None) => Some(location),
         _ => None,
     }
+}
+
+/// The constant the rest of an expression adds to the address it began with.
+fn cfa_offset(operations: &mut gimli::OperationIter<Reader<'_>>) -> Option<i64> {
+    let offset = match operations.next().ok()? {
+        None => return Some(0),
+        Some(Operation::PlusConstant { value }) => i64::try_from(value).ok()?,
+        Some(constant) => {
+            let offset = match constant {
+                Operation::SignedConstant { value } => value,
+                Operation::UnsignedConstant { value } => i64::try_from(value).ok()?,
+                _ => return None,
+            };
+            if operations.next().ok()? != Some(Operation::Plus) {
+                return None;
+            }
+            offset
+        }
+    };
+    operations.next().ok()?.is_none().then_some(offset)
 }
 
 fn location(
@@ -82,19 +103,37 @@ pub(super) enum EntryPlace {
     /// a number is too large.
     Registers(u32),
     Memory,
+    /// In memory that is not known to be the caller's: the function may have
+    /// copied it there.
+    Copied,
 }
 
-/// Where the parameter at `parameter` is on entry to its function at
-/// `start`; none where it has no place there, as one the compiler removed.
-pub(super) fn entry_place(
-    dwarf: &Dwarf<Reader<'_>>,
-    unit: &Unit<Reader<'_>>,
+/// Where the parameter at `parameter` is on entry to `function` at `start`;
+/// none where it has no place there, as one the compiler removed.
+pub(super) fn entry_place<'a>(
+    image: &Image,
+    dwarf: &Dwarf<Reader<'a>>,
+    unit: &Unit<Reader<'a>>,
+    function: &gimli::DebuggingInformationEntry<Reader<'a>>,
     parameter: gimli::UnitOffset<usize>,
     start: u64,
 ) -> Option<EntryPlace> {
     let entry = unit.entry(parameter).ok()?;
     let value = attribute(&entry, gimli::DW_AT_location)?;
+    let mut copied = false;
     let data = if let AttributeValue::Exprloc(expression) = value {
+        // One place for the whole function: an argument's, or that of a copy.
+        let slot = code_range(dwarf, unit, function).and_then(|(start, end)| {
+            let frame = frame_base(image, dwarf, unit, function, start, end);
+            slot(
+                image,
+                self::expression(expression, unit, false)?,
+                frame,
+                start,
+                end,
+            )
+        });
+        copied = slot.is_none_or(|slot| slot < 0);
         expression
     } else {
         let mut list = dwarf.attr_locations(unit, value).ok()??;
@@ -124,6 +163,9 @@ pub(super) fn entry_place(
             {
                 // Not where the operations go on to compute a value.
                 return match operations.next() {
+                    Ok(None | Some(Operation::PlusConstant { .. })) if copied => {
+                        Some(EntryPlace::Copied)
+                    }
                     Ok(None | Some(Operation::PlusConstant { .. })) => Some(EntryPlace::Memory),
                     _ => None,
                 };
@@ -149,12 +191,12 @@ fn stack_offset(
     else {
         return None;
     };
-    if image.stack_at_entry(start) != Some(true) {
-        return None;
-    }
+    let at_entry = image.stack_at_entry(start);
     match location {
-        Location::Cfa => Some(entry_offset),
-        Location::Frame(_) | Location::ValueRegister(_) => None,
+        // The ABI says where it is on entry, also without an unwind table.
+        Location::Cfa(offset) if at_entry != Some(false) => entry_offset.checked_add(offset),
+        _ if at_entry != Some(true) => None,
+        Location::Cfa(_) | Location::Frame(_) | Location::ValueRegister(_) => None,
         Location::Register(register, offset) => {
             let rows = image
                 .stack_rows
@@ -180,6 +222,45 @@ fn stack_offset(
     }
 }
 
+/// The first range of the function's code, where it begins at its entry.
+fn code_range<'a>(
+    dwarf: &Dwarf<Reader<'a>>,
+    unit: &Unit<Reader<'a>>,
+    function: &gimli::DebuggingInformationEntry<Reader<'a>>,
+) -> Option<(u64, u64)> {
+    let start = resolve_low(dwarf, unit, function)?;
+    let range = dwarf.die_ranges(unit, function).ok()?.next().ok()??;
+    (range.begin == start && range.end > start).then_some((start, range.end))
+}
+
+/// The offset of the function's frame base from the stack pointer on entry.
+fn frame_base<'a>(
+    image: &Image,
+    dwarf: &Dwarf<Reader<'a>>,
+    unit: &Unit<Reader<'a>>,
+    function: &gimli::DebuggingInformationEntry<Reader<'a>>,
+    start: u64,
+    end: u64,
+) -> Option<i64> {
+    let base = attribute(function, gimli::DW_AT_frame_base)?;
+    let base = location(dwarf, unit, base, start, end, true)?;
+    stack_offset(image, base, start, end, true)
+}
+
+/// The offset of `location` from the stack pointer on entry.
+fn slot(
+    image: &Image,
+    location: Location,
+    frame: Option<i64>,
+    start: u64,
+    end: u64,
+) -> Option<i64> {
+    match location {
+        Location::Frame(offset) => frame?.checked_add(offset),
+        other => stack_offset(image, other, start, end, false),
+    }
+}
+
 pub fn read<'a>(
     image: &Image,
     dwarf: &Dwarf<Reader<'a>>,
@@ -187,22 +268,10 @@ pub fn read<'a>(
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
     registers: &mut Vec<(u16, String)>,
 ) -> Vec<DebugLocal> {
-    let Some(start) = resolve_low(dwarf, unit, function) else {
+    let Some((start, end)) = code_range(dwarf, unit, function) else {
         return Vec::new();
     };
-    let Ok(mut ranges) = dwarf.die_ranges(unit, function) else {
-        return Vec::new();
-    };
-    let Ok(Some(range)) = ranges.next() else {
-        return Vec::new();
-    };
-    if range.begin != start || range.end <= start {
-        return Vec::new();
-    }
-    let end = range.end;
-    let frame = attribute(function, gimli::DW_AT_frame_base)
-        .and_then(|value| location(dwarf, unit, value, start, end, true))
-        .and_then(|location| stack_offset(image, location, start, end, true));
+    let frame = frame_base(image, dwarf, unit, function, start, end);
     let Ok(mut entries) = unit.entries_at_offset(function.offset()) else {
         return Vec::new();
     };
@@ -271,11 +340,9 @@ pub fn read<'a>(
             }
             continue;
         }
-        let slot = match location {
-            Location::Frame(offset) => frame.and_then(|frame| frame.checked_add(offset)),
-            other => stack_offset(image, other, start, end, false),
+        let Some(slot) = slot(image, location, frame, start, end) else {
+            continue;
         };
-        let Some(slot) = slot else { continue };
         if i64::try_from(size)
             .ok()
             .and_then(|size| slot.checked_add(size))

@@ -60,6 +60,7 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
             result: None,
         },
     };
+    super::super::realigned::choose_alignment(&mut ir);
     super::place_arguments(&mut ir, &program.image, Some(&types));
     ir.blocks
         .into_iter()
@@ -107,6 +108,18 @@ fn call(named: Convention, code: &[&[u8]]) -> (Convention, Option<Vec<Expr>>, u6
         _ => 0,
     };
     (*convention, args.clone(), removed)
+}
+
+#[test]
+fn arguments_are_placed_below_a_rounded_stack_pointer() {
+    // push ebp; mov ebp, esp; and esp, -16; sub esp, 16; mov eax, [ebp+0x10];
+    // mov [esp+4], eax; mov eax, [ebp+0xc]; mov [esp], eax; call [ebp+8];
+    // leave; ret
+    let code: &[u8] = &[
+        0x55, 0x89, 0xe5, 0x83, 0xe4, 0xf0, 0x83, 0xec, 0x10, 0x8b, 0x45, 0x10, 0x89, 0x44, 0x24,
+        4, 0x8b, 0x45, 0x0c, 0x89, 4, 0x24, 0xff, 0x55, 8, 0xc9, 0xc3,
+    ];
+    assert_eq!(call(Convention::Cdecl, &[code]).1, stored());
 }
 
 /// The two words at the stack pointer.

@@ -37,7 +37,9 @@ pub(super) fn optimize(
             crate::lift::drop_unread_x87(&mut ir.blocks);
         });
     }
-    let consumed = super::call_arguments::consumed_writes(&ir);
+    let consumed = passes::checked("analysis::call_arguments::consumed_writes", &mut ir, |ir| {
+        super::call_arguments::consumed_writes(ir, Some(image))
+    });
     prepare_frame(&mut ir, image, types.as_ref());
     let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
         || go_types::runtime(image, ir.addr).is_some();
@@ -67,11 +69,6 @@ pub(super) fn optimize(
         Err(error) => return Err(error),
     };
     ir.addresses = refs::addresses(&references);
-    if !declared_return {
-        passes::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
-            typing::widen_returned_address(ir)
-        });
-    }
     ir.pointer_values = pointer_arguments(&ir, program);
     if let Err(error) = apply_prototype_types(&mut ir, image, deadline) {
         return Err(error);
@@ -85,6 +82,13 @@ pub(super) fn optimize(
     record_callees(&mut ir, program);
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     ir.numbers = refs::numbers(&ir, program);
+    let functions = refs::functions(&ir, image);
+    ir.addresses.extend(functions);
+    if !declared_return {
+        passes::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
+            typing::widen_returned_address(ir)
+        });
+    }
     Ok(Analysis {
         callee_parameters: Default::default(),
         callee_orders: Default::default(),
@@ -165,7 +169,7 @@ fn split_into_variables(
     ir: &mut FunctionIr,
     program: &Program,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
-    consumed: &FxHashSet<(u64, u16)>,
+    consumed: &super::call_arguments::Consumed,
     estimated_tables: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -649,6 +653,7 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
     let image = &program.image;
     ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
     ir.untyped_parameters = crate::analysis::calls::untyped_parameters(&program.image, &*ir);
+    ir.wide_parameters = crate::analysis::calls::wide_parameters(program, &*ir);
     ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
     ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
     // A structure the code of a callee shows it returns is defined here too,

@@ -20,6 +20,7 @@ fn found(functions: &[(u64, Vec<u8>)], declared: &[(u64, u32)]) -> Vec<u64> {
     let last = functions.last().unwrap().0;
     let mut found: Vec<u64> = solve(
         &flows,
+        |_| true,
         |addr| addr != last,
         &declared.iter().copied().collect(),
     )
@@ -50,13 +51,17 @@ fn a_function_reading_eax_takes_it_where_every_caller_sets_it() {
     assert!(found(&[(LEAF, TRIPLE.to_vec()), set, unset], &[]).is_empty());
     // Nothing known calls it.
     let alone = (CALLER, vec![0xc3]);
-    assert!(found(&[(LEAF, TRIPLE.to_vec()), alone], &[]).is_empty());
+    assert_eq!(found(&[(LEAF, TRIPLE.to_vec()), alone], &[]), [LEAF]);
 }
 
 #[test]
-fn a_function_other_modules_call_does_not_take_eax() {
+fn a_push_of_eax_is_no_argument_where_other_modules_call_the_function() {
     let set = (CALLER, calling(CALLER, &FIVE, LEAF));
-    assert!(found(&[set, (LEAF, TRIPLE.to_vec())], &[]).is_empty());
+    let leaf = (LEAF, TRIPLE.to_vec());
+    assert_eq!(found(&[set.clone(), leaf], &[]), [LEAF]);
+    // push eax; pop ecx; ret
+    let pushes = (LEAF, vec![0x50, 0x59, 0xc3]);
+    assert!(found(&[set, pushes], &[]).is_empty());
 }
 
 #[test]

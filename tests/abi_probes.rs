@@ -158,10 +158,18 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a float returned on the x87 stack is lost",
     ),
     (
-        "unread registers",
-        &["x86_64"],
-        &["run"],
-        "the callee takes a structure on the stack, the call passes its words",
+        "formats",
+        &["i386"],
+        &["many"],
+        "a parameter is copied to a local before it is passed",
+    ),
+    (
+        "spilled",
+        &[
+            "mips32", "mips32be", "mips32r6", "mips64", "mips64be", "mips64r6",
+        ],
+        &["calls"],
+        "the calls of an import through its slot are not compared with each other",
     ),
 ];
 
@@ -644,8 +652,10 @@ fn calls_pass_what_the_format_of_a_local_function_asks_for() {
         };
         let wide: &[&str] = match target.name {
             name if name.contains("64") => &["wide"],
-            "arm32" | "thumb" | "riscv32" => &["wide[0] | uint64_twide[1] << 32"],
-            "powerpc" => &["wide[1] | uint64_twide[0] << 32"],
+            "arm32" | "thumb" | "riscv32" | "mips32" | "mips32r6" => {
+                &["wide[0] | uint64_twide[1] << 32"]
+            }
+            "powerpc" | "mips32be" => &["wide[1] | uint64_twide[0] << 32"],
             _ => &["wide[0]", "wide[1]"],
         };
         let registers = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"][..match target.name {
@@ -942,4 +952,139 @@ fn stack_arguments_follow_unread_registers() {
         outcomes
     });
     assert_only_known_fail("unread registers", outcomes.concat());
+}
+
+/// A structure passed by value, and one that comes after every argument register.
+#[test]
+fn a_call_passes_a_structure_as_the_definition_takes_it() {
+    let scratch = scratch("structures");
+    let source = scratch.join("structures.c");
+    std::fs::write(
+        &source,
+        "struct four { long x, y, z, w; };\n\
+         struct two { long x, y; };\n\
+         __attribute__((noinline)) int four(int a, struct four s) {\n\
+         return a + (int)s.z * 3 + (int)s.w; }\n\
+         __attribute__((noinline)) int two(int a, int b, int c, int d, int e, int f,\n\
+         int g, int h, struct two s) { return a + h + (int)s.x * 3 + (int)s.y; }\n\
+         int call_four(int x) { struct four s = {x + 2, x + 3, x + 4, x + 5}; return four(x, s) + 1; }\n\
+         int call_two(int x) { struct two s = {x + 4, x + 5};\n\
+         return two(x, 2, 3, 4, 5, 6, 7, 8, s) + 1; }\n",
+    )
+    .expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let flags = [&["-O2"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "structures", &source, &flags, false) else {
+            return Vec::new();
+        };
+        [("four", "call_four", 43), ("two", "call_two", 51)]
+            .map(|(callee, caller, result)| {
+                let code = [callee, caller].map(|name| printed(&mut binary, name));
+                let run = check(
+                    &scratch.join(format!("{callee}.{}.c", target.name)),
+                    "",
+                    &code,
+                    &format!(
+                        "int main(void) {{ return (int32_t){caller}(5) == {result} ? 0 : 1; }}\n"
+                    ),
+                );
+                (target.name, callee, run)
+            })
+            .to_vec()
+    });
+    assert_only_known_fail("structures", outcomes.concat());
+}
+
+/// A call passes every argument its callee declares, also those the body
+/// never reads: what the caller sets, or its own parameter.
+/// Another definition may replace a weak one, so the compiler sets them all.
+#[test]
+fn a_call_passes_declared_arguments_the_callee_never_reads() {
+    const SOURCE: &str = "\
+__attribute__((weak)) int trailing(int *p, int size) { return *p + 1; }
+__attribute__((weak)) int middle(int *p, int unused, int k) { return *p + k; }
+__attribute__((weak)) int all(int *p, long q) { return 7; }
+__attribute__((weak)) int many(int a, int b, int c, int d, int e, int f, int g, int h, int i, int j) { return a + i; }
+int sets(int *p) { return trailing(p, 8) + middle(p, 5, 3); }
+int hands_on(int *p, int n) { return trailing(p, n) * 3; }
+int fills(int x) { return many(x, 2, 3, 4, 5, 6, 7, 8, 9, 10) + 1; }
+int none(int *p, long q) { return all(p, q) + 1; }
+";
+    let scratch = scratch("declared");
+    let source = scratch.join("declared.c");
+    std::fs::write(&source, SOURCE).expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let flags = [&["-O2", "-g"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "declared", &source, &flags, true) else {
+            return Vec::new();
+        };
+        [
+            (
+                "sets",
+                &[("trailing", 2, ", 8)"), ("middle", 3, ", 5, 3)")][..],
+            ),
+            ("hands_on", &[("trailing", 2, ")")]),
+            ("fills", &[("many", 10, ")")]),
+            ("none", &[("all", 2, ")")]),
+        ]
+        .map(|(name, calls)| {
+            let code = printed(&mut binary, name);
+            let passed = calls.iter().all(|(callee, count, last)| {
+                code.lines()
+                    .filter(|line| line.starts_with(' '))
+                    .find_map(|line| line.split_once(&format!("{callee}(")))
+                    .is_some_and(|(_, passed)| {
+                        passed.split(", ").count() >= *count && passed.contains(last)
+                    })
+            });
+            (target.name, name, ensure(passed, &code))
+        })
+        .to_vec()
+    });
+    assert_only_known_fail("declared", outcomes.concat());
+}
+
+/// A caller clears the upper half of an argument its callee reads whole; no
+/// declaration converts it where the callee is defined later.
+#[test]
+fn an_unsigned_argument_read_whole_keeps_its_cleared_upper_half() {
+    const SOURCE: &str = "\
+#include <stdint.h>
+__attribute__((weak)) uint64_t top(const char *n, uint64_t v) { return (v >> 24) ^ (uint64_t)n[0]; }
+uint64_t check(const uint64_t *p, uint64_t given) {
+    uint32_t length = (uint32_t)given;
+    if (length >= 132 && p[1] >= length) return 1;
+    return top((const char *)p, length);
+}
+";
+    let scratch = scratch("whole-argument");
+    let source = scratch.join("whole.c");
+    std::fs::write(&source, SOURCE).expect("the source is written");
+    let targets: Vec<_> = TARGETS
+        .iter()
+        .filter(|target| {
+            ["x86_64", "aarch64", "mips64", "powerpc64", "riscv64"].contains(&target.name)
+        })
+        .collect();
+    assert_eq!(targets.len(), 5);
+    let outcomes = common::in_parallel(&targets, |target| {
+        let flags = [&["-O2"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "whole argument", &source, &flags, true) else {
+            return Vec::new();
+        };
+        let code = ["check", "top"].map(|name| printed(&mut binary, name));
+        let run = check(
+            &scratch.join(format!("{}.c", target.name)),
+            "",
+            &code,
+            "\
+int main(void) {
+    uint64_t p[2] = {5, 0};
+    return check(p, UINT64_C(0x1200000000000090)) != 5;
+}
+",
+        );
+        vec![(target.name, "run", run)]
+    });
+    assert_only_known_fail("whole argument", outcomes.concat());
 }

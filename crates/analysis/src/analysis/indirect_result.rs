@@ -598,7 +598,7 @@ fn result_structure(ir: &FunctionIr, register: u16) -> Option<&vlk_types::types:
 }
 
 /// The structure `name` of `structures` and those its arrays hold.
-fn carried(
+pub fn carried(
     structures: &[vlk_types::types::Structure],
     name: &str,
 ) -> Vec<vlk_types::types::Structure> {

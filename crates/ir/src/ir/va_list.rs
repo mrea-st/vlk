@@ -150,6 +150,8 @@ impl Layout {
 /// first `floats` floating-point argument registers, low half then high
 /// half where the area keeps 16 bytes of each; and, when `guarded`, the
 /// register whose low byte, when zero, leaves the floating-point saves out.
+/// One that starts the list `again`, after a `va_end`, saves no register: the
+/// areas still hold them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Start {
     pub layout: Layout,
@@ -159,6 +161,7 @@ pub struct Start {
     pub first: u8,
     pub floats: u8,
     pub guarded: bool,
+    pub again: bool,
 }
 
 /// `va_arg`: the next argument of the list at the input, `width` bytes

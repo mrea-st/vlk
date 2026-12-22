@@ -9,7 +9,7 @@ pub struct FunctionSymbols<'symbols> {
     symbols: &'symbols Symbols,
     pub addresses: bool,
     pub(super) function_parameters: Cow<'symbols, FxHashMap<u64, Vec<vlk_types::types::CType>>>,
-    pub(super) function_orders: Cow<'symbols, FxHashMap<u64, Vec<usize>>>,
+    pub(super) function_orders: Cow<'symbols, FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>>,
     pub(super) function_returns: Cow<'symbols, FxHashMap<u64, vlk_types::types::CType>>,
     pub(super) import_parameters: Cow<'symbols, FxHashMap<u64, Vec<vlk_types::types::CType>>>,
     pub(super) unused_parameters:
@@ -81,9 +81,9 @@ pub struct Symbols {
     pub unused_parameters: FxHashMap<u64, vlk_prototypes::prototypes::Prototype>,
     /// Recovered parameters that require a prototype under default promotions.
     pub function_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
-    /// Where a call passes those in another order than the function
-    /// declares them: the argument of each parameter.
-    pub function_orders: FxHashMap<u64, Vec<usize>>,
+    /// Where a call passes those otherwise than one by one in the order the
+    /// function declares them: what each parameter takes.
+    pub function_orders: FxHashMap<u64, Vec<vlk_analysis::analysis::Passed>>,
     /// Go runtime parameter types used to infer pointer values stored on the stack.
     pub runtime_parameters: FxHashMap<u64, Vec<vlk_types::types::CType>>,
     /// Candidate export names attached to an indirect call expression.

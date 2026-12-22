@@ -340,6 +340,7 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
         crate::lift::convention_of(image, address),
         abi,
         &declaration.params,
+        None,
     ) {
         for (location, pair) in locations {
             if let super::Location::Float(first) = location {

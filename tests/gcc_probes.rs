@@ -1,0 +1,322 @@
+//! Optimized code of GCC: local functions with conventions of their own,
+//! copies with other parameters, and values split into words. The printed C
+//! runs on this host next to its source. GCC for MIPS and PowerPC is not
+//! part of the test image; those targets are checked with clang only.
+
+use crate::common;
+
+use std::path::Path;
+use std::process::Command;
+
+use vlk::loader::NameSource;
+use vlk::service::Binary;
+
+struct Target {
+    name: &'static str,
+    /// The names its compiler goes by.
+    compilers: &'static [&'static str],
+    flags: &'static [&'static str],
+    /// Addresses are 32 bits: what takes one runs only where the host's own
+    /// addresses can be that short.
+    narrow: bool,
+}
+
+const TARGETS: &[Target] = &[
+    Target {
+        name: "i686",
+        compilers: &["i686-w64-mingw32-gcc"],
+        flags: &[],
+        narrow: true,
+    },
+    Target {
+        name: "arm",
+        compilers: &["arm-linux-gnueabihf-gcc", "arm-none-eabi-gcc"],
+        flags: ARM,
+        narrow: true,
+    },
+    Target {
+        name: "thumb",
+        compilers: &["arm-linux-gnueabihf-gcc", "arm-none-eabi-gcc"],
+        flags: THUMB,
+        narrow: true,
+    },
+    Target {
+        name: "x86_64-windows",
+        compilers: &["x86_64-w64-mingw32-gcc"],
+        flags: &[],
+        narrow: false,
+    },
+    Target {
+        name: "x86_64",
+        compilers: &["x86_64-linux-gnu-gcc"],
+        flags: &[],
+        narrow: false,
+    },
+    Target {
+        name: "aarch64",
+        compilers: &["aarch64-linux-gnu-gcc"],
+        flags: &[],
+        narrow: false,
+    },
+];
+
+/// What the compilers' own libraries provide on the targets.
+const HELPERS: &str = "\
+long long ___moddi3_plt(long long a, long long b) { return a % b; }
+long long __aeabi_ldivmod(long long a, long long b) { return a / b; }
+";
+
+const ARM: &[&str] = &["-marm", "-mcpu=cortex-a15", "-mfloat-abi=softfp"];
+const THUMB: &[&str] = &["-mthumb", "-mcpu=cortex-a15", "-mfloat-abi=softfp"];
+
+/// Each function with the arguments it is compared for.
+const CALLS: &[(&str, &str)] = &[
+    ("wide_stdcall", "a, b, c"),
+    ("wide_fastcall", "a, b, c"),
+    ("wide_between", "a, b, c"),
+    ("wide_mixed", "a, b, c, d"),
+    ("wide_negated", "a"),
+    ("wide_absolute", "a"),
+    ("wide_shifts", "a, b"),
+    ("calls_one", "a, b"),
+    ("calls_five", "a, b, c"),
+    ("calls_wide", "a, b"),
+    ("calls_split", "a, b, c"),
+    ("calls_stacked", "a, b, c, d"),
+    ("calls_narrow", "a, b, c"),
+    ("calls_unused", "a, b"),
+    ("calls_product", "a, b"),
+    ("calls_recursive", "a, b"),
+    ("narrow_many", "a, b, c, d, a ^ b, a ^ c, b, c, d, a & 1"),
+    ("narrow_written", "a, b, c, d, a ^ b, c"),
+    ("narrow_compared", "a, b, c, d, a ^ b, c"),
+    ("narrow_joined", "a, b, c, d, a ^ b, c"),
+    ("remainder_int", "a"),
+    ("remainder_wide", "a"),
+    ("difference", "a, b"),
+    ("difference_scaled", "a, b"),
+    ("multiples", "a"),
+];
+
+/// The same for those that take or make an address.
+const ADDRESSES: &[(&str, &str)] = &[
+    ("through_wide", "wide_callback, a, b"),
+    ("through_twice", "callback, a, b"),
+    ("through_stdcall", "callback_of_three, a, b"),
+    ("calls_members", "a, b"),
+];
+
+/// Those whose first argument is the structure of function pointers.
+const MEMBERS: &[(&str, &str)] = &[("through_member", "a, b"), ("through_wide_member", "a, b")];
+
+/// Those whose first argument is the cells.
+const CELLS: &[(&str, &str)] = &[
+    ("element", "i"),
+    ("element_sum", "i, j"),
+    ("element_loop", "i"),
+];
+
+/// The same for one that returns nothing.
+const STORED: &[(&str, &str)] = &[("element_stored", "i, a")];
+
+/// Cases vlk does not get right: the target, the function and the reason.
+/// One that comes right fails the test until its line is removed.
+const KNOWN: &[(&str, &str, &str)] = &[];
+
+/// `text` with each whole word that is `from` replaced.
+fn renamed(text: &str, from: &str, to: &str) -> String {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut out = String::with_capacity(text.len());
+    let mut rest = 0;
+    for (at, _) in text.match_indices(from) {
+        let end = at + from.len();
+        let bytes = text.as_bytes();
+        if at >= rest
+            && (at == 0 || !word(bytes[at - 1]))
+            && bytes.get(end).is_none_or(|byte| !word(*byte))
+        {
+            out.push_str(&text[rest..at]);
+            out.push_str(to);
+            rest = end;
+        }
+    }
+    out.push_str(&text[rest..]);
+    out
+}
+
+/// The name in the source of the symbol `name`: without the prefix and the
+/// suffix of a Windows convention, or the suffix of a copy.
+fn source_name(name: &str) -> &str {
+    let name = name.trim_start_matches(['_', '@']);
+    name.split(['@', '.']).next().unwrap_or(name)
+}
+
+/// What is wrong with the functions of `object`, one line each.
+fn compare(target: &Target, object: &Path) -> Vec<String> {
+    let mut binary = Binary::open(object).unwrap_or_else(|error| panic!("{error}"));
+    let mut functions: Vec<(u64, String)> = binary
+        .functions()
+        .into_iter()
+        .filter(|function| !function.sources.contains(&NameSource::Plt))
+        .filter_map(|function| Some((function.addr, function.name?)))
+        .collect();
+    functions.sort_unstable();
+    let addresses: Vec<u64> = functions.iter().map(|(address, _)| *address).collect();
+    let printed = binary
+        .decompile_program(&addresses, None, None)
+        .expect("the functions are printed");
+    let mut wrong = Vec::new();
+    let mut left_out = Vec::new();
+    let mut code = String::new();
+    for ((_, name), printed) in functions.iter().zip(printed) {
+        let printed = printed.unwrap_or_else(|error| panic!("{name}: {error}"));
+        // The frame of such a function is not separated from its caller's.
+        if printed.contains("vlk_entry_stack_pointer") {
+            left_out.push(source_name(name));
+        } else {
+            code.push_str(&printed);
+        }
+    }
+    let mut code = vlk::render::combine(&code);
+    for (_, name) in &functions {
+        let to = format!("printed_{}", source_name(name));
+        code = renamed(&code, &vlk::types::sanitize(name), &to);
+    }
+    code = code.replace("struct source_", "struct printed_");
+    for convention in ["stdcall", "fastcall", "thiscall", "regparm(3)"] {
+        code = code.replace(&format!("__attribute__(({convention}))"), "");
+    }
+    let host_addresses = !target.narrow || cfg!(target_os = "linux");
+    if !host_addresses {
+        eprintln!(
+            "SKIP functions of {} that take addresses: they run on Linux only",
+            target.name
+        );
+    }
+    let mut calls = String::new();
+    let mut expected = Vec::new();
+    for (cases, kind) in [
+        (CALLS, "SAME"),
+        (ADDRESSES, "SAME"),
+        (MEMBERS, "SAME_MEMBERS"),
+        (CELLS, "SAME_CELLS"),
+        (STORED, "SAME_STORED"),
+    ] {
+        for (name, arguments) in cases {
+            if left_out.contains(name) {
+                wrong.push(format!("{name}: reads the stack pointer"));
+            } else if host_addresses || cases == CALLS {
+                calls.push_str(&format!("{kind}({name}, {arguments})\n"));
+                expected.push(*name);
+            }
+        }
+    }
+    let directory = object.with_extension("checks");
+    std::fs::create_dir_all(&directory).expect("the scratch directory");
+    std::fs::write(directory.join("calls.h"), calls).expect("the calls are written");
+    let source = directory.join("printed.c");
+    let address = if target.narrow {
+        "uint32_t"
+    } else {
+        "uint64_t"
+    };
+    std::fs::write(
+        &source,
+        format!(
+            "#include <math.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <string.h>\n\
+             {code}\n#define CHECKS\n#define ADDRESS {address}\n{}",
+            include_str!("gcc_probes.c")
+        ),
+    )
+    .expect("the program is written");
+    let helpers = directory.join("helpers.c");
+    std::fs::write(&helpers, HELPERS).expect("the helpers are written");
+    let program = directory.join("printed");
+    let mut command = Command::new(std::env::var("VLK_TEST_CC").unwrap_or("clang".into()));
+    command.args(["-w", "-O1", "-fwrapv", "-fno-strict-aliasing"]);
+    if cfg!(target_os = "linux") {
+        // Addresses of the program then fit in 32 bits.
+        command.args(["-no-pie", "-static"]);
+    }
+    let compiled = command
+        .args([&source, &helpers])
+        .arg("-lm")
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .expect("running the C compiler");
+    if !compiled.status.success() {
+        let errors = String::from_utf8_lossy(&compiled.stderr);
+        wrong.push(format!("does not compile: {errors}"));
+        return wrong;
+    }
+    let ran = Command::new(&program)
+        .output()
+        .expect("running the compiled checks");
+    let output = String::from_utf8_lossy(&ran.stdout);
+    for name in expected {
+        let right = format!("right {name}");
+        let failed = format!("wrong {name} ");
+        if !output.lines().any(|line| line == right) {
+            let line = output
+                .lines()
+                .find_map(|line| line.strip_prefix(&failed))
+                .unwrap_or("did not finish");
+            wrong.push(format!("{name}: {line}"));
+        }
+    }
+    wrong
+}
+
+#[test]
+fn optimized_code_of_gcc_does_what_its_source_does() {
+    let scratch = common::root().join("target/gcc-probes");
+    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let source = common::root().join("tests/gcc_probes.c");
+    let builds: Vec<(&Target, &str)> = TARGETS
+        .iter()
+        .flat_map(|target| ["-O1", "-O2", "-Os"].map(|level| (target, level)))
+        .collect();
+    let outcomes = common::in_parallel(&builds, |(target, level)| {
+        let object = scratch.join(format!("{}{level}.o", target.name));
+        let built = target.compilers.iter().any(|compiler| {
+            Command::new(compiler)
+                .args(target.flags)
+                .args([level, "-g", "-c", "-o"])
+                .arg(&object)
+                .arg(&source)
+                .output()
+                .is_ok_and(|output| output.status.success())
+        });
+        if !built {
+            vlk_base::skip_test(format!("GCC's code for {}: no compiler", target.name));
+            return None;
+        }
+        Some(compare(target, &object))
+    });
+    let mut unexpected = String::new();
+    let mut unseen: Vec<_> = KNOWN
+        .iter()
+        .filter(|(name, ..)| {
+            let mut built = builds.iter().zip(&outcomes);
+            built.any(|((target, _), outcome)| target.name == *name && outcome.is_some())
+        })
+        .collect();
+    for ((target, level), wrong) in builds.iter().zip(outcomes) {
+        for line in wrong.into_iter().flatten() {
+            let known = KNOWN.iter().find(|(name, function, _)| {
+                *name == target.name && line.starts_with(&format!("{function}:"))
+            });
+            match known {
+                Some(known) => unseen.retain(|left| *left != known),
+                None => unexpected.push_str(&format!("{} {level} {line}\n", target.name)),
+            }
+        }
+    }
+    for (target, function, reason) in unseen {
+        unexpected.push_str(&format!(
+            "{target} {function} is right now; take it out of KNOWN: {reason}\n"
+        ));
+    }
+    assert!(unexpected.is_empty(), "{unexpected}");
+}

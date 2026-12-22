@@ -640,13 +640,23 @@ pub fn own_return(blocks: &[Block]) -> Option<&Expr> {
     own_returns(blocks).last()
 }
 
+/// Whether `stmts` end by returning what their last call leaves, unchanged.
+pub fn returns_call(stmts: &[Stmt]) -> bool {
+    matches!(
+        stmts,
+        [.., call @ Stmt::Call { .. }, Stmt::Ret { value: Expr::Reg { index, .. }, .. }]
+            if *index == vlk_arch::arch::RETURN
+                || call.call_outputs().iter().any(|output| output.dest.index == *index)
+    )
+}
+
 /// The values the function returns itself, in block order, leaving out
 /// those a call it ends with returns.
 pub fn own_returns(blocks: &[Block]) -> impl Iterator<Item = &Expr> {
     blocks
         .iter()
         .filter_map(|block| match block.stmts.as_slice() {
-            [.., Stmt::Call { .. }, Stmt::Ret { .. }] => None,
+            stmts if returns_call(stmts) => None,
             [.., Stmt::Ret { value, .. }] => Some(value),
             _ => None,
         })

@@ -115,7 +115,8 @@ fn place_named_parameters(
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
     let abi = named_float_abi(ir, ir.variadic);
-    let Some(locations) = pairs32::locations(ir.isa, ir.convention, abi, &params) else {
+    let Some(locations) = pairs32::locations(ir.isa, ir.convention, abi, &params, ir.stack_removed)
+    else {
         return;
     };
     if ir.isa == vlk_base::target::Isa::I386 && !places_what_is_read(&locations, ir) {

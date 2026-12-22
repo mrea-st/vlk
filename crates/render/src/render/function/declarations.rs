@@ -106,14 +106,9 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
     } = input;
     if let Some(plan) = variadic {
         out.push_str(&format!(
-            "    va_list {};\n    va_start({}, {});\n",
+            "    va_list {};\n    {}\n",
             plan.name,
-            plan.name,
-            ctx.interface
-                .params
-                .last()
-                .map(|param| param.name.as_str())
-                .unwrap_or(&plan.last)
+            plan.start(ctx)
         ));
     }
     if let Some(provider) = stack_provider {

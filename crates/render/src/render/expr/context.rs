@@ -8,6 +8,8 @@ pub(crate) struct Declared {
     pub(crate) param: bool,
     /// Of an integer type, which takes a function's address as a number.
     pub(crate) integer: bool,
+    /// A `_Bool`, which holds zero or one.
+    pub(crate) truth: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

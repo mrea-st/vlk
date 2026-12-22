@@ -641,14 +641,7 @@ fn narrow_only(
     let mut excluded_wide = false;
     for (block_index, block) in ir.blocks.iter().enumerate() {
         // A tail call's return reads the callee's result, not this register's value.
-        let tail_call = matches!(
-            block.stmts.as_slice(),
-            [
-                ..,
-                vlk_ir::ir::Stmt::Call { .. },
-                vlk_ir::ir::Stmt::Ret { .. }
-            ]
-        );
+        let tail_call = vlk_ir::ir::cfg::returns_call(&block.stmts);
         let own = block.stmts.len() - usize::from(tail_call);
         for (position, stmt) in block.stmts[..own].iter().enumerate() {
             let output_live = outputs
@@ -1178,7 +1171,7 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
         }
     };
     // A tail call returns its callee's value, whatever its width.
-    let tail_call = |stmts: &[Stmt]| matches!(stmts, [.., Stmt::Call { .. }, Stmt::Ret { .. }]);
+    let tail_call = vlk_ir::ir::cfg::returns_call;
     let Some(ssa) = crate::ssa::build(ir) else {
         return;
     };
@@ -1280,7 +1273,8 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
         super::pairs32::place_parameters(types, ir);
         return;
     }
-    let Some((params, stack_params)) = placed_parameters(types, ir) else {
+    let Some((params, stack_params)) = placed_parameters(types, ir.isa, convention, ir.float_abi)
+    else {
         return;
     };
     let mut params: Vec<Param> = params.into_iter().map(|(_, param)| param).collect();
@@ -1348,7 +1342,7 @@ pub(crate) fn declared_stack_slots(
     };
     if ir.isa == vlk_base::target::Isa::I386 || placed_in_words(types, ir) {
         let abi = super::pairs32::named_float_abi(ir, types.variadic);
-        let Some(places) = locations(ir.isa, ir.convention, abi, &params) else {
+        let Some(places) = locations(ir.isa, ir.convention, abi, &params, ir.stack_removed) else {
             return Vec::new();
         };
         return places
@@ -1360,12 +1354,15 @@ pub(crate) fn declared_stack_slots(
             })
             .collect();
     }
-    placed_parameters(types, ir).map_or_else(Vec::new, |(_, stack)| {
-        stack
-            .into_iter()
-            .map(|param| (param.offset, param.size, param.ty))
-            .collect()
-    })
+    placed_parameters(types, ir.isa, ir.convention, ir.float_abi).map_or_else(
+        Vec::new,
+        |(_, stack)| {
+            stack
+                .into_iter()
+                .map(|param| (param.offset, param.size, param.ty))
+                .collect()
+        },
+    )
 }
 
 /// The register parameters, each by its place in the declaration, and the
@@ -1379,10 +1376,11 @@ type Placed = (Vec<(usize, Param)>, Vec<vlk_types::types::StackParam>);
 /// conventions, or a 64-bit value in two o32 registers.
 fn placed_parameters(
     types: &vlk_loader::loader::dwarf::FunctionTypes,
-    ir: &FunctionIr,
+    isa: vlk_base::target::Isa,
+    convention: vlk_types::types::Convention,
+    float_abi: vlk_base::target::FloatAbi,
 ) -> Option<Placed> {
     use vlk_types::types::{Convention, StackParam};
-    let convention = ir.convention;
     if convention.go_registers() {
         return None;
     }
@@ -1421,7 +1419,7 @@ fn placed_parameters(
         | Convention::Wasm => return None,
         Convention::GoAbi0 | Convention::GoAbi0Arm64 => 8,
     };
-    let slot_bytes = u64::from(vlk_arch::arch::pointer_bytes(ir.isa));
+    let slot_bytes = u64::from(vlk_arch::arch::pointer_bytes(isa));
     let mut params = Vec::new();
     let mut stack_params = Vec::new();
     // Under o32 the words of the arguments so far, and whether every one
@@ -1430,7 +1428,7 @@ fn placed_parameters(
     let (mut words, mut leading_floats) = (0usize, true);
     for (index, (name, ty)) in types.params.iter().enumerate() {
         let float = ty.as_ref().is_some_and(|ty| {
-            ty.is_sse_float() && crate::lift::pairs32::passed_as(ty, ir.float_abi) == *ty
+            ty.is_sse_float() && crate::lift::pairs32::passed_as(ty, float_abi) == *ty
         });
         let name = name.clone().unwrap_or_else(|| format!("a{index}"));
         let mut ty = ty.clone().unwrap_or(CType::U64);
@@ -1537,7 +1535,37 @@ pub(crate) fn declared_parameters(
     if super::abi::has_aggregate(types) || types.params.iter().any(|(_, ty)| ty.is_none()) {
         return Vec::new();
     }
-    placed_parameters(types, ir).map_or_else(Vec::new, |(params, _)| params)
+    placed_parameters(types, ir.isa, ir.convention, ir.float_abi)
+        .map_or_else(Vec::new, |(params, _)| params)
+}
+
+/// The registers a definition printed with the declaration `types` has
+/// parameters in, and how many words of the stack; none where the
+/// definition does not take its parameters from the declaration one by one.
+pub(crate) fn declared_places(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    isa: vlk_base::target::Isa,
+    convention: vlk_types::types::Convention,
+    float_abi: vlk_base::target::FloatAbi,
+) -> Option<(vlk_types::types::Registers, usize)> {
+    if types.variadic
+        || super::abi::has_aggregate(types)
+        || types.params.iter().any(|(_, ty)| ty.is_none())
+        || (vlk_arch::arch::register_pairs(isa)
+            && types.params.iter().any(|(_, ty)| {
+                ty.as_ref().is_some_and(|ty| {
+                    let passed = crate::lift::pairs32::passed_as(ty, float_abi);
+                    crate::lift::pairs32::wide(&passed) || passed.precision().is_some()
+                })
+            }))
+    {
+        return None;
+    }
+    let (params, stack) = placed_parameters(types, isa, convention, float_abi)?;
+    Some((
+        params.iter().map(|(_, param)| param.index).collect(),
+        stack.len(),
+    ))
 }
 
 /// Cuts what the function returns to its low byte, all a `_Bool` defines of

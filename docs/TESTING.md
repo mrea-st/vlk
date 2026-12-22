@@ -75,6 +75,10 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   target and checks what the printed C passes, returns and reads, by running it where this host
   can. Its `KNOWN` list, like the one in targets.rs, names the cases vlk gets wrong and why; a
   listed case that comes right fails the test until its line is removed.
+- **GCC's optimized code.** [gcc_probes.rs](../tests/gcc_probes.rs) builds one source with GCC for
+  i386, ARM, x86-64 and AArch64 at three levels, compiles the printed C for this host and compares
+  the two on random values. A target without a compiler is skipped with a message. MIPS, PowerPC
+  and RISC-V are checked with clang only.
 - **Interfaces.** [interfaces.rs](../tests/interfaces.rs) runs a set of scripts through the
   script engine, the CLI's `--run`, the MCP server's `vlk_run_script` and `--serve`, and requires
   the same output and errors from each; it also requires each MCP analysis tool to return what

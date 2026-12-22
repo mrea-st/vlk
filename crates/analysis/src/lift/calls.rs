@@ -7,7 +7,7 @@ use vlk_arch::arch::x86::X87_RESULT;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, CallOutput, Expr, RegRef, Stmt, Table, Via};
 use vlk_loader::loader::Image;
-use vlk_types::types::{CType, CallKind, Convention, Precision};
+use vlk_types::types::{CType, CallKind, Convention, Precision, Registers};
 
 use super::Summaries;
 use super::constants::{Facts, Rules, apply, value, word};
@@ -240,7 +240,7 @@ impl Calls {
             return Some(next);
         }
         let kind = *kind;
-        let mut call = super::call(kind, image, summaries, target, self.start);
+        let mut call = placed_call(kind, image, summaries, target, self.start);
         if let (true, Some(_), false, Stmt::Call { via, .. }) = (
             through_known,
             target,
@@ -361,13 +361,30 @@ pub(super) fn count_formats(
         return;
     }
     let begins = super::constants::entries(image, blocks, extra_targets, rules);
-    let holds = Held::before_further(summaries, convention, blocks);
+    let further = |stmt: &Stmt| {
+        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
+            if counted_by_call(summaries(*target)))
+    };
+    let mut leaves_unread = false;
+    let holds = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .fold(false, |any, stmt| {
+            let unread = unread_arguments(image, summaries, stmt).next().is_some();
+            leaves_unread |= unread;
+            any || unread || further(stmt)
+        })
+        .then(|| Held::at_entries(convention, blocks));
+    let own = match &holds {
+        Some(holds) if leaves_unread => own_arguments(image, summaries, convention, blocks, holds),
+        _ => Registers::default(),
+    };
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
         // address is known: a call through one reaches what the slot holds.
         let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
-        let mut held = holds.as_ref().map(|holds| holds[position].clone());
+        let mut held = holds.as_ref().map(|holds| holds[position]);
         for stmt in &mut block.stmts {
             let through = match stmt {
                 Stmt::Call {
@@ -380,6 +397,11 @@ pub(super) fn count_formats(
                 super::constants::value(&known, expr, image, rules)
             });
             if let Some(held) = &mut held {
+                drop_unset(image, summaries, stmt, |register, declared| {
+                    held.set.contains(register)
+                        || (declared && held.written.contains(register))
+                        || (own.contains(register) && held.entered.contains(register))
+                });
                 count_further(image, summaries, stmt, held, |register| {
                     known.registers.get(&register).copied()
                 });
@@ -415,29 +437,33 @@ pub(super) fn count_formats(
 }
 
 /// What the argument registers hold on every path to a place in the code.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Held {
-    /// Written since the previous call and not read after.
-    set: rustc_hash::FxHashSet<u16>,
+    /// Written since the previous call.
+    written: Registers,
+    /// Those of them not read after.
+    set: Registers,
     /// Still what the function was entered with.
-    entered: rustc_hash::FxHashSet<u16>,
+    entered: Registers,
 }
 
 impl Held {
     fn pass(&mut self, stmt: &Stmt) {
         if matches!(stmt, Stmt::Call { kind, .. } if *kind != CallKind::Syscall) {
-            self.set.clear();
-            self.entered.clear();
+            *self = Self::default();
             return;
         }
         let mut read = rustc_hash::FxHashSet::default();
         for operand in stmt.operands() {
             crate::analysis::call_arguments::collect_used(operand, &mut read);
         }
-        self.set.retain(|register| !read.contains(register));
+        for register in read {
+            self.set.remove(register);
+        }
         vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            self.written.insert(register);
             self.set.insert(register);
-            self.entered.remove(&register);
+            self.entered.remove(register);
         });
     }
 
@@ -463,44 +489,30 @@ impl Held {
         let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
         let mut entries: Vec<Option<Self>> = vec![None; blocks.len()];
         entries[0] = Some(Self {
-            set: rustc_hash::FxHashSet::default(),
             entered: convention.arguments().iter().copied().collect(),
+            ..Self::default()
         });
         let mut pending = vec![0];
         while let Some(position) = pending.pop() {
-            let Some(mut held) = entries[position].clone() else {
+            let Some(mut held) = entries[position] else {
                 continue;
             };
             for stmt in &blocks[position].stmts {
                 held.pass(stmt);
             }
             for &next in &successors[position] {
-                let joined = match &entries[next] {
-                    None => held.clone(),
-                    Some(before) => Self {
-                        set: before.set.intersection(&held.set).copied().collect(),
-                        entered: before
-                            .entered
-                            .intersection(&held.entered)
-                            .copied()
-                            .collect(),
-                    },
-                };
-                if entries[next].as_ref() != Some(&joined) {
+                let joined = entries[next].map_or(held, |before| Self {
+                    written: before.written.intersection(held.written),
+                    set: before.set.intersection(held.set),
+                    entered: before.entered.intersection(held.entered),
+                });
+                if entries[next] != Some(joined) {
                     entries[next] = Some(joined);
                     pending.push(next);
                 }
             }
         }
-        entries
-            .into_iter()
-            .map(|held| {
-                held.unwrap_or_else(|| Self {
-                    set: rustc_hash::FxHashSet::default(),
-                    entered: rustc_hash::FxHashSet::default(),
-                })
-            })
-            .collect()
+        entries.into_iter().map(Option::unwrap_or_default).collect()
     }
 }
 
@@ -565,6 +577,105 @@ pub(crate) fn count_further_arguments(
     }
 }
 
+/// The arguments of `call` that its callee takes and does not read: each
+/// with its register, and whether the callee's declaration names it.
+fn unread_arguments<'a>(
+    image: &'a Image,
+    summaries: Summaries<'_>,
+    call: &'a Stmt,
+) -> impl Iterator<Item = (usize, u16, bool)> + 'a {
+    let found = match call {
+        Stmt::Call {
+            target: Some(target),
+            convention,
+            args: Some(args),
+            ..
+        } if !named_variadic(image, *target) => {
+            let summary = summaries(*target);
+            summary.inputs.map(|inputs| {
+                let registers = convention.arguments();
+                let named = match summary.further_from {
+                    0 => registers.len(),
+                    named => registers.len().min(usize::from(named)),
+                };
+                let declared = summary.declared.unwrap_or_default();
+                args.iter()
+                    .enumerate()
+                    .filter_map(move |(position, arg)| match arg {
+                        Expr::Reg { index, .. }
+                            if registers[..named].contains(index) && !inputs.contains(*index) =>
+                        {
+                            Some((position, *index, declared.contains(*index)))
+                        }
+                        _ => None,
+                    })
+            })
+        }
+        _ => None,
+    };
+    found.into_iter().flatten()
+}
+
+/// Passes 0 for each argument that the callee of `call` does not read and
+/// `holds` does not find in its register: a compiler need not set it for a
+/// callee it knows.
+fn drop_unset(
+    image: &Image,
+    summaries: Summaries<'_>,
+    call: &mut Stmt,
+    holds: impl Fn(u16, bool) -> bool,
+) {
+    let unset: Vec<usize> = unread_arguments(image, summaries, call)
+        .filter(|(_, register, declared)| !holds(*register, *declared))
+        .map(|(position, ..)| position)
+        .collect();
+    if let Stmt::Call {
+        args: Some(args), ..
+    } = call
+    {
+        for position in unset {
+            args[position] = Expr::constant(0);
+        }
+    }
+}
+
+/// The argument registers of the function's own parameters: up to the last
+/// one its declaration names or its code uses as it was entered with.
+fn own_arguments(
+    image: &Image,
+    summaries: Summaries<'_>,
+    convention: Convention,
+    blocks: &[vlk_ir::ir::Block],
+    entries: &[Held],
+) -> Registers {
+    let mut own =
+        crate::analysis::summary::declared_registers(image, blocks[0].start).unwrap_or_default();
+    for (block, held) in blocks.iter().zip(entries) {
+        let mut held = *held;
+        for stmt in &block.stmts {
+            let unread: Registers = unread_arguments(image, summaries, stmt)
+                .map(|(_, register, _)| register)
+                .collect();
+            let mut read = rustc_hash::FxHashSet::default();
+            for operand in stmt.operands() {
+                vlk_ir::ir::visit::collect_reads(operand, &mut read);
+            }
+            for register in read {
+                if held.entered.contains(register) && !unread.contains(register) {
+                    own.insert(register);
+                }
+            }
+            held.pass(stmt);
+        }
+    }
+    let registers = convention.arguments();
+    let count = registers
+        .iter()
+        .rposition(|register| own.contains(*register))
+        .map_or(0, |last| last + 1);
+    registers[..count].iter().copied().collect()
+}
+
 /// Gives a call to a function of the program that takes further arguments
 /// those its caller passes: what the last named one asks for, where it is a
 /// constant format that covers every argument register the caller sets, or
@@ -597,7 +708,7 @@ fn count_further(
     let sets_past = |registers: &[u16], count: usize| {
         registers[count..]
             .iter()
-            .any(|register| held.set.contains(register))
+            .any(|register| held.set.contains(*register))
     };
     // What the calls of an import show is the least it takes; one that sets
     // more tells its own count.
@@ -609,9 +720,9 @@ fn count_further(
         if summary.float_positions != 0 {
             let passed = by_position(summary, *convention);
             if held.set.iter().all(|register| {
-                passed.contains(register)
-                    || !registers.contains(register)
-                        && !convention.float_arguments().contains(register)
+                passed.contains(&register)
+                    || !registers.contains(&register)
+                        && !convention.float_arguments().contains(&register)
             }) {
                 *args = Some(
                     passed
@@ -654,7 +765,7 @@ fn count_further(
         if placed.is_some()
             && registers
                 .iter()
-                .all(|register| !held.set.contains(register) || passed.contains(register))
+                .all(|register| !held.set.contains(*register) || passed.contains(register))
         {
             *args = placed;
             *floats_named = names_floats(*convention);
@@ -663,14 +774,14 @@ fn count_further(
     }
     let count = registers
         .iter()
-        .rposition(|register| held.set.contains(register))
+        .rposition(|register| held.set.contains(*register))
         .map(|last| last + 1)
         .filter(|set| *set > named)
         .unwrap_or_else(|| {
             let passed_on = registers
                 .iter()
                 .skip(named)
-                .take_while(|register| held.entered.contains(register));
+                .take_while(|register| held.entered.contains(**register));
             named + passed_on.count()
         });
     *args = arguments(*kind, *convention, image.isa, Some(count), 0);
@@ -950,11 +1061,35 @@ pub(crate) fn long_double(isa: Isa, mut words: Vec<Expr>) -> Option<Expr> {
     ))
 }
 
+/// Whether the function at `target` has the name of a variadic library
+/// function.
+fn named_variadic(image: &Image, target: u64) -> bool {
+    image
+        .functions
+        .get(&target)
+        .and_then(|function| function.name.as_deref())
+        .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
+        .is_some_and(|prototype| prototype.variadic)
+}
+
+/// As [`placed_call`], with 0 for each argument the callee does not read.
+pub(crate) fn call(
+    kind: CallKind,
+    image: &Image,
+    summaries: Summaries<'_>,
+    target: Option<u64>,
+    caller: u64,
+) -> Stmt {
+    let mut call = placed_call(kind, image, summaries, target, caller);
+    drop_unset(image, summaries, &mut call, |_, _| false);
+    call
+}
+
 /// A call to `target` from the function at `caller`, which calls a target
 /// it does not know with its own language's convention. A variadic library
 /// function's arguments are left to the analysis, which counts them from
 /// its format string or from the registers set before the call.
-pub(crate) fn call(
+fn placed_call(
     kind: CallKind,
     image: &Image,
     summaries: Summaries<'_>,
@@ -1001,14 +1136,7 @@ pub(crate) fn call(
         Some(target) => crate::lift::convention_of(image, target),
         None => crate::lift::language_convention(image, caller),
     };
-    let variadic = target.is_some_and(|target| {
-        image
-            .functions
-            .get(&target)
-            .and_then(|function| function.name.as_deref())
-            .and_then(|name| vlk_prototypes::prototypes::for_image(name, image))
-            .is_some_and(|prototype| prototype.variadic)
-    });
+    let variadic = target.is_some_and(|target| named_variadic(image, target));
     // The callee's code shows how many arguments it names, not how many a
     // call passes.
     let summary = target
@@ -1045,40 +1173,42 @@ pub(crate) fn call(
         summary.and_then(|summary| summary.floats),
     );
     if let (Some(args), Some(inputs)) = (&mut args, summary.and_then(|summary| summary.inputs)) {
-        let unread = |arg: &Expr| {
-            matches!(arg, Expr::Reg { index, .. }
-                if convention.arguments().contains(index) && !inputs.contains(*index))
-        };
+        let passed = inputs.union(
+            summary
+                .and_then(|summary| summary.declared)
+                .unwrap_or_default(),
+        );
         let floats = summary
             .and_then(|summary| summary.floats)
             .is_some_and(|floats| floats != 0);
         if matches!(convention, Convention::N64 | Convention::Win64) && floats {
             // Each argument has its place, in the general register of that
-            // place or the float one: a float is passed where the general
-            // register is not read.
-            let taken: Vec<bool> = convention
-                .arguments()
-                .iter()
-                .map(|register| inputs.contains(*register))
-                .collect();
+            // place or the float one.
             let float_registers = convention.float_arguments();
-            args.retain(|arg| match arg {
-                Expr::Reg { index, .. } => match float_registers.iter().position(|f| f == index) {
-                    Some(position) => !taken.get(position).copied().unwrap_or(false),
-                    None => !unread(arg),
-                },
-                _ => true,
+            let in_float = |position: usize| {
+                float_registers
+                    .get(position)
+                    .is_some_and(|register| passed.contains(*register))
+                    && !passed.contains(convention.arguments()[position])
+            };
+            args.retain(|arg| {
+                let Expr::Reg { index, .. } = arg else {
+                    return true;
+                };
+                let place = |registers: &[u16]| registers.iter().position(|r| r == index);
+                match (place(convention.arguments()), place(float_registers)) {
+                    (Some(position), _) => !in_float(position),
+                    (_, Some(position)) => in_float(position),
+                    _ => true,
+                }
             });
         } else if matches!(convention, Convention::O32 | Convention::Elfv2) && floats {
             // A float argument takes the place of general registers, which
             // then hold no argument: the call passes only what is read.
-            args.retain(|arg| !unread(arg));
-        } else {
-            for arg in args {
-                if unread(arg) {
-                    *arg = Expr::constant(0);
-                }
-            }
+            args.retain(|arg| {
+                !matches!(arg, Expr::Reg { index, .. }
+                    if convention.arguments().contains(index) && !passed.contains(*index))
+            });
         }
     }
     if (image.isa == vlk_base::target::Isa::I386
@@ -1295,12 +1425,12 @@ pub(super) fn tail_call(
 ) -> [Stmt; 2] {
     if target.is_some_and(|target| summaries(target).noreturn) {
         return [
-            call(CallKind::Tail, image, summaries, target, caller),
+            placed_call(CallKind::Tail, image, summaries, target, caller),
             Stmt::Trap { at: None },
         ];
     }
     [
-        call(CallKind::Tail, image, summaries, target, caller),
+        placed_call(CallKind::Tail, image, summaries, target, caller),
         Stmt::Ret {
             value: returned(image.isa),
             at: None,

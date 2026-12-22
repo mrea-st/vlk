@@ -6,6 +6,8 @@ use vlk_types::types::{CType, CallKind, Convention};
 
 use super::abi;
 
+mod stacked;
+
 /// `operation` is the second argument when the block set it to a constant: some
 /// calls take fewer arguments for some operations.
 pub(crate) fn system_call_arguments(
@@ -140,10 +142,25 @@ fn carried_constant(
         .then_some(value)
 }
 
-/// The writes, by address and register, that a later statement of their block
-/// reads before any call. Simplification can drop such a read, as a store to a
-/// slot nothing reloads, while the value written is no argument.
-pub(super) fn consumed_writes(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
+/// What the code as it was lifted tells of the arguments calls take.
+#[derive(Default)]
+pub(super) struct Consumed {
+    /// The writes, by address and register, that a later statement of their
+    /// block reads before any call. Simplification can drop such a read, as
+    /// a store to a slot nothing reloads, while the value written is no
+    /// argument.
+    writes: FxHashSet<(u64, u16)>,
+    frame: stacked::Before,
+    /// The arguments the calls of an import show, by the address of a call
+    /// that may pass more on the stack.
+    shown: FxHashMap<u64, Vec<Expr>>,
+}
+
+pub(super) fn consumed_writes(
+    ir: &mut FunctionIr,
+    image: Option<&vlk_loader::loader::Image>,
+) -> Consumed {
+    let shown = image.map_or_else(Default::default, |image| stacked::take_shown(ir, image));
     let mut consumed = FxHashSet::default();
     for block in &ir.blocks {
         let mut last: FxHashMap<u16, u64> = FxHashMap::default();
@@ -178,7 +195,11 @@ pub(super) fn consumed_writes(ir: &FunctionIr) -> FxHashSet<(u64, u16)> {
             }
         }
     }
-    consumed
+    Consumed {
+        writes: consumed,
+        frame: stacked::Before::of(ir),
+        shown,
+    }
 }
 
 /// The fixed arguments of a variadic function without a format string,
@@ -200,7 +221,7 @@ pub(super) fn set_up_arguments(
     ir: &mut FunctionIr,
     image: Option<&vlk_loader::loader::Image>,
     types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
-    consumed: &FxHashSet<(u64, u16)>,
+    consumed: &Consumed,
 ) {
     let incoming = incoming_arguments(ir, types);
     let isa = ir.isa;
@@ -211,6 +232,9 @@ pub(super) fn set_up_arguments(
     // What each block leaves written, for the blocks it jumps to: a call
     // can follow, as in an epilogue shared by tail calls.
     let mut exits: Vec<FxHashSet<u16>> = vec![FxHashSet::default(); ir.blocks.len()];
+    let own = stacked::Own::of(ir, &consumed.frame);
+    let mut left_stored: Vec<stacked::Stored> = vec![Default::default(); ir.blocks.len()];
+    let (caller, big_endian) = (ir.convention, ir.big_endian);
     let mut pointer_calls = Vec::new();
     for (position, block) in ir.blocks.iter_mut().enumerate() {
         let mut written = if position == 0 && ir.convention == Convention::Win64 {
@@ -229,6 +253,17 @@ pub(super) fn set_up_arguments(
         } else {
             FxHashSet::default()
         };
+        let mut stored = match entering[position].split_first() {
+            Some((first, rest)) if entering[position].iter().all(|before| *before < position) => {
+                let mut stored = left_stored[*first].clone();
+                stored.retain(|at, width| {
+                    rest.iter()
+                        .all(|other| left_stored[*other].get(at) == Some(width))
+                });
+                stored
+            }
+            _ => Default::default(),
+        };
         let mut constants = Constants::default();
         let mut touched: FxHashSet<u16> = FxHashSet::default();
         // What the entry block left in registers, in terms of the registers
@@ -237,7 +272,24 @@ pub(super) fn set_up_arguments(
         // Whether the block wrote a register since the previous call only
         // for a later statement to read.
         let mut used = false;
+        let mut copies: FxHashMap<u16, i64> = FxHashMap::default();
         for stmt in &mut block.stmts {
+            let set_one = stmt
+                .origin()
+                .is_some_and(|at| consumed.frame.within.contains(&at))
+                || caller
+                    .arguments()
+                    .iter()
+                    .any(|register| written.contains(register));
+            own.step(
+                &mut stored,
+                stmt,
+                (caller, position == 0),
+                &touched,
+                set_one,
+                &mut copies,
+            );
+            let stacked = stacked::arguments(isa, big_endian, &stored, stmt);
             // What a call writes, it writes after it reads its arguments.
             let writes = vlk_ir::ir::visit::statement_writes(stmt);
             if !matches!(stmt, Stmt::Call { .. }) {
@@ -290,7 +342,7 @@ pub(super) fn set_up_arguments(
                 }
                 let at = stmt.origin();
                 for register in vlk_ir::ir::visit::statement_writes(stmt) {
-                    if at.is_some_and(|at| consumed.contains(&(at, register))) {
+                    if at.is_some_and(|at| consumed.writes.contains(&(at, register))) {
                         used = true;
                     } else {
                         written.insert(register);
@@ -338,7 +390,7 @@ pub(super) fn set_up_arguments(
                 .and_then(|through| in_entry_terms(through, &entry_values, &touched))
                 .zip(types)
                 .and_then(|(through, types)| declared_function(&through, types, *convention, isa));
-            if let (Some(function), Some(at)) = (&declared, at) {
+            if let (Some(function), Some(at)) = (&declared, &at) {
                 pointer_calls.push((*at, function.clone()));
             }
             let declared = declared.and_then(|function| match function {
@@ -353,10 +405,20 @@ pub(super) fn set_up_arguments(
             // its caller, the variadic ones too.
             let fixed = Some(fixed)
                 .filter(|fixed| *fixed != 0 && (*kind != CallKind::Tail || set.is_some()));
+            let shown = at.as_ref().and_then(|at| consumed.shown.get(at));
+            if let (Some(shown), Some(stacked)) = (shown, &stacked) {
+                *args = Some(shown.iter().chain(stacked).cloned().collect());
+            }
             if args.is_none()
+                && shown.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
                     .filter(|count| *count <= registers.len())
+                && let Some(stacked) = if declared.is_none() && count == registers.len() {
+                    stacked
+                } else {
+                    Some(Vec::new())
+                }
             {
                 let width = if matches!(
                     convention,
@@ -370,12 +432,14 @@ pub(super) fn set_up_arguments(
                     registers[..count]
                         .iter()
                         .map(|register| Expr::reg(*register, width))
+                        .chain(stacked)
                         .collect(),
                 );
             }
             // Where every argument goes on the stack, the registers say
             // nothing of them.
             if args.is_none()
+                && shown.is_none()
                 && used
                 && !registers.is_empty()
                 && !registers.iter().any(|register| written.contains(register))
@@ -383,6 +447,7 @@ pub(super) fn set_up_arguments(
                 *args = Some(Vec::new());
             }
             used = false;
+            stored.clear();
             written.clear();
             for register in &writes {
                 entry_values.remove(register);
@@ -390,6 +455,7 @@ pub(super) fn set_up_arguments(
             touched.extend(writes);
         }
         exits[position] = written;
+        left_stored[position] = stored;
     }
     ir.pointer_calls.extend(pointer_calls);
 }

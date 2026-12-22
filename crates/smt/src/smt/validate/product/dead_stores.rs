@@ -243,10 +243,10 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
 pub fn thinned(application: &Application) -> Option<Vec<Block>> {
     let sp = application.stack_entries.0;
     let blocks = &application.before;
-    let original = Frame::of(application, 0)?;
-    if removed(blocks, &application.after).is_some() {
+    if stores_stay(blocks, &application.after) || removed(blocks, &application.after).is_some() {
         return None;
     }
+    let original = Frame::of(application, 0)?;
     let rewritten = Frame::of(application, 1)?;
     let stored = |frame: &Frame, at, stmt: &Stmt| match stmt {
         Stmt::Store {
@@ -548,6 +548,22 @@ fn reload(stmt: &Stmt, sp: u16) -> Option<u16> {
         Stmt::Assign { dest, .. } if dest.index != sp => Some(dest.index),
         _ => None,
     }
+}
+
+/// Whether each block still has every store it had, as it was.
+fn stores_stay(before: &[Block], after: &[Block]) -> bool {
+    let stores = |block: &Block| -> Vec<Stmt> {
+        let stores = block.stmts.iter();
+        stores
+            .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+            .cloned()
+            .collect()
+    };
+    before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(old, new)| old.start == new.start && stores(old) == stores(new))
 }
 
 /// `None` when the rewritten blocks differ from the original in any other way, or in

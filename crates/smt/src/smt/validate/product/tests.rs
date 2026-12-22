@@ -7125,6 +7125,144 @@ fn blocks_shared_merged_or_moved_are_followed_to_the_same_statements() {
 }
 
 #[test]
+fn a_branch_is_left_out_by_what_another_register_was_set_to_before_a_loop() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // r5 is r2 and a constant, and past the comparison below r6: r2 is not zero.
+    let function = |apart: i64, limit: Cond, step: Expr, folded: bool| {
+        let branch = if folded {
+            when(Cond::Ne, Expr::Const(0), 0, 0x50)
+        } else {
+            when(Cond::Eq, r(2), 0, 0x50)
+        };
+        vec![
+            block(0, vec![assign(5, plus(2, apart)), br(0x10)]),
+            block(
+                0x10,
+                vec![Stmt::Brif {
+                    at: None,
+                    cond: limit,
+                    lhs: r(5),
+                    rhs: r(6),
+                    target: 0x50,
+                }],
+            ),
+            block(0x20, vec![branch]),
+            block(0x30, vec![store(r(1), r(2)), assign(2, step)]),
+            block(0x40, vec![when(Cond::Ne, load_of(r(3), 8), 0, 0x10)]),
+            block(0x50, vec![ret(r(1))]),
+        ]
+    };
+    let checked = |apart, limit, step: &Expr| {
+        let sides = [false, true].map(|folded| function(apart, limit, step.clone(), folded));
+        let [before, after] = sides;
+        check(&application(before, after), 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(-1, Cond::Cs, &r(2)), Verdict::Proved);
+    for (apart, limit, step) in [
+        // Two below zero is under a larger r6.
+        (-2, Cond::Cs, r(2)),
+        (1, Cond::Cs, r(2)),
+        (-1, Cond::Cc, r(2)),
+        (-1, Cond::Hi, r(2)),
+        // The loop changes r2 and leaves r5.
+        (-1, Cond::Cs, r(4)),
+        (-1, Cond::Cs, plus(2, -1)),
+    ] {
+        let verdict = checked(apart, limit, &step);
+        assert!(not_proved(&verdict), "{verdict:?}");
+    }
+}
+
+#[test]
+fn arguments_a_call_names_past_its_registers_are_the_words_its_callee_reads() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let word = |at: i64, width| load_of(plus(4, at), width);
+    let named = |last: &[Expr]| -> Vec<Expr> {
+        let registers = Convention::SysV.arguments().iter();
+        registers
+            .map(|register| r(*register))
+            .chain(last.iter().cloned())
+            .collect()
+    };
+    let calling = |args: Option<Vec<Expr>>, stored: u16| {
+        vec![block(
+            0,
+            vec![
+                store_of(plus(4, 0), r(12), 8),
+                store_of(plus(4, 8), r(stored), 8),
+                call_of(Convention::SysV, args),
+                ret(r(0)),
+            ],
+        )]
+    };
+    let checked = |before: Vec<Block>, after: Vec<Block>| {
+        let application = Application {
+            stack_entries: (4, Default::default()),
+            ..application(before, after)
+        };
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let both = named(&[word(0, 8), word(8, 4)]);
+    assert_eq!(
+        checked(calling(None, 13), calling(Some(both.clone()), 13)),
+        Verdict::Proved
+    );
+    assert_eq!(
+        checked(calling(Some(both.clone()), 13), calling(None, 13)),
+        Verdict::Proved
+    );
+    assert_eq!(
+        checked(calling(Some(named(&[])), 13), calling(None, 13)),
+        Verdict::Proved
+    );
+    for wrong in [
+        // The words the other way round, one too far, and where the return address goes.
+        named(&[word(8, 8), word(0, 8)]),
+        named(&[word(0, 8), word(16, 8)]),
+        named(&[word(-8, 8)]),
+    ] {
+        let verdict = checked(calling(None, 13), calling(Some(wrong.clone()), 13));
+        assert!(not_proved(&verdict), "{wrong:?}: {verdict:?}");
+    }
+    let verdict = checked(calling(None, 13), calling(Some(both), 14));
+    assert!(not_proved(&verdict), "{verdict:?}");
+    // A register out of its place may be a floating-point argument's.
+    let mut other = named(&[word(0, 8)]);
+    other[1] = r(20);
+    let verdict = checked(calling(None, 13), calling(Some(other), 13));
+    assert!(matches!(verdict, Verdict::Unchecked(_)), "{verdict:?}");
+}
+
+#[test]
+fn the_search_for_paired_blocks_ends() {
+    // A block that goes round to itself, which the rewritten side does not have.
+    let round = [
+        block(0, vec![when(Cond::Eq, r(2), 0, 0x20)]),
+        block(0x10, vec![ret(r(3))]),
+        block(0x20, vec![when(Cond::Eq, r(2), 1, 0x20)]),
+        block(0x30, vec![ret(r(4))]),
+    ];
+    for value in [3, 4] {
+        paired(&round, &[block(0, vec![ret(r(value))])], &[]);
+    }
+    // Branches one after another, in blocks each side has at its own places.
+    let chain = |count: u64, step: u64| {
+        let mut blocks = vec![block(0, vec![when(Cond::Eq, r(2), 0, 1)])];
+        blocks.extend((1..count).map(|at| block(at * step, vec![when(Cond::Eq, r(2), at, 1)])));
+        blocks.push(block(count * step, vec![ret(r(3))]));
+        blocks.push(block(1, vec![ret(r(4))]));
+        blocks
+    };
+    let found = |count| paired(&chain(count, 0x1000), &chain(count, 0x1001), &[]);
+    assert!(found(20).is_some());
+    assert!(found(5000).is_none());
+}
+
+#[test]
 fn a_branch_left_out_goes_the_way_the_rewritten_side_does() {
     if !crate::smt::z3_available("product validation") {
         return;

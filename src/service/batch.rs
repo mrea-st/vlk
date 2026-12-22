@@ -7,7 +7,7 @@ use std::time::Instant;
 use super::Binary;
 use super::spill::Spill;
 use crate::analysis::shared_structures::{Sharing, Summary};
-use crate::analysis::{self, Analysis};
+use crate::analysis::{self, Analysis, Passed};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
@@ -207,13 +207,15 @@ pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
         .collect()
 }
 
-/// The parameters of a definition in the order a call passes them, and
-/// where each of them is in that order.
+/// The types of the arguments a call of a definition passes, in the order it
+/// passes them, and which of them each parameter takes.
 #[derive(Clone)]
 pub(super) struct Placed {
     convention: crate::types::Convention,
     types: Vec<crate::types::CType>,
-    order: Vec<usize>,
+    order: Vec<Passed>,
+    /// The structures the parameters are, and those within them.
+    structures: Vec<crate::types::Structure>,
     returns: crate::types::CType,
 }
 
@@ -245,7 +247,9 @@ fn placed_parameters(ir: &crate::ir::FunctionIr, as_declared: bool) -> Option<Pl
     // then the address of a result returned in memory.
     let integers = ir.convention.arguments();
     let floats = ir.convention.float_arguments();
+    let word = crate::arch::pointer_bytes(ir.isa);
     let mut declared = Vec::new();
+    let mut structures: Vec<crate::types::Structure> = Vec::new();
     let mut registers = ir.params.iter();
     for position in 0..ir.params.len().saturating_add(ir.stack_params.len()) {
         if let Some(param) = ir
@@ -253,7 +257,24 @@ fn placed_parameters(ir: &crate::ir::FunctionIr, as_declared: bool) -> Option<Pl
             .iter()
             .find(|param| param.position == position)
         {
-            declared.push(((1, position), param.ty.clone()));
+            let carried = match &param.ty {
+                crate::types::CType::Named(name) => name
+                    .strip_prefix("struct ")
+                    .map(|name| analysis::indirect_result::carried(&ir.structures, name))
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let words = if carried.is_empty() {
+                1
+            } else {
+                param.size.div_ceil(u64::from(word)) as usize
+            };
+            for structure in carried {
+                if !structures.iter().any(|known| known.name == structure.name) {
+                    structures.push(structure);
+                }
+            }
+            declared.push(((1, position), param.ty.clone(), words));
         } else if let Some(param) = registers.next() {
             let place = integers
                 .iter()
@@ -268,25 +289,37 @@ fn placed_parameters(ir: &crate::ir::FunctionIr, as_declared: bool) -> Option<Pl
                 .or_else(|| {
                     (ir.convention.indirect_result() == Some(param.index)).then_some((3, 0))
                 });
-            declared.push((place?, param.ty.clone()));
+            declared.push((place?, param.ty.clone(), 1));
         }
     }
     let mut passed: Vec<usize> = (0..declared.len()).collect();
     if !as_declared {
         passed.sort_by_key(|index| declared[*index].0);
     }
-    let types = passed
-        .iter()
-        .map(|index| declared[*index].1.clone())
-        .collect();
-    let mut order = vec![0; declared.len()];
-    for (argument, index) in passed.iter().enumerate() {
-        order[*index] = argument;
+    let mut types = Vec::new();
+    let mut order = vec![Passed::Argument(0); declared.len()];
+    for index in passed {
+        let (_, ty, words) = &declared[index];
+        let first = types.len();
+        if structures.iter().any(|structure| {
+            matches!(ty, crate::types::CType::Named(name)
+                if name.strip_prefix("struct ") == Some(&structure.name))
+        }) {
+            types.extend(std::iter::repeat_n(
+                crate::types::CType::int(word, true),
+                *words,
+            ));
+            order[index] = Passed::Structure(ty.clone(), first..types.len());
+        } else {
+            types.push(ty.clone());
+            order[index] = Passed::Argument(first);
+        }
     }
     Some(Placed {
         convention: ir.convention,
         types,
         order,
+        structures,
         returns: ir.ret_type.clone(),
     })
 }
@@ -386,6 +419,7 @@ impl<T> Pending<T> {
 /// Types the calls `analysis` makes to the definitions of `parameters`.
 fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
     apply_returns(analysis, parameters);
+    let mut structures = Vec::new();
     for stmt in analysis.ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let crate::ir::Stmt::Call {
             target: Some(target),
@@ -405,12 +439,23 @@ fn apply_parameters(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>
                 .order
                 .iter()
                 .enumerate()
-                .any(|(index, argument)| index != *argument)
+                .any(|(index, passed)| *passed != Passed::Argument(index))
             {
+                structures.extend(&placed.structures);
                 analysis.callee_orders.insert(*target, placed.order.clone());
             } else {
                 analysis.callee_orders.remove(target);
             }
+        }
+    }
+    for structure in structures {
+        if !analysis
+            .ir
+            .structures
+            .iter()
+            .any(|known| known.name == structure.name)
+        {
+            analysis.ir.structures.push(structure.clone());
         }
     }
 }
@@ -468,11 +513,12 @@ pub(super) fn share_parameters(
             placed
                 .get(&analysis.ir.addr)
                 .filter(|placed| {
-                    placed.types.iter().any(|ty| {
-                        crate::types::promoted_parameter(ty)
-                            || ty.is_sse_float()
-                            || (declared_types && ty.is_pointer())
-                    })
+                    !placed.structures.is_empty()
+                        || placed.types.iter().any(|ty| {
+                            crate::types::promoted_parameter(ty)
+                                || ty.is_sse_float()
+                                || (declared_types && ty.is_pointer())
+                        })
                 })
                 .map(|placed| (analysis.ir.addr, placed.clone()))
         })
