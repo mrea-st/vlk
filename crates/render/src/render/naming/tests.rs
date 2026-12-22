@@ -543,7 +543,10 @@ fn a_recovered_structure_shows_a_member_by_a_field_outside_the_data() {
         crate::render::render(&ir, &[], &symbols, &[(0x1000, 0x100)])
     };
     let tables = text(vec![(0x1000, CType::U64), (0x1008, CType::U64)]);
-    assert!(tables.contains("(uintptr_t)g_1008 + (uintptr_t)p"), "{tables}");
+    assert!(
+        tables.contains("(uintptr_t)g_1008 + (uintptr_t)p"),
+        "{tables}"
+    );
     let member = text(vec![(0x8, CType::U64), (0x1008, CType::U64)]);
     assert!(member.contains("return p->f_1008;"), "{member}");
     assert!(!member.contains("counter"), "{member}");
