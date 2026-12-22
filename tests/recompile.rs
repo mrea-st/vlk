@@ -74,6 +74,8 @@ mod com;
 mod crackmes;
 #[path = "recompile/main_signatures.rs"]
 mod main_signatures;
+#[path = "recompile/member_pointers.rs"]
+mod member_pointers;
 #[path = "recompile/pe.rs"]
 mod pe;
 #[path = "recompile/physical_stack.rs"]

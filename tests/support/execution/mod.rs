@@ -33,6 +33,54 @@ pub fn compiler() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("clang"))
 }
 pub const FLAGS: [&str; 3] = ["-fwrapv", "-fno-strict-aliasing", "-w"];
+
+/// What compiling a target's code on the host needs beyond `FLAGS`: a 32-bit
+/// target's structures keep its 4-byte pointers through the qualifier that
+/// extension gives.
+pub fn target_flags(isa: Isa) -> &'static [&'static str] {
+    if vlk::arch::pointer_bytes(isa) == 4 {
+        &["-fms-extensions"]
+    } else {
+        &[]
+    }
+}
+
+/// `code` with each pointer in a structure or union definition 4 bytes wide
+/// and zero-extended when read, so the host lays the definitions out as a
+/// 32-bit target does.
+pub fn narrow_member_pointers(code: &str) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut depth = 0usize;
+    for line in code.split_inclusive('\n') {
+        let mut rest = line;
+        if depth == 0 {
+            let opens = defined_types(line).first().and_then(|declaration| {
+                line.trim_start()
+                    .starts_with(declaration.as_str())
+                    .then(|| line.find(" {"))
+                    .flatten()
+            });
+            let Some(at) = opens else {
+                out.push_str(line);
+                continue;
+            };
+            out.push_str(&line[..at]);
+            rest = &line[at..];
+        }
+        for ch in rest.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            out.push(ch);
+            if ch == '*' && depth > 0 {
+                out.push_str(" __ptr32 __uptr ");
+            }
+        }
+    }
+    out
+}
 pub const LEVELS: [&str; 2] = ["-O1", "-O0"];
 /// A second seed for the values of registers the setup leaves unset: a run
 /// whose result changes with it reads a register that is not a parameter.
@@ -1033,6 +1081,9 @@ pub fn check_batch(
     compiler_args: &[&str],
 ) -> Findings {
     let mut arguments = compiler_args.to_vec();
+    if let Some(candidate) = candidates.first() {
+        arguments.extend(target_flags(candidate.ir.isa));
+    }
     if cfg!(target_os = "macos")
         && candidates
             .first()
@@ -1965,6 +2016,11 @@ pub fn compiles(
         COMPILATIONS.set(COMPILATIONS.get() + 1);
         let checked = Command::new(compiler())
             .args(FLAGS)
+            .args(target_flags(
+                candidates
+                    .first()
+                    .map_or(Isa::Unsupported, |candidate| candidate.ir.isa),
+            ))
             .args(["-fsyntax-only", "-ferror-limit=0"])
             .arg(source)
             .output()
@@ -2139,6 +2195,9 @@ pub fn bound_candidate(
     reserved: &mut BTreeSet<String>,
 ) -> (String, Vec<(String, SegmentBase)>) {
     let mut code = bound_globals(&renamed(&candidate.code, index));
+    if vlk::arch::pointer_bytes(candidate.ir.isa) == 4 {
+        code = narrow_member_pointers(&code);
+    }
     // Each candidate defines the tables it reads; two may define the same one.
     let tables: Vec<String> = code
         .lines()
