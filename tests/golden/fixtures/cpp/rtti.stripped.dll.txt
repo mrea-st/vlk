@@ -157,7 +157,7 @@ L_180001096:
 /* ref: 0x180002068 .rdata */
 struct S1 *sub_1800010b0(struct S1 *a0, int64_t a1) {
     sub_180001000(a0, a1);
-    sub_180001520((uint8_t *)a0 + 0x10);
+    sub_180001520(&a0->f_10);
     a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
     a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
     return a0;

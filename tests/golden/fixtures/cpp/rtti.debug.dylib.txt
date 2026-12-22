@@ -233,7 +233,7 @@ int32_t Other___Other_750(int64_t a0) {
 /* vlk pseudo-C: Multiple::Multiple(int) @ 0x758 */
 struct S1 *Multiple__Multiple_758(struct S1 *a0, int64_t a1) {
     Root__Root_6a0(a0, a1);
-    Other__Other((uint8_t *)a0 + 0x10);
+    Other__Other(&a0->f_10);
     a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
     a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
     return a0;
@@ -330,7 +330,7 @@ struct S2 *Virtual__Virtual_7e8(struct S2 *a0, struct S3 *a1) {
 /* C++ object initialization or destruction: Virtual vtable at 0x40f8. */
 /* vlk pseudo-C: Virtual::Virtual(int) @ 0x808 */
 struct S1 *Virtual__Virtual_808(struct S1 *a0, int64_t a1) {
-    Root__Root_6a0((uint8_t *)a0 + 0x10, a1);
+    Root__Root_6a0(&a0->f_10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
     a0->f_8 = 4;

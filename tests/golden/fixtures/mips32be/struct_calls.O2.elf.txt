@@ -33,6 +33,7 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 struct counts { unsigned short freq; unsigned short len; };
 struct state {
     struct stream *owner;
+    unsigned char *window;
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -57,6 +58,7 @@ void state_tally(struct state *s, unsigned char symbol) {
 struct counts { unsigned short freq; unsigned short len; };
 struct state {
     struct stream *owner;
+    unsigned char *window;
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -117,12 +119,13 @@ int state_step(struct state *s, int flush) {
 == 0x202a4 stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x202a4 */
+struct stream { unsigned char *next; unsigned int avail; struct state *state; int32_t total; };
 int stream_run(struct stream *strm, int flush) {
     struct S2 *v1 = (struct S2 *)(uintptr_t)*(uint32_t *)((uint8_t *)strm + 0x8);
     if (v1 == 0 || v1->f_0 != (uint32_t)(uintptr_t)strm) {
         return -2;
     }
     int32_t v5 = state_step(v1, (uint32_t)flush);
-    *(uint32_t *)((uint8_t *)strm + 0xc) = *(uint32_t *)((uint8_t *)strm + 0xc) + v1->f_8;
+    strm->total += v1->f_8;
     return v5;
 }

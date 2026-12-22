@@ -132,11 +132,11 @@ struct S5 *abi_hfa4_adjust(struct S5 *a0, struct S6 *a1, double a2) {
 == 0x11290 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x11290 */
-int32_t abi_exhaust_five(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
-    struct S1 *v1 = (struct S1 *)(uintptr_t)a10;
+int32_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint64_t a6) {
+    struct S1 *v1 = (struct S1 *)(uintptr_t)a5;
     int32_t v6 = v1->f_4;
     int32_t v8 = v1->f_c;
-    return v1->f_0 * 13 + (a12 * 19 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))) + v1->f_8 * 17;
+    return v1->f_0 * 13 + ((uint32_t)a6 * 19 + ((uint32_t)a4 * 11 + (a3 * 7 + (a2 * 5 + (a0 + a1 * 3))))) + v1->f_8 * 17;
 }
 
 == 0x11378 abi_exhaust_seven
@@ -170,11 +170,11 @@ struct S3 *abi_indirect_make(struct S3 *a0, struct S1 *a1, uint32_t a2, uint32_t
 == 0x114ec abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x114ec */
-int32_t abi_exhaust_five_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, int32_t a5, uint32_t a6, int32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
-    struct S1 *v1 = (struct S1 *)(uintptr_t)a10;
+int32_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint32_t a5, uint64_t a6) {
+    struct S1 *v1 = (struct S1 *)(uintptr_t)a5;
     int32_t v6 = v1->f_4;
     int32_t v8 = v1->f_c;
-    return v1->f_0 * 13 + (a12 * 19 + (a8 * 11 + (a6 * 7 + (a4 * 5 + (a0 + a2 * 3))))) + v1->f_8 * 17;
+    return v1->f_0 * 13 + ((uint32_t)a6 * 19 + ((uint32_t)a4 * 11 + (a3 * 7 + (a2 * 5 + (a0 + a1 * 3))))) + v1->f_8 * 17;
 }
 
 == 0x115d4 abi_exhaust_seven_aligned

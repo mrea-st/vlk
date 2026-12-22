@@ -193,7 +193,7 @@ void sub_201ac0(void) {
 /* ref: 0x202eb0 .data.rel.ro */
 int32_t sub_201ad0(struct S1 *a0, int64_t a1) {
     sub_201a30(a0, a1);
-    sub_201dc0((uint8_t *)a0 + 0x10);
+    sub_201dc0(&a0->f_10);
     a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
     a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
     return (uintptr_t)(&Multiple_vtable_16);
@@ -269,7 +269,7 @@ int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
 int32_t sub_201b60(struct S1 *a0, int64_t a1) {
-    sub_201a30((uint8_t *)a0 + 0x10, a1);
+    sub_201a30(&a0->f_10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
     a0->f_8 = 4;

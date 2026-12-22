@@ -158,12 +158,12 @@ int sum_varargs(int count, ...) {
             v3 = 0;
             while (true) {
                 struct S1 *v5 = (struct S1 *)v1;
-                local_0.f_0 = (uintptr_t)((uint8_t *)v1 + 0x4);
+                local_0.f_0 = (uintptr_t)&v1->f_4;
                 v4 -= 4;
                 uint32_t v6 = v5->f_0 + v3;
-                local_0.f_0 = (uintptr_t)((uint8_t *)v5 + 0x8);
+                local_0.f_0 = (uintptr_t)&v5->f_8;
                 uint32_t v7 = v5->f_4;
-                local_0.f_0 = (uintptr_t)((uint8_t *)v5 + 0xc);
+                local_0.f_0 = (uintptr_t)&v5->f_c;
                 v3 = v5->f_8 + (v7 + v6);
                 v1 = (struct sum_varargs_s1 *)((uint8_t *)v5 + 0x10);
                 local_0.f_0 = (uintptr_t)v1;
@@ -174,10 +174,10 @@ int sum_varargs(int count, ...) {
                 return v3;
             }
         }
-        local_0.f_0 = (uintptr_t)((uint8_t *)v1 + 0x4);
+        local_0.f_0 = (uintptr_t)&v1->f_4;
         v3 += v1->f_0;
         if (v2 != 1) {
-            local_0.f_0 = (uintptr_t)((uint8_t *)v1 + 0x8);
+            local_0.f_0 = (uintptr_t)&v1->f_8;
             v3 += v1->f_4;
             if (v2 != 2) {
                 v3 += v1->f_8;

@@ -88,7 +88,7 @@ long item_last_key(struct item *items, int n) {
                 v4 = v8->f_f0;
             }
             v3 += 8;
-            v8 = (struct S2 *)((uint8_t *)v8 + 0x80);
+            v8 = (struct S2 *)&v8->f_80;
             --v11;
         } while (v11 != 0);
         if (v5 == 0) {

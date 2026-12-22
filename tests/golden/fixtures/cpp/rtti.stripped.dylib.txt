@@ -233,7 +233,7 @@ int32_t sub_750(int64_t a0) {
 /* vlk pseudo-C: sub_758 @ 0x758 */
 struct S1 *sub_758(struct S1 *a0, int64_t a1) {
     sub_6a0(a0, a1);
-    sub_798((uint8_t *)a0 + 0x10);
+    sub_798(&a0->f_10);
     a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
     a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
     return a0;
@@ -330,7 +330,7 @@ struct S2 *sub_7e8(struct S2 *a0, struct S3 *a1) {
 /* C++ object initialization or destruction: Virtual vtable at 0x40f8. */
 /* vlk pseudo-C: sub_808 @ 0x808 */
 struct S1 *sub_808(struct S1 *a0, int64_t a1) {
-    sub_6a0((uint8_t *)a0 + 0x10, a1);
+    sub_6a0(&a0->f_10, a1);
     a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
     a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
     a0->f_8 = 4;
