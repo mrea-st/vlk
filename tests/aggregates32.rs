@@ -87,7 +87,8 @@ fn run(source: &Path, executable: &Path) -> String {
         Command::new("clang")
             .args(["-std=c17", "-O0", "-ffp-contract=off", "-o"])
             .arg(executable)
-            .arg(source),
+            .arg(source)
+            .arg("-lm"),
         None,
     );
     assert!(

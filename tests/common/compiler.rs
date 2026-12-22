@@ -54,6 +54,7 @@ pub fn compile_and_run(source: &Path) -> Result<(), String> {
                 level,
             ])
             .arg(source)
+            .arg("-lm")
             .arg("-o")
             .arg(&executable)
             .output()

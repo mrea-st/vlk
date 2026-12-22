@@ -74,9 +74,10 @@ fn driver() -> String {
 fn run(source: &Path, executable: &Path) -> String {
     let output = common::compiler::run(
         Command::new("clang")
-            .args(["-std=c17", "-O0", "-ffp-contract=off", "-lm", "-o"])
+            .args(["-std=c17", "-O0", "-ffp-contract=off", "-o"])
             .arg(executable)
-            .arg(source),
+            .arg(source)
+            .arg("-lm"),
         None,
     );
     assert!(

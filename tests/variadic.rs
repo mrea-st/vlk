@@ -103,6 +103,7 @@ int main(void) {{
                     "-Werror=implicit-function-declaration",
                 ])
                 .arg(&driver_path)
+                .arg("-lm")
                 .arg("-o")
                 .arg(&executable)
                 .output()
@@ -370,6 +371,7 @@ int main(void) {{
     let output = Command::new("clang")
         .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
         .arg(&driver_path)
+        .arg("-lm")
         .arg("-o")
         .arg(&executable)
         .output()
@@ -518,6 +520,7 @@ int main(void) {{
                     "-Werror=implicit-function-declaration",
                 ])
                 .arg(&driver_path)
+                .arg("-lm")
                 .arg("-o")
                 .arg(&executable)
                 .output()
@@ -635,6 +638,7 @@ int main(void) {{
                     "-Werror=implicit-function-declaration",
                 ])
                 .arg(&driver_path)
+                .arg("-lm")
                 .arg("-o")
                 .arg(&executable)
                 .output()
@@ -1428,6 +1432,7 @@ int main(void) {{
                 let output = Command::new("clang")
                     .args(["-O0", "-fwrapv", "-fno-strict-aliasing"])
                     .arg(&driver_path)
+                    .arg("-lm")
                     .arg("-o")
                     .arg(&executable)
                     .output()
