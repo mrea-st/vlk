@@ -24,7 +24,6 @@ static inline int32_t vlk_int32_from_double_sat_nan_min(double x) {
 /* vlk pseudo-C: average @ 0x10010164 */
 double average(uint32_t a0, int32_t a1) {
     uintptr_t v1;
-    double local_0; /* [sp-10] */
 
     if (a1 <= 0) {
         return 0.0;
@@ -38,9 +37,7 @@ double average(uint32_t a0, int32_t a1) {
         v3 = v3 + v4;
         --v2;
     } while (v2 != 0);
-    *(uint32_t *)&local_0 = 0x43300000;
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a1;
-    return v3 / (local_0 - 4.503599627370496e15);
+    return v3 / (uint32_t)a1;
 }
 
 == 0x100101e8 lerp

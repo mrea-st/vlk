@@ -37,7 +37,7 @@ int64_t mixed_sign(uint64_t a0, uint32_t a1) {
 == 0x20238 in_range
 -- decompile
 /* vlk pseudo-C: in_range @ 0x20238 */
-int64_t in_range(int64_t a0, int64_t a1, int64_t a2) {
+int32_t in_range(int64_t a0, int64_t a1, int64_t a2) {
     return ((a0 < a1) ^ 0x1) & ((a2 < a0) ^ 0x1);
 }
 

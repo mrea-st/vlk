@@ -171,14 +171,14 @@ int32_t is_neg(int32_t a0) {
 == 0x20498 is_zero
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x20498 */
-int64_t is_zero(int64_t a0) {
+int32_t is_zero(int64_t a0) {
     return a0 == 0;
 }
 
 == 0x204a8 is_pos
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x204a8 */
-int64_t is_pos(int64_t a0) {
+int32_t is_pos(int64_t a0) {
     return 0 < a0;
 }
 

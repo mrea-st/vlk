@@ -70,7 +70,7 @@ return void | win64.O2 | 165/169
 return void | x86_64.O0 | 159/166
 return void | x86_64.O2 | 161/166
 return width | aarch64.O0 | 125/129
-return width | aarch64.O2 | 124/129
+return width | aarch64.O2 | 125/129
 return width | i386.O0 | 10/10
 return width | i386.O2 | 10/10
 return width | win32.O0 | 13/13
@@ -577,7 +577,7 @@ float.aarch64.O2 0x21019c average: ok
 float.aarch64.O2 0x21022c lerp: ok
 float.aarch64.O2 0x210238 truncate_to_int: ok
 float.aarch64.O2 0x210240 widen: ok
-float.aarch64.O2 0x21024c compare_doubles: returns 8 bytes, expected 4
+float.aarch64.O2 0x21024c compare_doubles: ok
 float.win64.O0 0x180001000 average: ok
 float.win64.O0 0x180001090 lerp: ok
 float.win64.O0 0x1800010d0 truncate_to_int: ok

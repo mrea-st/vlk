@@ -11,6 +11,7 @@
 0x201450 49 call_sum9 symtab,dwarf,unwind
 0x201490 286 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
@@ -60,7 +61,6 @@ int is_odd(int);
 int square(int);
 int twice(int);
 long sum9(long, long, long, long, long, long, long, long, long);
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 /* end vlk prelude */
 
 == 0x2012a0 twice
@@ -197,58 +197,25 @@ long call_sum9(long x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x201490 */
 int sum_varargs(int count, ...) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-    uint32_t *v6;
-    int64_t local_0; /* [sp-c8] */
-    _Alignas(16) uint8_t local_1[0xb8]; /* [sp-b8] */
-    uint32_t *local_2; /* [sp-d0] */
-    int64_t local_3; /* [sp-d8] */
+    va_list varargs;
+    va_start(varargs, count);
 
-    local_0 = (uintptr_t)(local_1);
-    local_2 = (uint32_t *)(rsp + 8);
-    local_3 = 0x3000000008;
     if (count <= 0) {
-        return 0;
+        { uint64_t variadic_result = 0; va_end(varargs); return variadic_result; }
     }
-    uint64_t v1 = *(uint32_t *)&local_3;
-    int64_t v2 = local_0;
-    uint32_t *v3 = local_2;
     int32_t v4 = 0;
     if (count != 1) {
         uint32_t v5 = count & 0x7ffffffe;
         v4 = 0;
         do {
-            if (v1 > 40) {
-                v6 = v3 + 0x2;
-                local_2 = v6;
-            } else {
-                v6 = v3;
-                v3 = (uint32_t *)(v1 + v2);
-                v1 = (v1 + 8) & 0xffffffff;
-                *(uint32_t *)&local_3 = v1;
-            }
-            v4 += *v3;
-            if (v1 < 41) {
-                v3 = v6;
-                v6 = (uint32_t *)(v1 + v2);
-                v1 = (v1 + 8) & 0xffffffff;
-                *(uint32_t *)&local_3 = v1;
-            } else {
-                v3 = v6 + 0x2;
-                local_2 = v3;
-            }
-            v4 += *v6;
+            v4 += va_arg(varargs, int);
+            v4 += va_arg(varargs, int);
             v5 -= 2;
         } while (v5 != 0);
         if ((count & 0x1) == 0) {
-            return v4;
+            { uint64_t variadic_result = v4; va_end(varargs); return variadic_result; }
         }
     }
-    if (v1 >= 41) {
-        local_2 = v3 + 0x2;
-    } else {
-        *(uint32_t *)&local_3 = v1 + 8;
-        v3 = (uint32_t *)(v2 + v1);
-    }
-    return v4 + *v3;
+    v4 += va_arg(varargs, int);
+    { uint64_t variadic_result = v4; va_end(varargs); return variadic_result; }
 }

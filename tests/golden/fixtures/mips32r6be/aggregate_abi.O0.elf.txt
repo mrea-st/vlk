@@ -59,36 +59,31 @@ int32_t abi_pair_adjust(struct S1 *a0, int32_t a1, int32_t a2, int32_t a3, uint3
 /* vlk pseudo-C: abi_mixed_adjust @ 0x201ec */
 int32_t abi_mixed_adjust(struct S2 *a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9) {
     uint64_t sp = vlk_entry_stack_pointer();
-    double local_0; /* [sp-18] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t local_2; /* [sp-c] */
-    uint32_t local_3; /* [sp-1c] */
-    uint32_t local_4; /* [sp-20] */
+    uint32_t local_0; /* [sp-10] */
+    uint32_t local_1; /* [sp-c] */
+    uint32_t local_2; /* [sp-1c] */
+    uint32_t local_3; /* [sp-20] */
 
-    *(uint32_t *)&local_0 = a2;
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a3;
-    local_1 = a4;
-    local_2 = a5;
-    local_3 = a7;
-    local_4 = a6;
-    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = local_0 + *(double *)(sp + 0x20) }).bits;
-    int32_t v1 = local_1 ^ local_4;
-    a0->f_c = local_2 ^ local_3;
-    a0->f_8 = v1;
+    local_0 = a4;
+    local_1 = a5;
+    local_2 = a7;
+    local_3 = a6;
+    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value + *(double *)(sp + 0x20) }).bits;
+    int32_t v2 = local_0 ^ local_3;
+    a0->f_c = local_1 ^ local_2;
+    a0->f_8 = v2;
     return (uintptr_t)a0;
 }
 
 == 0x20274 abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x20274 */
-int32_t abi_hfa1_adjust(struct S3 *a0, int32_t a1, int32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
+int32_t abi_hfa1_adjust(struct S3 *a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5) {
     uint64_t sp = vlk_entry_stack_pointer();
     double local_0; /* [sp-10] */
 
-    *(uint32_t *)&local_0 = a2;
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a3;
-    local_0 = local_0 + *(double *)(sp + 0x10);
-    a0->f_4 = *(uint32_t *)((uint8_t *)&local_0 + 0x4);
+    local_0 = ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value + *(double *)(sp + 0x10);
+    a0->f_4 = ((union { double value; uint64_t bits; }){ .value = ((union { uint64_t bits; double value; }){ .bits = (uint32_t)a3 | (uint64_t)a2 << 32 }).value + *(double *)(sp + 0x10) }).bits;
     a0->f_0 = *(uint32_t *)&local_0;
     return (uintptr_t)a0;
 }

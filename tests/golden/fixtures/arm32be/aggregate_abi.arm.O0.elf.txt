@@ -59,21 +59,18 @@ struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long del
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    double local_0; /* [sp-20] */
-    uint32_t local_1; /* [sp-18] */
-    uint32_t local_2; /* [sp-14] */
-    uint32_t local_3; /* [sp-24] */
-    uint32_t local_4; /* [sp-28] */
+    uint32_t local_0; /* [sp-18] */
+    uint32_t local_1; /* [sp-14] */
+    uint32_t local_2; /* [sp-24] */
+    uint32_t local_3; /* [sp-28] */
 
-    *(uint32_t *)&local_0 = value_bits;
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = value_bits_2;
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
-    local_2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
-    local_3 = delta;
-    local_4 = delta >> 32;
-    result.floating = local_0 + bias;
-    int32_t v2 = local_1 ^ local_4;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){local_2 ^ local_3}, 4);
+    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
+    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
+    local_2 = delta;
+    local_3 = delta >> 32;
+    result.floating = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 | (uint64_t)value_bits << 32 }).value + bias;
+    int32_t v2 = local_0 ^ local_3;
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){local_1 ^ local_2}, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v2}, 4);
     return result;
 }

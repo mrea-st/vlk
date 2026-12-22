@@ -76,9 +76,9 @@ int sub_15e0();
 int sub_16d0();
 int32_t sub_1330();
 int32_t sub_1360();
+int32_t sub_1450();
 int32_t sub_1700();
 int64_t sub_13f0();
-int64_t sub_1450();
 long (time)(long *);
 struct stat; int (fstat)(int, struct stat *);
 struct stat; int (stat)(const char *, struct stat *);
@@ -240,7 +240,7 @@ int64_t sub_13f0(const char *file) {
 == 0x1450 -
 -- decompile
 /* vlk pseudo-C: sub_1450 @ 0x1450 */
-int64_t sub_1450(int fd, const char *file) {
+int32_t sub_1450(int fd, const char *file) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x80]; } local_0; /* [sp-138] */
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x90]; } local_1; /* [sp-a8] */
 

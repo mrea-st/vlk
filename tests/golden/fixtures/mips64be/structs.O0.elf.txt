@@ -42,12 +42,8 @@ long record_total(struct record *items, int n) {
 == 0x20318 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x20318 */
-int64_t point_add(uint64_t a0, uint64_t a1) {
-    int64_t local_0; /* [sp-18] */
-
-    *(uint32_t *)&local_0 = (a0 >> 32) + (a1 >> 32);
-    *(uint32_t *)((uint8_t *)&local_0 + 0x4) = a0 + a1;
-    return local_0;
+int64_t point_add(int64_t a0, int64_t a1) {
+    return (int32_t)(int64_t)((uint64_t)a0 + a1) & 0xffffffff | (uint64_t)(int32_t)(((uint64_t)a0 >> 32) + ((uint64_t)a1 >> 32)) << 32;
 }
 
 == 0x20378 big_make

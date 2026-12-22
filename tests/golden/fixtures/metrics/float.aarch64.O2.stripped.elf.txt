@@ -85,6 +85,6 @@ double sub_210240(float a0) {
 == 0x21024c -
 -- decompile
 /* vlk pseudo-C: sub_21024c @ 0x21024c */
-int64_t sub_21024c(double a0, double a1) {
+int32_t sub_21024c(double a0, double a1) {
     return (!(a0 < a1) ? a1 < a0 : 0xffffffff);
 }
