@@ -554,25 +554,25 @@ fn check_model(
     // with them mostly stays so with all; only an application left unproved gets the
     // whole limits.
     let tenth = strategies.map(|(strategy, limit)| (strategy, limit / 10));
-    let quickly_proved = |product: &Product, solver: &mut Solver| {
+    let quickly_proved = |product: &mut Product, solver: &mut Solver| {
         solver.wholly = false;
-        product
-            .equations(application, solver, &tenth, false)
-            .failed
-            .is_none()
+        let quick = product.equations(application, solver, &tenth, false);
+        product.settle(quick.settled);
+        quick.failed.is_none()
     };
-    if quickly_proved(&product, solver) {
+    if quickly_proved(&mut product, solver) {
         return Verdict::Proved;
     }
-    // The candidates dropped as unread may have related those kept.
-    if product.keep_unread() && quickly_proved(&product, solver) {
+    // The candidates left out may have related those kept.
+    if product.keep_unbroken() && quickly_proved(&mut product, solver) {
         return Verdict::Proved;
     }
     solver.wholly = true;
-    let quick = product.equations(application, solver, &strategies, false);
+    let mut quick = product.equations(application, solver, &strategies, false);
     if quick.failed.is_none() {
         return Verdict::Proved;
     }
+    product.settle(quick.settled.take());
     let first = if quick.undecided && !solver.expired() {
         product.equations(application, solver, &strategies, true)
     } else {
@@ -628,9 +628,14 @@ struct Product {
     /// original side.
     left: Vec<BTreeSet<u16>>,
     /// The candidates each block starts with: not those a concrete run breaks on
-    /// entering it, nor, until the quick inference without them fails, those it need not keep.
+    /// entering it, nor, until the quick inference without them fails, those it need not keep
+    /// and those `samples::turned` finds.
     kept: Vec<BTreeSet<usize>>,
+    read: Vec<BTreeSet<usize>>,
     broken: Vec<BTreeSet<usize>>,
+    /// The candidates an inference has proved each block to start with, which prove one
+    /// another and so stay proved whatever else the blocks start with.
+    settled: Vec<BTreeSet<usize>>,
     /// Whether concrete runs follow both sides, and the candidates they follow.
     runnable: bool,
     followed: Vec<bool>,
@@ -655,6 +660,8 @@ struct Equations {
     checked: Vec<Checked>,
     /// Whether every strategy left some query undecided.
     undecided: bool,
+    /// The candidates each block is proved to start with, where the inference was not cut short.
+    settled: Option<Vec<BTreeSet<usize>>>,
 }
 
 impl Product {
@@ -719,14 +726,19 @@ impl Product {
             .collect();
         let broken = samples::broken(application, &candidates);
         let followed = samples::followed(&candidates);
-        let kept: Vec<BTreeSet<usize>> = read(application, &successors, &candidates)
+        let read: Vec<BTreeSet<usize>> = read(application, &successors, &candidates)
             .into_iter()
             .zip(&broken)
             .map(|(read, broken)| read.difference(broken).copied().collect())
             .collect();
-        if kept.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
+        if read.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
             return Err(too_many);
         }
+        let kept = read
+            .iter()
+            .zip(samples::turned(application, &candidates, &broken))
+            .map(|(read, turned)| read.difference(&turned).copied().collect())
+            .collect();
         let entered_again = runs
             .iter()
             .enumerate()
@@ -741,15 +753,23 @@ impl Product {
             entered_again,
             left,
             kept,
+            read,
+            settled: vec![BTreeSet::new(); broken.len()],
             broken,
             runnable: samples::runnable(application),
             followed,
         })
     }
 
-    /// Starts the blocks with the candidates they need not keep, and tells whether any were
-    /// left out.
-    fn keep_unread(&mut self) -> bool {
+    fn settle(&mut self, settled: Option<Vec<BTreeSet<usize>>>) {
+        if let Some(settled) = settled {
+            self.settled = settled;
+        }
+    }
+
+    /// Starts the blocks with every candidate no run of the function breaks, or with those
+    /// they read where all are too many, and tells whether any were left out before.
+    fn keep_unbroken(&mut self) -> bool {
         let all: Vec<BTreeSet<usize>> = self
             .broken
             .iter()
@@ -759,11 +779,14 @@ impl Product {
                     .collect()
             })
             .collect();
-        if all == self.kept || all.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
-            return false;
-        }
-        self.kept = all;
-        true
+        let kept = if all.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
+            self.read.clone()
+        } else {
+            all
+        };
+        let more = kept != self.kept;
+        self.kept = kept;
+        more
     }
 
     /// The part of an undecided group of candidates is asked with the first strategy only,
@@ -871,6 +894,7 @@ impl Product {
                     invariant
                         .iter()
                         .copied()
+                        .filter(|candidate| !self.settled[target].contains(candidate))
                         .filter(|&candidate| holds[candidate] != "true")
                         .collect()
                 };
@@ -933,6 +957,7 @@ impl Product {
                             }),
                             checked: Vec::new(),
                             undecided: false,
+                            settled: None,
                         };
                     }
                     let kept = conjunction(&group, holds);
@@ -968,6 +993,9 @@ impl Product {
                                     source,
                                     &mut invariants,
                                 );
+                                for (kept, settled) in invariants.iter_mut().zip(&self.settled) {
+                                    kept.extend(settled);
+                                }
                                 rest.retain(|candidate| invariants[target].contains(candidate));
                             }
                             weakened = true;
@@ -1067,6 +1095,7 @@ impl Product {
             failed,
             checked,
             undecided: left,
+            settled: Some(invariants),
         }
     }
 }

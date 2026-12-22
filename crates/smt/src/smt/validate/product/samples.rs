@@ -40,6 +40,145 @@ pub(super) fn broken(application: &Application, candidates: &[Candidate]) -> Vec
         .collect()
 }
 
+/// The most times a run that takes every way enters one block.
+const ENTRIES: u64 = 2;
+
+/// The candidates, besides those `broken`, that runs taking every way out of each block
+/// break. Such a state keeps what the blocks before it compute but not what the branches
+/// taken say, so a candidate broken here may hold in every run of the function; those that
+/// read a register such a branch compares are left alone.
+pub(super) fn turned(
+    application: &Application,
+    candidates: &[Candidate],
+    broken: &[BTreeSet<usize>],
+) -> Vec<BTreeSet<usize>> {
+    let blocks = application.before.len();
+    if !runnable(application) {
+        return vec![BTreeSet::new(); blocks];
+    }
+    let mut watch = Watch::new(blocks, candidates, &followed(candidates));
+    for (kept, broken) in watch.kept.iter_mut().zip(broken) {
+        kept.retain(|number| !broken.contains(number));
+    }
+    let before = watch.kept.clone();
+    let index = vlk_ir::ir::cfg::index(&application.before);
+    let successors = vlk_ir::ir::cfg::block_successors(&application.before);
+    let extended = &application.result_extensions;
+    let compared: Vec<[BTreeSet<u16>; 2]> = application
+        .before
+        .iter()
+        .zip(&application.after)
+        .map(|(old, new)| [old, new].map(compared))
+        .collect();
+    for seed in 0..RUNS {
+        let Some(start) = starting(application, seed) else {
+            break;
+        };
+        let mut entries = vec![0; blocks];
+        let mut pending = vec![(0, [start.clone(), start], <[BTreeSet<u16>; 2]>::default())];
+        while let Some((block, states, turned)) = pending.pop() {
+            let [old, new] = &states;
+            if entries[block] >= ENTRIES || !meets_facts(application, block, old, new) {
+                continue;
+            }
+            entries[block] += 1;
+            watch.enter(block, seed, [old, new], &turned);
+            let key = [seed, block as u64, entries[block]];
+            let both = [&application.before[block], &application.after[block]];
+            let leaving = |way: Option<usize>| {
+                let [mut old, mut new] = states.clone();
+                let mut memories = Vec::new();
+                let record = Calls::Record(&mut memories);
+                let a = run(&mut old, both[0], &index, key, extended, record, way)?;
+                let find = Calls::Find(&memories);
+                let b = run(&mut new, both[1], &index, key, extended, find, way)?;
+                Some(([a, b].map(|exit| exit.unwrap_or(block + 1)), [old, new]))
+            };
+            let taken = if successors[block].len() > 1 {
+                leaving(None).map(|(exits, _)| exits)
+            } else {
+                None
+            };
+            let mut after = turned;
+            for (side, stmts) in after.iter_mut().zip(both) {
+                carry(&stmts.stmts, side);
+            }
+            for &next in &successors[block] {
+                if entries[next] >= ENTRIES {
+                    continue;
+                }
+                let Some((exits, states)) = leaving(Some(next)) else {
+                    continue;
+                };
+                if exits != [next; 2] {
+                    continue;
+                }
+                let mut turned = after.clone();
+                if taken.is_some_and(|taken| taken != [next; 2]) {
+                    for (side, compared) in turned.iter_mut().zip(&compared[block]) {
+                        side.extend(compared);
+                    }
+                }
+                pending.push((next, states, turned));
+            }
+        }
+    }
+    before
+        .into_iter()
+        .zip(watch.kept)
+        .map(|(before, kept)| {
+            let kept: BTreeSet<usize> = kept.into_iter().collect();
+            before
+                .into_iter()
+                .filter(|number| !kept.contains(number))
+                .collect()
+        })
+        .collect()
+}
+
+/// The registers the branches of `block` compare, and those their values come from in it.
+fn compared(block: &Block) -> BTreeSet<u16> {
+    let mut read = BTreeSet::new();
+    for stmt in block.stmts.iter().rev() {
+        match stmt {
+            Stmt::Brif { lhs, rhs, .. } => {
+                crate::smt::validate::registers_read(lhs, &mut read);
+                crate::smt::validate::registers_read(rhs, &mut read);
+            }
+            Stmt::Switch { index, .. } => {
+                crate::smt::validate::registers_read(index, &mut read);
+            }
+            Stmt::Assign { dest, value, .. } if read.contains(&dest.index) => {
+                crate::smt::validate::registers_read(value, &mut read);
+            }
+            _ => {}
+        }
+    }
+    read
+}
+
+/// Moves `held` past `stmts`: a register set from one among them joins them, and one set
+/// from others leaves them.
+fn carry(stmts: &[Stmt], held: &mut BTreeSet<u16>) {
+    for stmt in stmts {
+        if let Stmt::Assign { dest, value, .. } = stmt {
+            let mut read = BTreeSet::new();
+            crate::smt::validate::registers_read(value, &mut read);
+            if read.is_disjoint(held) {
+                held.remove(&dest.index);
+            } else {
+                held.insert(dest.index);
+            }
+        }
+        for register in stmt.call_clobbers() {
+            held.remove(&register);
+        }
+        for output in stmt.call_outputs() {
+            held.remove(&output.dest.index);
+        }
+    }
+}
+
 /// The candidates a run follows: not those of the masks of undefined bits.
 pub(super) fn followed(candidates: &[Candidate]) -> Vec<bool> {
     candidates
@@ -304,15 +443,29 @@ impl<'a> Watch<'a> {
 
     /// Takes out of those kept at `block` the candidates that run `seed` breaks on entering
     /// it with `old` and `new`. One that reads no memory and only registers that hold what
-    /// they held when the run last entered the block holds as it did then.
-    fn enter(&mut self, block: usize, seed: u64, old: &State, new: &State) {
+    /// they held when the run last entered the block holds as it did then. One that reads a
+    /// register among those `turned` of its side is not judged.
+    fn enter(
+        &mut self,
+        block: usize,
+        seed: u64,
+        [old, new]: [&State; 2],
+        turned: &[BTreeSet<u16>; 2],
+    ) {
         let values =
             [old, new].map(|side| self.registers.iter().map(|&at| side.register(at)).collect());
         let last = self.entered[block].take().filter(|(run, _)| *run == seed);
         let mut none = || chosen(&[seed, 3]);
         let (candidates, reads) = (self.candidates, &self.reads);
+        let turned = turned.each_ref().map(|side| {
+            let place = |register| self.registers.binary_search(register).ok();
+            side.iter().filter_map(place).collect::<BTreeSet<usize>>()
+        });
         self.kept[block].retain(|&number| {
             let (places, loads) = &reads[number];
+            if (0..2).any(|side| places[side].iter().any(|at| turned[side].contains(at))) {
+                return true;
+            }
             if let Some((_, last)) = &last
                 && !loads
                 && (0..2).all(|side| {
@@ -349,7 +502,7 @@ fn sample(application: &Application, watch: &mut Watch, seed: u64, start: State)
         if !meets_facts(application, block, &old, &new) {
             return;
         }
-        watch.enter(block, seed, &old, &new);
+        watch.enter(block, seed, [&old, &new], &Default::default());
         let visit = visits.entry(block).or_default();
         *visit += 1;
         let key = [seed, block as u64, *visit];
@@ -367,6 +520,7 @@ fn sample(application: &Application, watch: &mut Watch, seed: u64, start: State)
             key,
             extended,
             Calls::Record(&mut memories),
+            None,
         );
         let new_exit = run(
             &mut new,
@@ -375,6 +529,7 @@ fn sample(application: &Application, watch: &mut Watch, seed: u64, start: State)
             key,
             extended,
             Calls::Find(&memories),
+            None,
         );
         match (old_exit, new_exit) {
             (Some(a), Some(b)) if a == b => {
@@ -528,6 +683,7 @@ pub(super) fn propagate(
             key,
             extended,
             Calls::Record(&mut memories),
+            None,
         );
         let new_exit = run(
             &mut new,
@@ -536,6 +692,7 @@ pub(super) fn propagate(
             key,
             extended,
             Calls::Find(&memories),
+            None,
         );
         let next = match (old_exit, new_exit) {
             (Some(a), Some(b)) if a == b => a.unwrap_or(block + 1),
@@ -881,7 +1038,8 @@ enum Calls<'a> {
 
 /// Runs one side's `block`, the `key[1]`-th, entered for the `key[2]`-th
 /// time in run `key[0]`: where it goes, a block or, by falling through,
-/// none; or none at all where the run stops.
+/// none; or none at all where the run stops. With a `way` it goes to that block
+/// whatever its branches compare, where one of them may.
 fn run(
     state: &mut State,
     block: &Block,
@@ -889,6 +1047,7 @@ fn run(
     key: [u64; 3],
     extended: &vlk_ir::ir::ResultExtensions,
     mut calls: Calls,
+    way: Option<usize>,
 ) -> Option<Option<usize>> {
     let mut made = 0;
     let mut undefined_values = 0u64;
@@ -972,7 +1131,11 @@ fn run(
             } => {
                 let a = state.evaluate(lhs, &mut undefined)?;
                 let b = state.evaluate(rhs, &mut undefined)?;
-                if holds(*cond, a, b, operand_width(lhs, rhs)) {
+                let taken = match way {
+                    Some(way) => index.get(target) == Some(&way),
+                    None => holds(*cond, a, b, operand_width(lhs, rhs)),
+                };
+                if taken {
                     return jump(*target);
                 }
             }
@@ -987,6 +1150,12 @@ fn run(
                 ..
             } => {
                 let value = state.evaluate(value, &mut undefined)?;
+                if let Some(way) = way {
+                    let mut targets = cases.iter().map(|(_, target)| *target).chain(*default);
+                    return targets
+                        .any(|target| index.get(&target) == Some(&way))
+                        .then_some(Some(way));
+                }
                 let target = cases
                     .iter()
                     .find(|(case, _)| *case as u64 == value)

@@ -7314,7 +7314,8 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
         return;
     }
     // Runs from the entry return at once, as the loop is entered for one value of r5
-    // only: the candidates its blocks break are left to the queries.
+    // only: with those the runs past that branch break put back, the candidates its blocks
+    // break are left to the queries.
     let blocks = |step: Expr| {
         vec![
             block(
@@ -7372,6 +7373,7 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
     let inferred = |runnable: bool| {
         let mut product = Product::new(&application).expect("a product");
         product.runnable = runnable;
+        assert!(product.keep_unbroken());
         let mut solver = Solver::start().expect("z3");
         let equations = product.equations(
             &application,
@@ -7993,4 +7995,125 @@ fn a_scratch_register_holding_a_frame_address_is_not_read_in_a_landing_pad() {
         check(&application, 50_000_000, 1_000_000_000),
         Verdict::Unchecked(_)
     ));
+}
+
+/// Block 0 sets r6 to r1 and returns 0 unless r1 is `value`, which no run from a start state
+/// of `samples` chooses; the loop after it steps r2 by `step` and returns `result`.
+fn entered_for_one_value(value: u64, step: Expr, result: Expr) -> Vec<Block> {
+    vec![
+        block(
+            0,
+            vec![
+                assign(6, r(1)),
+                Stmt::Brif {
+                    at: None,
+                    cond: Cond::Ne,
+                    lhs: r(1),
+                    rhs: Expr::Const(value),
+                    target: 0x30,
+                },
+            ],
+        ),
+        block(
+            0x10,
+            vec![
+                assign(2, step),
+                assign(4, plus(4, -1)),
+                Stmt::Brif {
+                    at: None,
+                    cond: Cond::Ne,
+                    lhs: r(4),
+                    rhs: Expr::Const(0),
+                    target: 0x10,
+                },
+            ],
+        ),
+        block(0x20, vec![ret(raw_bin(BinOp::Add, r(2), result))]),
+        block(0x30, vec![ret(Expr::Const(0))]),
+    ]
+}
+
+#[test]
+fn a_difference_only_past_a_branch_no_run_takes_is_refused() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    const VALUE: u64 = 0x1234_5678_9abc;
+    let checked = |step: Expr, result: Expr| {
+        let application = application(
+            entered_for_one_value(VALUE, plus(2, 1), r(6)),
+            entered_for_one_value(VALUE, step, result),
+        );
+        let candidates = candidates(&application);
+        let broken = samples::broken(&application, &candidates);
+        assert!(broken[1..3].iter().all(BTreeSet::is_empty));
+        let turned = samples::turned(&application, &candidates, &broken);
+        (
+            candidates,
+            turned,
+            check(&application, 50_000_000, 1_000_000_000),
+        )
+    };
+    let same = raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX));
+    let (_, _, verdict) = checked(same.clone(), r(6));
+    assert_eq!(verdict, Verdict::Proved);
+    // The runs past the branch give r2 two values, and still the difference is refused.
+    let (candidates, turned, verdict) = checked(plus(2, 2), r(6));
+    let stepped = candidates
+        .iter()
+        .position(|candidate| *candidate == (r(2), r(2)))
+        .expect("r2 is related to itself");
+    assert!(turned[2].contains(&stepped));
+    assert!(not_proved(&verdict), "{verdict:?}");
+    // Those runs hold another value in r6 than the branch leaves there: what they break
+    // is asked about before the rewrite is refused.
+    let (candidates, turned, verdict) = checked(same.clone(), Expr::Const(VALUE));
+    let constant = candidates
+        .iter()
+        .position(|candidate| *candidate == (r(6), Expr::Const(VALUE)))
+        .expect("r6 is related to the constant");
+    assert!(turned[2].contains(&constant));
+    assert_eq!(verdict, Verdict::Proved);
+    let (.., verdict) = checked(same, Expr::Const(VALUE + 1));
+    assert!(not_proved(&verdict), "{verdict:?}");
+}
+
+#[test]
+fn a_run_that_turns_a_branch_judges_no_equation_of_what_it_compares() {
+    let blocks = entered_for_one_value(5, plus(2, 1), r(6));
+    let candidates = [(r(1), Expr::Const(5)), (r(6), Expr::Const(5)), (r(1), r(1))];
+    let application = application(blocks.clone(), blocks);
+    let broken = vec![BTreeSet::new(); 4];
+    let turned = samples::turned(&application, &candidates, &broken);
+    assert_eq!(turned[1], BTreeSet::from([1]));
+}
+
+#[test]
+fn what_one_inference_settles_the_next_does_not_ask_again() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let application = application(
+        entered_for_one_value(7, plus(2, 1), r(6)),
+        entered_for_one_value(7, raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX)), r(6)),
+    );
+    let mut product = Product::new(&application).expect("a product");
+    let mut solver = Solver::start().expect("z3");
+    let strategies = [(Strategy::WordLevel, 50_000_000)];
+    let mut infer = |product: &mut Product| {
+        let asked = solver.stats.queries[0];
+        let equations = product.equations(&application, &mut solver, &strategies, false);
+        assert!(equations.failed.is_none());
+        product.settle(equations.settled);
+        let invariants: Vec<Vec<String>> = equations
+            .checked
+            .into_iter()
+            .map(|checked| checked.invariant)
+            .collect();
+        (invariants, solver.stats.queries[0] - asked)
+    };
+    let (first, asked) = infer(&mut product);
+    let (second, fewer) = infer(&mut product);
+    assert_eq!(first, second);
+    assert!(fewer < asked, "{fewer} after {asked}");
 }
