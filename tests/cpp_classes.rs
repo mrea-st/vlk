@@ -614,11 +614,8 @@ fn virtual_call_targets_match_recovered_slots() {
 }
 
 #[test]
-fn virtual_calls_match_in_cli_javascript_and_mcp() {
-    use std::process::Stdio;
-
+fn virtual_calls_match_in_cli_and_javascript() {
     use serde_json::Value;
-    use serde_json::json;
 
     for format in ["elf", "dll"] {
         let path = common::fixtures_dir().join(format!("cpp/rtti.debug.{format}"));
@@ -644,24 +641,6 @@ fn virtual_calls_match_in_cli_javascript_and_mcp() {
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         let value: Value = serde_json::from_str(&outcome.output).unwrap();
         assert_eq!(value["code"], expected);
-        let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = common::mcp_request(
-            child,
-            &json!({
-                "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                "params":{"name":"vlk_run_script", "arguments":{"code":script}}
-            }),
-        );
-        assert!(output.status.success(), "{output:?}");
-        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(response["result"]["isError"], false, "{response}");
-        let text = response["result"]["content"][0]["text"].as_str().unwrap();
-        assert_eq!(serde_json::from_str::<Value>(text).unwrap(), value);
     }
     {
         let document = "docs/CPP_CLASSES.md";

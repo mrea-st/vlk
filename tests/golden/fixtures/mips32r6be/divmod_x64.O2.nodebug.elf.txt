@@ -105,7 +105,7 @@ uint32_t umod3x(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x202e4 */
 int32_t smod3x(int32_t a0) {
-    return a0 - (uint32_t)(a0 / 3) * 3;
+    return a0 % 3;
 }
 
 == 0x20308 pmod8x

@@ -2,7 +2,11 @@ use vlk_arch::arch;
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{CType, Param};
 
-pub(crate) fn apply_width_types(ir: &mut FunctionIr, uniform_32: &rustc_hash::FxHashSet<u16>) {
+pub(crate) fn apply_width_types(
+    ir: &mut FunctionIr,
+    uniform_32: &rustc_hash::FxHashSet<u16>,
+    narrow_return: crate::passes::widths::NarrowReturn<'_>,
+) {
     let outputs = live_call_outputs(ir);
     let entry = call_output_entry_demands(ir, &outputs);
     let demands = std::cell::OnceCell::new();
@@ -12,7 +16,7 @@ pub(crate) fn apply_width_types(ir: &mut FunctionIr, uniform_32: &rustc_hash::Fx
     };
     // The return type is re-decided from the optimized body, whose passes may
     // have removed or exposed the 32-bit writes the earlier guess relied on.
-    let ret_is_wide = returns_wide(ir, &outputs, entry.as_ref(), &demands);
+    let ret_is_wide = returns_wide(ir, narrow_return, &outputs, entry.as_ref(), &demands);
     let narrow_return = !ret_is_wide && ir.ret_type == CType::U64;
     let widen_return = ret_is_wide && ir.ret_type.is_32_bit_int();
     let decided: Vec<bool> = ir
@@ -411,8 +415,23 @@ fn carries(expr: &vlk_ir::ir::Expr) -> bool {
     }
 }
 
+/// Returns an address the output names, such as that of a string, at the
+/// width of a pointer: the lowest addresses fit 32 bits as numbers do.
+pub(crate) fn widen_returned_address(ir: &mut FunctionIr) {
+    let named = vlk_ir::ir::cfg::own_returns(&ir.blocks).any(|value| {
+        super::value_width::address(value, &ir.addresses)
+            || matches!(value, vlk_ir::ir::Expr::Reg { index, .. }
+                if definitions(ir, *index)
+                    .any(|value| super::value_width::address(value, &ir.addresses)))
+    });
+    if named && vlk_arch::arch::pointer_bytes(ir.isa) == 8 && ir.ret_type.is_32_bit_int() {
+        ir.ret_type = CType::U64;
+    }
+}
+
 fn returns_wide(
     ir: &FunctionIr,
+    narrow_return: crate::passes::widths::NarrowReturn<'_>,
     outputs: &LiveCallOutputs,
     entry: Option<&rustc_hash::FxHashMap<u16, u64>>,
     demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<u16, u64>>>,
@@ -432,7 +451,20 @@ fn returns_wide(
             .map(|index| definitions(ir, index).collect())
             .unwrap_or_default();
         let mut wide: Vec<u16> = Vec::new();
-        if values.is_empty() {
+        // What a call leaves in the register is returned as well, at the
+        // width the register is read at, unless the callee returns 32 bits.
+        let from_call = returned.is_some_and(|index| {
+            ir.blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .filter(|stmt| {
+                    !matches!(stmt, vlk_ir::ir::Stmt::Call { target: Some(target), .. }
+                        if narrow_return(*target))
+                })
+                .flat_map(vlk_ir::ir::Stmt::call_outputs)
+                .any(|output| output.dest.index == index)
+        });
+        if values.is_empty() || from_call {
             values.push(value);
         }
         // A constant with bit 31 its highest was written as a negative 32-bit value.
@@ -772,7 +804,7 @@ pub(crate) fn scan_reads(
     reads_narrow: &mut bool,
     seen: &mut bool,
 ) {
-    use vlk_ir::ir::Expr;
+    use vlk_ir::ir::{BinOp, Expr};
     match expr {
         Expr::Reg { index, width } => {
             if *index != register {
@@ -786,14 +818,33 @@ pub(crate) fn scan_reads(
         Expr::Const(_) => {}
         Expr::Bin { op, lhs, rhs } => {
             // Everything under a mask within 32 bits reads at most 32 bits.
-            if matches!(op, vlk_ir::ir::BinOp::And)
+            if *op == BinOp::And
                 && matches!(rhs.as_ref(), Expr::Const(mask) if *mask <= 0xffff_ffff)
             {
                 scan_reads(lhs, register, true, reads_narrow, seen);
                 return;
             }
-            scan_reads(lhs, register, narrow, reads_narrow, seen);
-            scan_reads(rhs, register, narrow, reads_narrow, seen);
+            // The low half of these results depends on the operands' low halves
+            // alone; that of a right shift or a division, or of anything shifted
+            // by a register, on every bit.
+            let low = matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Xor
+                    | BinOp::Shl
+            );
+            scan_reads(lhs, register, narrow && low, reads_narrow, seen);
+            scan_reads(
+                rhs,
+                register,
+                narrow && low && *op != BinOp::Shl,
+                reads_narrow,
+                seen,
+            );
         }
         Expr::Load { addr, .. } => scan_reads(addr, register, false, reads_narrow, seen),
         // An extension reads only its value's low bytes.
@@ -1639,6 +1690,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
     // A structure the body's accesses gave a variable says more than a
     // prototype's pointer.
     for (variable, ty) in values {
+        let ty = mutable(&ty, written_through.contains(&variable));
         ir.value_types.entry(variable).or_insert(ty);
     }
 }

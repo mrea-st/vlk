@@ -19,7 +19,7 @@ pub(crate) use formats::count_from_block_format;
 pub(super) use formats::split_shared_calls;
 pub(crate) use starts::{direct_transfers, function_starts};
 pub(super) use steps::decode_ordered;
-pub(crate) use tables::{fold_fixed_entries, fold_table_slots};
+pub(crate) use tables::{drop_global_pointer_saves, fold_fixed_entries, fold_table_slots};
 
 use decode::{Alu, Branch, FloatFormat, FloatOp, FloatTest, Instruction, Op, Rounding};
 

@@ -62,6 +62,23 @@ BIN=target/release/vlk bash tests/scripts/ladder.sh
   is bounded by processor and wall time, and one past either is not compared.
   For binaries outside the repository, list them in `VLK_EXECUTION_BINARIES` and run the
   ignored test `printed_code_of_other_binaries_runs_as_their_machine_code_does`.
+- **Every target against the source.** [targets.rs](../tests/targets.rs) writes the meaning of
+  functions from several test sources in Rust and runs them on every build of those sources,
+  32-bit, big-endian and WebAssembly ones included, with arguments placed as each calling
+  convention places them. The code as lifted and as analyzed must give the source's results and
+  write the source's bytes in the target's byte order. The printed C of the functions the
+  recompilation comparisons leave out is compiled and run against the same results. A function a
+  build compiled to a library routine the build leaves undefined, such as `memset` or a division
+  helper, is not checked there.
+- **Calling conventions.** [abi_probes.rs](../tests/abi_probes.rs) builds small sources for each
+  target and checks what the printed C passes, returns and reads, by running it where this host
+  can. Its `KNOWN` list, like the one in targets.rs, names the cases vlk gets wrong and why; a
+  listed case that comes right fails the test until its line is removed.
+- **Interfaces.** [interfaces.rs](../tests/interfaces.rs) runs a set of scripts through the
+  script engine, the CLI's `--run`, the MCP server's `vlk_run_script` and `--serve`, and requires
+  the same output and errors from each; it also requires each MCP analysis tool to return what
+  the script it stands for returns, and to report an error exactly when that script's result is
+  one. The other tests use the script engine and the CLI alone.
 - **Running against the source.** The functions of
   [functions.c](../tests/cases/source_functions/functions.c), built for x86-64 and AArch64 with
   and without optimization, are decompiled, compiled again and run beside the source on the same
@@ -180,8 +197,7 @@ docker compose run --rm fixtures uv run tests/scripts/generate_type_library.py -
 ```
 
 The script API returns these layouts as data, including method parameters, result types and
-calling conventions. This example also runs through the CLI's `-r` option and MCP's
-`vlk_run_script` tool:
+calling conventions:
 
 ```js
 const b = vlk.open("tests/fixtures/type_library_windows.win64.exe");

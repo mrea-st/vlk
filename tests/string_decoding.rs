@@ -2,7 +2,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
@@ -390,8 +390,7 @@ fn strings_cli(path: &Path, disabled: bool) -> Value {
 }
 
 #[test]
-fn cli_javascript_mcp_and_disable_option() {
-    use std::io::Write as _;
+fn cli_javascript_and_disable_option() {
     let path = fixtures().join("x86_64.O0.elf");
     let cli = strings_cli(&path, false);
     assert!(
@@ -466,20 +465,6 @@ fn cli_javascript_mcp_and_disable_option() {
         "{}",
         output.output
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":code,"max_output_chars":20000}}});
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let result: Value =
-        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(result, cli);
     for disabled in [false, true] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_vlk"));
         command.arg("-D").arg(&path).arg("case_xor");

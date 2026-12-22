@@ -155,10 +155,10 @@ int sum_varargs(int count, ...) {
             v3 = 0;
             for (;;) {
                 v4 -= 4;
-                uint32_t v6 = va_arg(varargs, int) + v3;
-                uint32_t v7 = va_arg(varargs, int);
-                v3 = va_arg(varargs, int) + (v7 + v6);
-                v3 += va_arg(varargs, int);
+                uint32_t v6 = (uint32_t)va_arg(varargs, int) + v3;
+                int32_t v10 = va_arg(varargs, int);
+                v3 = va_arg(varargs, int) + (v10 + v6);
+                v3 = (uint32_t)v3 + va_arg(varargs, int);
                 if (v4 == 0) {
                     break;
                 }
@@ -168,11 +168,11 @@ int sum_varargs(int count, ...) {
                 return v3;
             }
         }
-        v3 += va_arg(varargs, int);
+        v3 = (uint32_t)v3 + va_arg(varargs, int);
         if (v2 != 1) {
-            v3 += va_arg(varargs, int);
+            v3 = (uint32_t)v3 + va_arg(varargs, int);
             if (v2 != 2) {
-                v3 += va_arg(varargs, int);
+                v3 = (uint32_t)v3 + va_arg(varargs, int);
                 va_end(varargs);
                 return v3;
             }

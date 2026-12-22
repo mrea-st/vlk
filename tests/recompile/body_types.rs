@@ -91,25 +91,6 @@ fn library_format_and_distant_integer_parameters_compile() {
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         let result: serde_json::Value = serde_json::from_str(&outcome.output).unwrap();
         assert_eq!(result["code"].as_str().unwrap().trim(), expected.trim());
-        let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let response = common::mcp_request(
-            child,
-            &serde_json::json!({
-                "jsonrpc":"2.0", "id":1, "method":"tools/call",
-                "params":{"name":"vlk_run_script", "arguments":{"code":script}}
-            }),
-        );
-        let response: serde_json::Value = serde_json::from_slice(&response.stdout).unwrap();
-        assert_eq!(response["result"]["isError"], false, "{response}");
-        let result: serde_json::Value =
-            serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap();
-        assert_eq!(result["code"].as_str().unwrap().trim(), expected.trim());
     }
     let original = binary.analysis(address, None).unwrap().ir.clone();
     {

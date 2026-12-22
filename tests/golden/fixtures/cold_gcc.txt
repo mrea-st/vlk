@@ -151,8 +151,8 @@ int32_t lookup(struct S1 *a0, int a1, int a2) {
     }
     char *v2 = (char *)a0;
     struct S1 *v3 = a0;
-    uint64_t v4 = (uint64_t)((int64_t)a1 * 0x3) << 3;
-    const char *v5 = (const char *)((uint8_t *)a0 + v4);
+    uint64_t v4 = (int64_t)a1 * 24;
+    const char *v5 = (const char *)(a0 + (int64_t)v4 / 24);
     do {
         if (v3->f_0 == a2) {
             return v3->f_4;

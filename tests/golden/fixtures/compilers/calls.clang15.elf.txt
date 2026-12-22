@@ -89,8 +89,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x201340 */
 /* ref: 0x2001c0 .rodata */
 int apply_table(unsigned int index, int x) {
-    int32_t v1 = 0xaaaaaaab * (uint64_t)index >> 33;
-    int64_t v3 = index - (uint32_t)v1 * 3;
+    int64_t v3 = index - index / 3 * 3;
     return ((uint64_t (*)())table[v3])(x & 0xffffffff);
 }
 -- references
@@ -265,15 +264,15 @@ int sum_varargs(int count, ...) {
         uint32_t v6 = count & 0xfffffffe;
         v3 = 0;
         do {
-            v3 += va_arg(varargs, int);
-            v3 += va_arg(varargs, int);
+            v3 = (uint32_t)v3 + va_arg(varargs, int);
+            v3 = (uint32_t)v3 + va_arg(varargs, int);
             v6 -= 2;
         } while (v6 != 0);
     } else {
         v3 = 0;
     }
     if ((count & 0x1) != 0) {
-        v3 += va_arg(varargs, int);
+        v3 = (uint32_t)v3 + va_arg(varargs, int);
     }
     va_end(varargs);
     return v3;

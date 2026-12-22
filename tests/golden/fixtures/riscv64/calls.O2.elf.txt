@@ -132,9 +132,9 @@ int sum_varargs(int count, ...) {
     if (0 < count) {
         uint64_t v9 = 0;
         do {
-            uint32_t v8 = va_arg(varargs, int);
+            int32_t v8 = va_arg(varargs, int);
             ++v9;
-            result += v8;
+            result = (uint32_t)result + v8;
         } while (v9 != count);
     }
     va_end(varargs);

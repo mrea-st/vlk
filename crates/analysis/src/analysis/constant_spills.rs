@@ -14,6 +14,9 @@ struct StoredConstant {
 }
 
 pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
+    if ir.isa == vlk_base::target::Isa::I386 && forward_unshared(ir) {
+        crate::passes::simplify::simplify(ir);
+    }
     if !ir
         .blocks
         .iter()
@@ -152,6 +155,153 @@ pub(super) fn forward(ir: &mut FunctionIr, program: &Program) {
         crate::passes::simplify::simplify(&mut normalized);
         *ir = normalized;
     }
+}
+
+/// Reads the constants the first block keeps in slots that no callee can
+/// reach. Position-independent i386 code keeps the address of its global
+/// offset table in an ordinary register, and so in the frame across a call.
+/// The slot is stored to once and lies below every frame address the
+/// function gives away: a callee may write what it was given from its
+/// address on, and nothing else.
+fn forward_unshared(ir: &mut FunctionIr) -> bool {
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let bytes = vlk_arch::arch::pointer_bytes(ir.isa);
+    let mut uses = FrameUses::default();
+    let mut stores: Vec<(i64, u8)> = Vec::new();
+    let mut constants: Vec<(i64, u64)> = Vec::new();
+    for (index, block) in ir.blocks.iter().enumerate() {
+        for stmt in &block.stmts {
+            if vlk_ir::ir::visit::statement_writes_register(stmt, sp)
+                || matches!(stmt, Stmt::Unsupported { .. } | Stmt::Machine { .. })
+            {
+                return false;
+            }
+            if let Stmt::Store {
+                addr, value, width, ..
+            } = stmt
+            {
+                uses.of(value, sp);
+                let Some(offset) = frame_slot(addr, 0, sp) else {
+                    uses.of(addr, sp);
+                    continue;
+                };
+                stores.push((offset, *width));
+                // A load of the first block before the store would read
+                // what the slot held on entry.
+                if let Expr::Const(value) = value
+                    && index == 0
+                    && *width == bytes
+                    && !uses
+                        .loads
+                        .iter()
+                        .any(|load| overlap(*load, (offset, bytes)))
+                {
+                    constants.push((offset, *value));
+                }
+                continue;
+            }
+            for operand in stmt.operands() {
+                uses.of(operand, sp);
+            }
+            // The callee owns the slots its arguments are in.
+            if let Stmt::Call { args, .. } = stmt {
+                for arg in args.iter().flatten() {
+                    if let Expr::Load { addr, width, .. } = arg
+                        && let Some(offset) = frame_slot(addr, 0, sp)
+                    {
+                        stores.push((offset, *width));
+                    }
+                }
+            }
+        }
+    }
+    constants.retain(|(offset, _)| {
+        let slot = (*offset, bytes);
+        offset + i64::from(bytes) <= uses.given.min(0)
+            && stores.iter().filter(|store| overlap(**store, slot)).count() == 1
+    });
+    if constants.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for operand in stmt.operands_mut() {
+            changed |= read_constants(operand, bytes, &constants, sp);
+        }
+    }
+    changed
+}
+
+/// How the expressions of a function use its frame.
+struct FrameUses {
+    loads: Vec<(i64, u8)>,
+    /// The lowest frame address used as a value; the lowest there is where
+    /// one is computed from more than constants.
+    given: i64,
+}
+
+impl Default for FrameUses {
+    fn default() -> Self {
+        Self {
+            loads: Vec::new(),
+            given: i64::MAX,
+        }
+    }
+}
+
+impl FrameUses {
+    fn of(&mut self, expr: &Expr, sp: u16) {
+        // An address kept to its 32 bits.
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = expr
+            && **rhs == Expr::Const(0xffff_ffff)
+        {
+            return self.of(lhs, sp);
+        }
+        if let Expr::Load { addr, width, .. } = expr
+            && let Some(offset) = frame_slot(addr, 0, sp)
+        {
+            self.loads.push((offset, *width));
+        } else if let Some(offset) = frame_slot(expr, 0, sp) {
+            self.given = self.given.min(offset);
+        } else {
+            let children: Vec<&Expr> = vlk_ir::ir::visit::children(expr).into_iter().collect();
+            if !matches!(expr, Expr::Load { .. })
+                && children.len() > 1
+                && children
+                    .iter()
+                    .any(|child| frame_slot(child, 0, sp).is_some())
+            {
+                self.given = i64::MIN;
+            }
+            for child in children {
+                self.of(child, sp);
+            }
+        }
+    }
+}
+
+fn overlap((one, width): (i64, u8), (other, size): (i64, u8)) -> bool {
+    one < other + i64::from(size) && other < one + i64::from(width)
+}
+
+fn read_constants(expr: &mut Expr, bytes: u8, constants: &[(i64, u64)], sp: u16) -> bool {
+    if let Expr::Load { addr, width, .. } = expr
+        && *width == bytes
+        && let Some(offset) = frame_slot(addr, 0, sp)
+        && let Some((_, value)) = constants.iter().find(|(slot, _)| *slot == offset)
+    {
+        *expr = Expr::Const(value & vlk_ir::ir::semantics::mask(u32::from(bytes) * 8));
+        return true;
+    }
+    let mut changed = false;
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        changed |= read_constants(child, bytes, constants, sp);
+    }
+    changed
 }
 
 fn replace(
@@ -445,5 +595,65 @@ mod tests {
             at: None,
         }];
         assert!(!closed_control_flow(&blocks));
+    }
+
+    /// A table address kept below a local whose address a call takes.
+    #[test]
+    fn a_constant_below_every_address_given_away_is_read_after_a_call() {
+        use vlk_base::target::Isa;
+        let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+        let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(offset as u64));
+        let store = |offset, value| Stmt::Store {
+            addr: at(offset),
+            value,
+            width: 4,
+            at: None,
+        };
+        let load = |offset| Expr::Load {
+            addr: Box::new(at(offset)),
+            width: 4,
+            signed: false,
+        };
+        let masked = Expr::bin(BinOp::And, at(-8), Expr::Const(0xffff_ffff));
+        let indexed = Expr::bin(BinOp::Add, at(-8), Expr::reg(1, 64));
+        for (name, before, after, read) in [
+            ("a local above", store(-28, masked), None, true),
+            ("a local below", store(-28, at(-20)), None, false),
+            ("an indexed address", store(-28, indexed), None, false),
+            (
+                "stored to again",
+                store(-28, at(-8)),
+                Some(store(-16, Expr::Const(1))),
+                false,
+            ),
+        ] {
+            let call = Stmt::Call {
+                kind: vlk_types::types::CallKind::Invoke,
+                target: Some(0x1000),
+                through: None,
+                convention: vlk_types::types::Convention::Cdecl,
+                args: Some(vec![load(-28)]),
+                floats_named: false,
+                outputs: Vec::new(),
+                clobbers: None,
+                via: None,
+                pushed_args: 0,
+                stack_depth: 0,
+                argument_bytes: None,
+                at: None,
+            };
+            let mut stmts = vec![store(-16, Expr::Const(0x2000)), before, call];
+            stmts.extend(after);
+            stmts.push(Stmt::Ret {
+                value: load(-16),
+                at: None,
+            });
+            let mut ir = FunctionIr::single_block(Isa::I386, stmts);
+            assert_eq!(forward_unshared(&mut ir), read, "{name}");
+            let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last() else {
+                panic!("{name}");
+            };
+            assert_eq!(*value == Expr::Const(0x2000), read, "{name}");
+        }
     }
 }

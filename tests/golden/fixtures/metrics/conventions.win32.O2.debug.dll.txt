@@ -47,7 +47,7 @@ int _thiscall_add(uint32_t a0, uint32_t a1) {
 int _call_conventions(uint32_t a0) {
     uint32_t v1 = a0;
     uint32_t v2 = (uint32_t)(_cdecl_add(v1, 1));
-    uint32_t v5 = ((uint32_t)(_stdcall_add_8(v1, 2))) + v2;
-    uint32_t v7 = ((uint32_t)(_fastcall_add_12(v1, 3, 4))) + v5;
+    uint32_t v4 = (uint32_t)(_stdcall_add_8(v1, 2));
+    uint32_t v7 = ((uint32_t)(_fastcall_add_12(v1, 3, 4))) + (v4 + v2);
     return ((uint32_t)(_thiscall_add(v1, 5))) + v7;
 }

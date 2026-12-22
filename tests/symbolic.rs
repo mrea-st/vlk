@@ -280,7 +280,6 @@ fn cli_javascript_mcp_and_documentation() {
         return;
     }
     use serde_json::Value;
-    use std::process::Stdio;
     let path = fixtures().join("x86_64-O0.elf");
     let binary = Binary::open(&path).expect("symbolic fixture operation succeeds");
     let find = format!(
@@ -346,26 +345,6 @@ fn cli_javascript_mcp_and_documentation() {
     assert_eq!(
         serde_json::from_str::<Value>(&outcome.output)
             .expect("symbolic fixture operation succeeds"),
-        cli
-    );
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("symbolic fixture operation succeeds");
-    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_explore", "arguments":{"path":path, "start":"getchar_password", "options":options}}});
-    let output = common::mcp_request(child, &request);
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("symbolic fixture operation succeeds");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert_eq!(
-        serde_json::from_str::<Value>(
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .expect("symbolic fixture operation succeeds")
-        )
-        .expect("symbolic fixture operation succeeds"),
         cli
     );
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
@@ -1099,17 +1078,15 @@ fn stack_switch_and_branch_proofs() {
 #[test]
 fn return_and_feasibility_interfaces_agree() {
     use serde_json::Value;
-    use std::process::Stdio;
     if !solver_available() {
         return;
     }
     let path = fixtures().join("x86_64-O0.elf");
     let engine = vlk::script::Engine::new().expect("script engine");
-    for (name, action, tool, flags, options) in [
+    for (name, action, flags, options) in [
         (
             "scan_decimal",
             "solve",
-            "vlk_solve",
             vec![
                 "--solve",
                 "scan_decimal",
@@ -1123,7 +1100,6 @@ fn return_and_feasibility_interfaces_agree() {
         (
             "even_predicate",
             "branchFeasibility",
-            "vlk_branch_feasibility",
             vec![
                 "--opaque",
                 "even_predicate",
@@ -1157,27 +1133,6 @@ fn return_and_feasibility_interfaces_agree() {
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
         assert_eq!(
             serde_json::from_str::<Value>(&outcome.output).expect("JS JSON"),
-            cli
-        );
-        let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("MCP process");
-        let output = common::mcp_request(
-            child,
-            &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"arguments":{"path":path,"start":name,"options":options}}}),
-        );
-        let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-        assert_eq!(response["result"]["isError"], false, "{response}");
-        assert_eq!(
-            serde_json::from_str::<Value>(
-                response["result"]["content"][0]["text"]
-                    .as_str()
-                    .expect("MCP text")
-            )
-            .expect("MCP report"),
             cli
         );
     }
@@ -1531,7 +1486,6 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                 );
                 if !ambiguous && name == "nested_tail" {
                     use serde_json::Value;
-                    use std::process::Stdio;
                     let expected = json!(&report);
                     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
                         .args(["--solve", name, "--returns", "eq:10", "--json", "--no-default-signatures", "--signatures"])
@@ -1554,26 +1508,6 @@ fn tail_calls_preserve_returns_and_require_exact_library_evidence() {
                     assert!(outcome.error.is_none(), "{:?}", outcome.error);
                     assert_eq!(
                         serde_json::from_str::<Value>(&outcome.output).expect("script JSON"),
-                        expected
-                    );
-                    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                        .arg("--mcp")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .spawn()
-                        .expect("MCP process");
-                    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":code}}});
-                    let output = common::mcp_request(child, &request);
-                    let response: Value =
-                        serde_json::from_slice(&output.stdout).expect("MCP response");
-                    assert_eq!(response["result"]["isError"], false, "{response}");
-                    assert_eq!(
-                        serde_json::from_str::<Value>(
-                            response["result"]["content"][0]["text"]
-                                .as_str()
-                                .expect("MCP text")
-                        )
-                        .expect("MCP report"),
                         expected
                     );
                 }
@@ -1953,25 +1887,6 @@ fn i386_argv_and_library_interfaces_replay() {
                 serde_json::from_str::<Value>(&outcome.output).expect("JS report"),
                 cli
             );
-            let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--mcp")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("MCP process");
-            let output = common::mcp_request(
-                child,
-                &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_solve","arguments":{"path":path,"start":name,"options":options}}}),
-            );
-            let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-            assert_eq!(response["result"]["isError"], false, "{response}");
-            let mcp: Value = serde_json::from_str(
-                response["result"]["content"][0]["text"]
-                    .as_str()
-                    .expect("MCP text"),
-            )
-            .expect("MCP report");
-            assert_eq!(mcp, cli);
             let search = serde_json::from_value(options).expect("search options");
             let report = symbolic::solve(&binary, name, &search).expect("API solve");
             assert_eq!(serde_json::to_value(&report).expect("API report"), cli);
@@ -2155,7 +2070,6 @@ fn symbolic_string_searches_and_duplicate_reallocation_replay() {
         return;
     }
     use serde_json::Value;
-    use std::process::Stdio;
     for architecture in ["x86_64", "aarch64"] {
         let binary = binary(architecture, 2);
         let address = 0x1000_0000u64;
@@ -2247,23 +2161,6 @@ fn symbolic_string_searches_and_duplicate_reallocation_replay() {
                     serde_json::from_str::<Value>(&outcome.output).expect("JavaScript report"),
                     cli
                 );
-                let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .arg("--mcp")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .spawn()
-                    .expect("MCP process");
-                let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_solve","arguments":{"path":path,"start":name,"options":raw_options}}});
-                let output = common::mcp_request(child, &request);
-                let response: Value = serde_json::from_slice(&output.stdout).expect("MCP response");
-                assert_eq!(response["result"]["isError"], false, "{response}");
-                let mcp: Value = serde_json::from_str(
-                    response["result"]["content"][0]["text"]
-                        .as_str()
-                        .expect("MCP text"),
-                )
-                .expect("MCP report");
-                assert_eq!(mcp, cli);
             }
         }
     }

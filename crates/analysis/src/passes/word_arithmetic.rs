@@ -161,7 +161,7 @@ struct Words {
     widths: FxHashMap<u16, u32>,
     /// The values their register holds wherever they are read.
     held: FxHashSet<u16>,
-    layout: crate::passes::simplify::Layout,
+    layout: crate::passes::simplify::Layout<'static>,
     /// The block and statement that assign each value.
     defined: FxHashMap<u16, (usize, usize)>,
     /// The statements of each block that may change memory, and whether

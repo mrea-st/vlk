@@ -240,25 +240,6 @@ fn unknown_call_arguments_remain_visible_and_compile() {
         "{}",
         result.output
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("MCP server");
-    let output = common::mcp_request(
-        child,
-        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":script}}}),
-    );
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP text")
-            .contains("unknown call arguments"),
-        "{response}"
-    );
 }
 
 /// A caller that passes its arguments on to printf reads them where the

@@ -197,6 +197,31 @@ for (let i = 0; i < functions.length; i++) {{
     assert!(outcome.error.is_none(), "{:?}", outcome.error);
 }
 
+/// The documented example: the functions a script logs come out as one file,
+/// with one prelude.
+#[test]
+fn logged_batch_results_are_combined_into_one_file() {
+    let path = common::fixtures_dir().join("arm64.o");
+    let script = format!(
+        r#"
+const b = vlk.open({path:?});
+for (const result of b.decompile(b.functions().slice(0, 5))) {{
+  if (result.error !== null) throw new Error(result.error);
+  console.log(result.code);
+}}
+"#
+    );
+    let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    let mut binary = Binary::open(&path).unwrap();
+    let addresses: Vec<_> = binary.image().functions.keys().copied().take(5).collect();
+    let code: Vec<String> = addresses
+        .iter()
+        .map(|&address| binary.decompile(address, None, None).unwrap())
+        .collect();
+    assert_eq!(outcome.output, vlk::render::combine(&code.join("\n")));
+}
+
 #[test]
 fn single_function_batch_reuses_only_the_single_request_summaries() {
     for (fixture, name) in [

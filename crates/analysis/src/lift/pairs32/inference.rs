@@ -107,6 +107,66 @@ pub struct Value {
     address_inputs: u64,
 }
 
+/// The sum or difference of two registers' words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Sum {
+    op: BinOp,
+    lhs: Expr,
+    rhs: Expr,
+}
+
+impl Sum {
+    /// The sum or difference whose carry out `carry` computes from its
+    /// operands alone: `a + b` carries where `a > ~b`, and `a - b` borrows
+    /// nothing where `a >= b`.
+    fn carried_by(carry: &Expr) -> Option<Self> {
+        let Expr::Select {
+            cond,
+            lhs,
+            rhs,
+            then,
+            els,
+        } = carry
+        else {
+            return None;
+        };
+        if (then.as_ref(), els.as_ref()) != (&Expr::Const(1), &Expr::Const(0)) {
+            return None;
+        }
+        let (op, rhs) = match (cond, rhs.as_ref()) {
+            (
+                Cond::Hi,
+                Expr::Bin {
+                    op: BinOp::Xor,
+                    lhs: value,
+                    rhs: ones,
+                },
+            ) if **ones == Expr::Const(0xffff_ffff) => (BinOp::Add, value.as_ref()),
+            (Cond::Cs, rhs) => (BinOp::Sub, rhs),
+            _ => return None,
+        };
+        let register = |expr: &Expr| matches!(word_of(expr), Expr::Reg { .. });
+        (register(lhs) && register(rhs)).then(|| Self {
+            op,
+            lhs: lhs.as_ref().clone(),
+            rhs: rhs.clone(),
+        })
+    }
+
+    /// Whether `lhs op rhs` is this.
+    fn is(&self, op: BinOp, lhs: &Expr, rhs: &Expr) -> bool {
+        self.op == op
+            && (self.lhs == *lhs && self.rhs == *rhs
+                || op == BinOp::Add && self.lhs == *rhs && self.rhs == *lhs)
+    }
+
+    fn reads(&self, register: u16) -> bool {
+        [&self.lhs, &self.rhs]
+            .into_iter()
+            .any(|side| vlk_ir::ir::visit::count_register(side, register) != 0)
+    }
+}
+
 /// What an address is an offset from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Base {
@@ -178,6 +238,9 @@ struct State {
     registers: FxHashMap<u16, Value>,
     stack: FxHashMap<i64, Value>,
     expressions: Vec<(u16, Expr)>,
+    /// The sums and differences of registers whose carry out was computed
+    /// from their operands, with their ids, while the operands are unchanged.
+    sums: Vec<(Sum, u32)>,
     unknown_stack: bool,
     /// The single registers s0 to s15 written so far, one bit each.
     floats_written: u16,
@@ -277,6 +340,9 @@ struct Evidence {
     carry_pairs: u64,
     /// The last id given to a sum or a product.
     values: u32,
+    /// The ids of the sums and differences of which only the carry out was
+    /// computed so far.
+    carried: FxHashSet<u32>,
     /// Where the VFP variant of the ARM standard passes floats in float
     /// registers.
     floats: Option<Floats>,
@@ -431,7 +497,12 @@ impl Evidence {
             Expr::Bin { op, lhs, rhs } => {
                 let left = self.eval(lhs, state);
                 let right = self.eval(rhs, state);
-                self.binary(op, left, right)
+                let mut value = self.binary(op, left, right);
+                if let Some((_, id)) = state.sums.iter().find(|(sum, _)| sum.is(*op, lhs, rhs)) {
+                    value.low_of = Some(*id);
+                    self.carried.remove(id);
+                }
+                value
             }
             Expr::Select {
                 cond,
@@ -494,6 +565,29 @@ impl Evidence {
             _ => Value::default(),
         };
         self.reads |= value.inputs;
+        value
+    }
+
+    /// The value an assignment of `value` gives `register`, held there from
+    /// now on.
+    fn assigned(&mut self, register: u16, value: &Expr, state: &mut State) -> Value {
+        let sum = Sum::carried_by(value);
+        let mut value = self.eval(value, state);
+        if register == vlk_ir::ir::EXCHANGE && value.boolean {
+            value.carry = true;
+        }
+        // A difference with a sum may be that sum's own carry out.
+        if let Some(sum) = sum
+            && value.carry
+            && (sum.op == BinOp::Add || value.carry_of.is_none())
+        {
+            self.values += 1;
+            self.carried.insert(self.values);
+            value.carry_of = Some(self.values);
+            state.sums.push((sum, self.values));
+        }
+        state.sums.retain(|(sum, _)| !sum.reads(register));
+        state.registers.insert(register, value);
         value
     }
 
@@ -802,7 +896,7 @@ impl Evidence {
             // Only the carry out of a sum joins the words it adds to the
             // words above them; a carry a shift or a comparison leaves may
             // join anything.
-            if right.carry_of.is_some() {
+            if right.carry_of.is_some_and(|id| !self.carried.contains(&id)) {
                 self.carry_pairs |= proven;
             }
         }
@@ -1008,6 +1102,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         parameter_pairs: 0,
         carry_pairs: 0,
         values: 0,
+        carried: FxHashSet::default(),
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
         .then(Floats::default),
@@ -1081,11 +1176,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                         vlk_ir::ir::visit::count_register(&condition.lhs, dest.index) == 0
                             && vlk_ir::ir::visit::count_register(&condition.rhs, dest.index) == 0
                     });
-                    let mut value = evidence.eval(value, &state);
-                    if dest.index == vlk_ir::ir::EXCHANGE && value.boolean {
-                        value.carry = true;
-                    }
-                    state.registers.insert(dest.index, value);
+                    evidence.assigned(dest.index, value, &mut state);
                 }
                 Stmt::Store {
                     addr,
@@ -1171,6 +1262,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                 Stmt::Call { .. } => {
                     conditions.clear();
                     state.expressions.clear();
+                    state.sums.clear();
                     let Some(effects) = evidence.call(program, stmt, &mut state, depth) else {
                         return None;
                     };

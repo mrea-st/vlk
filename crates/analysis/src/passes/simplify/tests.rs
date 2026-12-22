@@ -152,6 +152,31 @@ fn a_store_does_not_discard_a_real_wide_load_of_preserved_bits() {
 }
 
 #[test]
+fn a_store_of_the_lower_word_drops_the_one_joined_above_it() {
+    let low = Expr::bin(BinOp::And, Expr::reg(3, 64), Expr::Const(0xffff_ffff));
+    let stored = |shift, width| {
+        let high = Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::Const(shift));
+        let mut ir = FunctionIr::single_block(
+            Isa::Arm32,
+            vec![Stmt::Store {
+                addr: Expr::Const(0x1000),
+                value: Expr::bin(BinOp::Or, low.clone(), high),
+                width,
+                at: None,
+            }],
+        );
+        simplify(&mut ir);
+        let Stmt::Store { value, .. } = &ir.blocks[0].stmts[0] else {
+            panic!("a store");
+        };
+        value.clone()
+    };
+    assert_eq!(stored(32, 4), Expr::reg(3, 64));
+    assert!(matches!(stored(32, 8), Expr::Bin { op: BinOp::Or, .. }));
+    assert!(matches!(stored(31, 4), Expr::Bin { op: BinOp::Or, .. }));
+}
+
+#[test]
 fn a_mask_drops_the_bits_a_partial_write_kept() {
     // ((rcx & ~0xff) | v) & 0xff is v & 0xff.
     let value = Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::Const(0xff));
@@ -359,6 +384,64 @@ fn loads_of_adjacent_words_become_one_load_in_the_target_byte_order() {
             ir.render()
         );
     }
+}
+
+#[test]
+fn the_words_of_a_result_returned_in_memory_join_on_a_big_endian_target() {
+    use vlk_types::types::{
+        AbiLocation, AbiProfile, CType, DeclaredSignature, Passing, SignatureAbi, ValueAbi,
+    };
+    let assign = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
+    let store = |base, offset, value| Stmt::Store {
+        addr: Expr::bin(BinOp::Add, Expr::reg(base, 64), Expr::Const(offset)),
+        value,
+        width: 4,
+        at: None,
+    };
+    // r4 holds the address r0 brought; r5 is another pointer.
+    let stores = |ir: &mut FunctionIr, base| {
+        let whole = Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::reg(7, 64));
+        ir.blocks[0].stmts = vec![
+            assign(4, Expr::reg(0, 64)),
+            store(
+                base,
+                8,
+                Expr::bin(BinOp::Shr, whole.clone(), Expr::Const(32)),
+            ),
+            store(base, 12, whole),
+        ];
+        super::join_words(ir);
+        ir.blocks[0].stmts.len() - 1
+    };
+    let mut ir = FunctionIr::single_block(Isa::Arm32, Vec::new());
+    ir.big_endian = true;
+    assert_eq!(stores(&mut ir, 4), 2);
+    ir.declared_signature = Some(DeclaredSignature {
+        params: Vec::new(),
+        ret: CType::Named("struct d3".to_owned()),
+        variadic: false,
+        abi: Ok(SignatureAbi {
+            profile: AbiProfile::Aapcs32,
+            arguments: Vec::new(),
+            result: Some(ValueAbi {
+                aggregate: true,
+                size: 24,
+                alignment: 8,
+                defined_bits: vec![(0, 192)],
+                passing: Passing::Indirect {
+                    pointer: AbiLocation::Register(0),
+                    returned_pointer: None,
+                },
+            }),
+        }),
+    });
+    assert_eq!(stores(&mut ir, 4), 1);
+    assert_eq!(stores(&mut ir, 0), 1);
+    assert_eq!(stores(&mut ir, 5), 2);
 }
 
 #[test]
@@ -1008,5 +1091,74 @@ fn flips_by_constants_are_one_flip() {
             panic!("return");
         };
         assert_eq!(*value, expected);
+    }
+}
+
+#[test]
+fn sums_of_multiples_of_one_term_are_its_multiple() {
+    let word = |expr| Expr::bin(BinOp::And, expr, Expr::constant(0xffff_ffff));
+    let shl = |expr, by| Expr::bin(BinOp::Shl, expr, Expr::constant(by));
+    let times = |expr, by| Expr::bin(BinOp::Mul, expr, Expr::constant(by));
+    let add = |a, b| Expr::bin(BinOp::Add, a, b);
+    let sub = |a, b| Expr::bin(BinOp::Sub, a, b);
+    let load = |width| Expr::Load {
+        addr: Box::new(Expr::reg(29, 64)),
+        width,
+        signed: false,
+    };
+    let simplified = |value: Expr| {
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::Mips32,
+            vec![Stmt::Ret { value, at: None }],
+        );
+        super::simplify(&mut ir);
+        let Stmt::Ret { value, .. } = ir.blocks[0].stmts.pop().unwrap() else {
+            panic!("return remains");
+        };
+        value
+    };
+    let sum = add(Expr::reg(4, 64), Expr::reg(5, 64));
+    for x in [
+        Expr::reg(4, 32),
+        Expr::reg(4, 64),
+        word(Expr::reg(4, 64)),
+        sum,
+    ] {
+        assert_eq!(
+            simplified(add(shl(x.clone(), 2), x.clone())),
+            times(x.clone(), 5)
+        );
+        assert_eq!(
+            simplified(sub(shl(x.clone(), 3), x.clone())),
+            times(x.clone(), 7)
+        );
+        let eleven = add(shl(x.clone(), 3), add(shl(x.clone(), 1), x.clone()));
+        assert_eq!(simplified(eleven), times(x.clone(), 11));
+    }
+    // Each step wrapped to 32 bits, deep inside a sum only the low word of
+    // which is read.
+    for x in [Expr::reg(4, 32), Expr::reg(4, 64)] {
+        let eleven = add(
+            word(shl(x.clone(), 3)),
+            word(add(word(shl(x.clone(), 1)), x.clone())),
+        );
+        assert_eq!(simplified(word(eleven.clone())), word(times(x.clone(), 11)));
+        assert_eq!(
+            simplified(word(add(add(eleven, Expr::reg(5, 32)), Expr::reg(6, 32)))),
+            word(add(add(times(x, 11), Expr::reg(5, 32)), Expr::reg(6, 32)))
+        );
+    }
+    // The bits a wrapped shift drops count where the sum is read whole.
+    let kept = add(word(shl(Expr::reg(4, 32), 2)), Expr::reg(4, 32));
+    assert_eq!(simplified(kept.clone()), kept);
+    // Different terms stay as they are, and so does each load, which may be
+    // volatile.
+    for other in [
+        add(shl(Expr::reg(4, 64), 2), Expr::reg(5, 64)),
+        word(add(shl(load(4), 2), load(2))),
+        add(load(4), load(4)),
+        sub(shl(load(4), 3), load(4)),
+    ] {
+        assert_eq!(simplified(other.clone()), other);
     }
 }

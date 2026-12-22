@@ -143,8 +143,7 @@ unsigned int umod10(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x11454 */
 int smod10(int x) {
-    uint32_t v1 = x / 10;
-    return x - ((v1 << 3) + (v1 << 1));
+    return x % 10;
 }
 
 == 0x11474 lmod10

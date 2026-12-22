@@ -61,7 +61,7 @@ uint64_t u64(uint64_t a0) {
 == 0x11356 sdiv16x
 -- decompile
 /* vlk pseudo-C: sdiv16x @ 0x11356 */
-int32_t sdiv16x(int32_t a0) {
+int32_t sdiv16x(int64_t a0) {
     return (int32_t)(a0 + ((uint64_t)a0 << 1 >> 60)) >> 4;
 }
 
@@ -136,7 +136,7 @@ uint64_t umod10x(uint64_t a0) {
 == 0x11418 pdiv64
 -- decompile
 /* vlk pseudo-C: pdiv64 @ 0x11418 */
-int32_t pdiv64(int32_t a0) {
+int32_t pdiv64(int64_t a0) {
     return (int32_t)(a0 + ((uint64_t)a0 << 1 >> 58)) >> 6;
 }
 

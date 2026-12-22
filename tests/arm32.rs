@@ -418,6 +418,10 @@ fn windows_and_ios_thumb_code_decompiles_like_the_elf_build() {
             code.contains("square(") && code.contains("twice("),
             "{fixture}:\n{code}"
         );
+        // The vectorized loop's constants lie after the code.
+        let address = binary.find(&format!("{prefix}factorial")).unwrap().addr;
+        let code = binary.decompile(address, None, None).unwrap();
+        assert!(!code.contains(")0x"), "{fixture}:\n{code}");
     }
 }
 

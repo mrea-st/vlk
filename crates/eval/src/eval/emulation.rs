@@ -214,6 +214,7 @@ fn run_with_recovery(
         block_indices_by_address: FxHashMap::default(),
         result_extensions: &super::NO_EXTENSIONS,
         undefined_read: std::cell::Cell::new(None),
+        touched: std::cell::RefCell::default(),
     };
     let physical = physical_registers(image.isa);
     let stack = match initialize_registers(&mut machine, image, options, &physical) {
@@ -2193,6 +2194,7 @@ mod tests {
             block_indices_by_address: FxHashMap::default(),
             result_extensions: &super::super::NO_EXTENSIONS,
             undefined_read: std::cell::Cell::new(None),
+            touched: std::cell::RefCell::default(),
         };
         machine.store(0xffff_fffe, 0x1122_3344, 4);
         assert_eq!(machine.load(0, 2), 0x1122);

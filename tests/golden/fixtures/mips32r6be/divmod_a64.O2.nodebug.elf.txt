@@ -110,7 +110,7 @@ int32_t ldiv16(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x202b0 */
 int32_t smod3(int32_t a0) {
-    return a0 - (uint32_t)(a0 / 3) * 3;
+    return a0 % 3;
 }
 
 == 0x202d4 umod3
@@ -133,8 +133,7 @@ int32_t umod10(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x20328 */
 int32_t smod10(int32_t a0) {
-    uint32_t v1 = a0 / 10;
-    return a0 - ((v1 << 3) + (v1 << 1));
+    return a0 % 10;
 }
 
 == 0x20354 lmod10

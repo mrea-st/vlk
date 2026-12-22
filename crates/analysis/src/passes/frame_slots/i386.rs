@@ -95,6 +95,8 @@ fn settle_unchecked(ir: &mut FunctionIr) {
         }
     }
     crate::passes::simplify::simplify(&mut candidate);
+    // Before the restores, whose registers nothing here reads, go as dead.
+    crate::passes::frame::elide_callee_saves(&mut candidate);
     let frames = block_entry_frame_offsets(&candidate, sp);
     for (block, frame) in candidate.blocks.iter_mut().zip(&frames) {
         let Some(mut frame) = *frame else { continue };

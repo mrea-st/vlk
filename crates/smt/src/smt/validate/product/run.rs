@@ -182,9 +182,9 @@ pub(super) fn instantiate(
 }
 
 /// Whether two statements at one place are of one kind: a call may name the
-/// destinations of its outputs differently on the two sides, name its arguments on
-/// one side only, and push them on one side only, the unwinding into a landing pad
-/// following each side's stack pointer.
+/// destinations of its outputs differently on the two sides, leave outputs out on the
+/// rewritten side, name its arguments on one side only, and push them on one side only,
+/// the unwinding into a landing pad following each side's stack pointer.
 pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
     fn kind(stmt: &Stmt) -> Stmt {
         let mut kind = stmt.clone();
@@ -199,13 +199,19 @@ pub(super) fn same_kind(old: &Stmt, new: &Stmt) -> bool {
             *args = None;
             *pushed_args = 0;
             *stack_depth = 0;
-            for output in outputs {
-                output.dest = RegRef { index: 0, width: 0 };
-            }
+            outputs.clear();
         }
         kind
     }
-    shape(&kind(old)) == shape(&kind(new))
+    shape(&kind(old)) == shape(&kind(new)) && keeps_outputs(old, new)
+}
+
+/// Whether the outputs of `new` are some of those of `old`, in their order.
+pub(super) fn keeps_outputs(old: &Stmt, new: &Stmt) -> bool {
+    let mut old = old.call_outputs().iter();
+    new.call_outputs()
+        .iter()
+        .all(|output| old.any(|other| other.register == output.register))
 }
 
 /// A value a call hands its callee on each side, and the low bits the callee reads.
@@ -797,11 +803,19 @@ pub(super) fn run(
                 }
                 // A changed register an output takes leaves its value in the
                 // output's destination alone, as the passes read a call: the
-                // register itself keeps what it held.
-                let routed: BTreeSet<u16> = old_stmt
-                    .call_outputs()
-                    .iter()
-                    .map(|output| output.register)
+                // register itself keeps what it held. One whose output only the rewritten
+                // side leaves out holds nothing to rely on there, unless the callee
+                // preserves it.
+                let [routed, kept] = [old_stmt, new_stmt].map(|stmt| -> BTreeSet<u16> {
+                    stmt.call_outputs()
+                        .iter()
+                        .map(|output| output.register)
+                        .collect()
+                });
+                let dropped: BTreeMap<u16, String> = routed
+                    .difference(&kept)
+                    .filter(|register| fresh.contains_key(register))
+                    .map(|&register| (register, script.havoc(BITS)))
                     .collect();
                 // A call that throws leaves no outputs: the landing pads it unwinds to
                 // start with what it changed, the exception and its selector, and the
@@ -850,6 +864,7 @@ pub(super) fn run(
                         side.set(dest, &value);
                     }
                 }
+                after.registers.extend(dropped);
                 let written = fresh.keys().copied().chain(
                     old_stmt
                         .call_outputs()

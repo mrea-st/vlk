@@ -467,29 +467,82 @@ pub fn opaque(block: &Block) -> bool {
 /// registers the function names; a block with an unmodeled effect may read
 /// any of them.
 struct Liveness {
-    registers: Vec<u16>,
+    registers: Registers,
     entering: Vec<Vec<u64>>,
     successors: Vec<Vec<usize>>,
+}
+
+/// The registers liveness is asked of, ascending: a set over all registers,
+/// and for each word of it how many registers the words before hold.
+struct Registers {
+    named: Vec<u64>,
+    before: Vec<u16>,
+    ascending: Vec<u16>,
+}
+
+impl Registers {
+    /// The registers the function's statements name and its stack pointer. An
+    /// unmodeled effect may read every register of the machine, so where one
+    /// is, those are included.
+    fn of(ir: &FunctionIr) -> Self {
+        let mut named = vec![0u64; usize::from(u16::MAX) / 64 + 1];
+        let mut name = |register: u16| {
+            named[usize::from(register) / 64] |= 1 << (register % 64);
+        };
+        name(vlk_arch::arch::stack_pointer(ir.isa));
+        if ir.blocks.iter().any(opaque) {
+            vlk_arch::arch::machine_registers()
+                .filter(|register| !vlk_arch::arch::avx512_slot(ir.isa, *register))
+                .chain(crate::ir::FLAG_OPERANDS)
+                .chain([crate::ir::EXCHANGE])
+                .for_each(&mut name);
+        }
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            for_each_write(stmt, &mut name);
+            for_each_read(stmt, &mut name);
+        }
+        let mut before = Vec::with_capacity(named.len());
+        let mut ascending = Vec::new();
+        for (word, &held) in named.iter().enumerate() {
+            before.push(ascending.len() as u16);
+            ascending.extend(bits(held).map(|bit| (word * 64 + bit) as u16));
+        }
+        Self {
+            named,
+            before,
+            ascending,
+        }
+    }
+
+    /// Where the bit of `register` is in a set over these: its word and mask.
+    fn place(&self, register: u16) -> (usize, u64) {
+        let (word, bit) = (usize::from(register) / 64, register % 64);
+        let lower = self.named[word] & ((1 << bit) - 1);
+        let at = usize::from(self.before[word]) + lower.count_ones() as usize;
+        (at / 64, 1 << (at % 64))
+    }
+}
+
+/// The positions of the bits set in `word`, ascending.
+fn bits(mut word: u64) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (word != 0).then(|| {
+            let bit = word.trailing_zeros() as usize;
+            word &= word - 1;
+            bit
+        })
+    })
 }
 
 impl Liveness {
     fn of(ir: &FunctionIr) -> Self {
         let count = ir.blocks.len();
-        let registers = registers_used_or_machine(ir);
-        // The position of each register in `registers`, indexed by register.
-        let mut positions = vec![0u16; registers.last().map_or(0, |last| usize::from(*last) + 1)];
-        for (position, register) in (0..=u16::MAX).zip(&registers) {
-            positions[usize::from(*register)] = position;
-        }
-        let words = registers.len().div_ceil(64);
-        let place = |register: u16| {
-            let at = usize::from(positions[usize::from(register)]);
-            (at / 64, 1u64 << (at % 64))
-        };
+        let registers = Registers::of(ir);
+        let words = registers.ascending.len().div_ceil(64);
+        let place = |register| registers.place(register);
         let mut uses = vec![vec![0u64; words]; count];
         let mut defs = vec![vec![0u64; words]; count];
         let sp = vlk_arch::arch::stack_pointer(ir.isa);
-        let sp_named = registers.binary_search(&sp).is_ok();
         for ((block, uses), defs) in ir.blocks.iter().zip(&mut uses).zip(&mut defs) {
             for stmt in block.stmts.iter().rev() {
                 for_each_write(stmt, |written| {
@@ -503,7 +556,7 @@ impl Liveness {
                 };
                 for_each_read(stmt, &mut read);
                 // A callee is entered with the stack pointer.
-                if matches!(stmt, Stmt::Call { .. }) && sp_named {
+                if matches!(stmt, Stmt::Call { .. }) {
                     read(sp);
                 }
             }
@@ -534,23 +587,13 @@ impl Liveness {
         }
     }
 
-    fn set(&self, bits: &[u64]) -> FxHashSet<u16> {
-        let mut live = FxHashSet::default();
-        for (word, &held) in bits.iter().enumerate() {
-            let mut held = held;
-            while held != 0 {
-                // An opaque block sets the bits past the last register too.
-                let Some(register) = self
-                    .registers
-                    .get(word * 64 + held.trailing_zeros() as usize)
-                else {
-                    break;
-                };
-                live.insert(*register);
-                held &= held - 1;
-            }
-        }
-        live
+    fn set(&self, live: &[u64]) -> FxHashSet<u16> {
+        // An opaque block sets the bits past the last register too.
+        live.iter()
+            .enumerate()
+            .flat_map(|(word, &held)| bits(held).map(move |bit| word * 64 + bit))
+            .map_while(|at| self.registers.ascending.get(at).copied())
+            .collect()
     }
 
     fn live_in(&self) -> Vec<FxHashSet<u16>> {
@@ -558,7 +601,7 @@ impl Liveness {
     }
 
     fn live_out(&self, blocks: &[Block]) -> Vec<FxHashSet<u16>> {
-        let mut leaving = vec![0u64; self.registers.len().div_ceil(64)];
+        let mut leaving = vec![0u64; self.registers.ascending.len().div_ceil(64)];
         blocks
             .iter()
             .zip(&self.successors)
@@ -589,23 +632,6 @@ pub fn live_out(ir: &FunctionIr) -> Vec<FxHashSet<u16>> {
 pub fn live_in_and_out(ir: &FunctionIr) -> (Vec<FxHashSet<u16>>, Vec<FxHashSet<u16>>) {
     let liveness = Liveness::of(ir);
     (liveness.live_in(), liveness.live_out(&ir.blocks))
-}
-
-/// Every register the function's statements name, and the machine registers
-/// of either architecture, which an unmodeled effect may read.
-fn registers_used_or_machine(ir: &FunctionIr) -> Vec<u16> {
-    let mut registers: Vec<u16> = vlk_arch::arch::machine_registers()
-        .filter(|register| !vlk_arch::arch::avx512_slot(ir.isa, *register))
-        .chain(crate::ir::FLAG_OPERANDS)
-        .chain([crate::ir::EXCHANGE])
-        .collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        crate::ir::visit::for_each_write(stmt, |register| registers.push(register));
-        crate::ir::visit::for_each_read(stmt, |register| registers.push(register));
-    }
-    registers.sort_unstable();
-    registers.dedup();
-    registers
 }
 
 /// The value of the last return that is not a tail call, which returns

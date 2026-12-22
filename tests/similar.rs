@@ -198,7 +198,7 @@ fn compiler_and_optimization_ranking() {
 }
 
 #[test]
-fn cli_javascript_and_mcp_match_library() {
+fn cli_and_javascript_match_library() {
     let path = common::fixtures_dir().join("arm64.o");
     let other = common::fixtures_dir().join("arm64_macho.o");
     let mut source = open(&path);
@@ -235,28 +235,6 @@ fn cli_javascript_and_mcp_match_library() {
     assert!(output.error.is_none(), "{:?}", output.error);
     assert_eq!(
         normalized(serde_json::from_str::<Value>(&output.output).unwrap()),
-        expected
-    );
-    use std::io::Write;
-    use std::process::Stdio;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call", "params":{
-        "name":"vlk_run_script","arguments":{"code":code,"max_output_chars":20000}}});
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(reply["result"]["isError"], false, "{reply}");
-    assert_eq!(
-        normalized(
-            serde_json::from_str::<Value>(reply["result"]["content"][0]["text"].as_str().unwrap())
-                .unwrap()
-        ),
         expected
     );
     let local = source.similar(addr, usize::MAX, None).unwrap();

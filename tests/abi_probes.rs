@@ -1,0 +1,643 @@
+//! Small sources whose code depends on a target's calling convention, or on
+//! how its code reaches a table, built here for every target. Where this
+//! host can run the printed C, it must do what the source does. A target the
+//! compiler on PATH cannot build for is skipped.
+
+mod common;
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use vlk::service::Binary;
+
+struct Target {
+    name: &'static str,
+    /// The triple, instruction set and convention.
+    flags: &'static [&'static str],
+    /// The linker's name for the target's executables.
+    emulation: &'static str,
+    /// Has code hold addresses itself instead of loading them from a table.
+    fixed: &'static [&'static str],
+}
+
+const MIPS_FIXED: &[&str] = &["-fno-pic", "-mno-abicalls", "-G0"];
+const FIXED: &[&str] = &["-fno-pic"];
+
+const TARGETS: &[Target] = &[
+    Target {
+        name: "x86_64",
+        flags: &["--target=x86_64-linux-gnu"],
+        emulation: "elf_x86_64",
+        fixed: FIXED,
+    },
+    Target {
+        name: "aarch64",
+        flags: &["--target=aarch64-linux-gnu"],
+        emulation: "aarch64linux",
+        fixed: FIXED,
+    },
+    Target {
+        name: "i386",
+        flags: &["--target=i386-linux-gnu"],
+        emulation: "elf_i386",
+        fixed: FIXED,
+    },
+    Target {
+        name: "arm32",
+        flags: &["--target=armv7-linux-gnueabihf", "-marm"],
+        emulation: "armelf_linux_eabi",
+        fixed: FIXED,
+    },
+    Target {
+        name: "thumb",
+        flags: &["--target=armv7-linux-gnueabihf", "-mthumb"],
+        emulation: "armelf_linux_eabi",
+        fixed: FIXED,
+    },
+    Target {
+        name: "mips32",
+        flags: &[
+            "--target=mipsel-linux-gnu",
+            "-march=mips32r2",
+            "-mhard-float",
+        ],
+        emulation: "elf32ltsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "mips32be",
+        flags: &["--target=mips-linux-gnu", "-march=mips32r2", "-mhard-float"],
+        emulation: "elf32btsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "mips32r6",
+        flags: &[
+            "--target=mipsel-linux-gnu",
+            "-march=mips32r6",
+            "-mhard-float",
+        ],
+        emulation: "elf32ltsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "mips64",
+        flags: &[
+            "--target=mips64el-linux-gnuabi64",
+            "-march=mips64r2",
+            "-mabi=64",
+            "-mhard-float",
+        ],
+        emulation: "elf64ltsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "mips64be",
+        flags: &[
+            "--target=mips64-linux-gnuabi64",
+            "-march=mips64r2",
+            "-mabi=64",
+            "-mhard-float",
+        ],
+        emulation: "elf64btsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "mips64r6",
+        flags: &[
+            "--target=mips64el-linux-gnuabi64",
+            "-march=mips64r6",
+            "-mabi=64",
+            "-mhard-float",
+        ],
+        emulation: "elf64ltsmip",
+        fixed: MIPS_FIXED,
+    },
+    Target {
+        name: "powerpc",
+        flags: &["--target=powerpc-linux-gnu", "-mhard-float"],
+        emulation: "elf32ppc",
+        fixed: FIXED,
+    },
+    Target {
+        name: "powerpc64",
+        flags: &["--target=powerpc64le-linux-gnu", "-mhard-float"],
+        emulation: "elf64lppc",
+        fixed: FIXED,
+    },
+    Target {
+        name: "riscv32",
+        flags: &[
+            "--target=riscv32-unknown-elf",
+            "-march=rv32gc",
+            "-mabi=ilp32d",
+        ],
+        emulation: "elf32lriscv",
+        fixed: FIXED,
+    },
+    Target {
+        name: "riscv64",
+        flags: &[
+            "--target=riscv64-unknown-elf",
+            "-march=rv64gc",
+            "-mabi=lp64d",
+        ],
+        emulation: "elf64lriscv",
+        fixed: FIXED,
+    },
+];
+
+/// Cases vlk does not get right: the probe, the target, the cases and the
+/// reason. One that comes right fails its test until its line is removed.
+const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
+    (
+        "floats",
+        &["i386"],
+        &["calls", "signature", "run"],
+        "a float returned on the x87 stack is lost",
+    ),
+    (
+        "floats",
+        &["mips32", "mips32be", "mips32r6"],
+        &["signature"],
+        "a declared double in two general registers is printed as two integers",
+    ),
+    (
+        "floats",
+        &["x86_64"],
+        &["calls", "run"],
+        "float parameters that change places for a call are declared as integers",
+    ),
+    (
+        "floats",
+        &["aarch64"],
+        &["calls"],
+        "a float parameter that changes places for a call goes through its bits",
+    ),
+    (
+        "formats",
+        &["x86_64", "arm32", "thumb"],
+        &["plain", "two", "pair", "lng"],
+        "a call passes what the registers happened to hold",
+    ),
+    (
+        "formats",
+        &["aarch64", "powerpc", "powerpc64", "riscv32", "riscv64"],
+        &["plain", "two", "pair", "many", "lng"],
+        "a call passes what the registers happened to hold",
+    ),
+    (
+        "formats",
+        &["arm32", "thumb"],
+        &["many"],
+        "a call leaves out the arguments on the stack",
+    ),
+    (
+        "formats",
+        &["i386"],
+        &["two", "pair", "many", "lng", "passed"],
+        "a call leaves out the arguments on the stack",
+    ),
+    (
+        "formats",
+        &[
+            "x86_64", "aarch64", "i386", "arm32", "thumb", "riscv32", "riscv64",
+        ],
+        &["literal"],
+        "a string of an object file is printed as its address or symbol",
+    ),
+];
+
+/// A case of a probe on a target, and what went wrong in it.
+type Outcome = (&'static str, &'static str, Result<(), String>);
+
+fn assert_only_known_fail(probe: &str, outcomes: Vec<Outcome>) {
+    let mut wrong = String::new();
+    for (target, case, outcome) in outcomes {
+        let known = KNOWN.iter().find(|(name, targets, cases, _)| {
+            *name == probe && targets.contains(&target) && cases.contains(&case)
+        });
+        match (outcome, known) {
+            (Err(error), None) => {
+                writeln!(wrong, "{probe} {target} {case}: {error}").expect("writing to a String");
+            }
+            (Ok(()), Some((.., reason))) => {
+                writeln!(
+                    wrong,
+                    "{probe} {target} {case} is right now; take it out of KNOWN: {reason}"
+                )
+                .expect("writing to a String");
+            }
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+}
+
+fn ensure(holds: bool, code: &str) -> Result<(), String> {
+    if holds { Ok(()) } else { Err(code.to_owned()) }
+}
+
+/// Builds `source`, linked when the target's linker is to place it, and
+/// opens it; None when the compiler has no such target.
+fn build(
+    target: &Target,
+    probe: &str,
+    source: &Path,
+    flags: &[&str],
+    link: bool,
+) -> Option<Binary> {
+    let object = source.with_extension(format!("{}.o", target.name));
+    let compiled = Command::new("clang")
+        .args(target.flags)
+        .args(flags)
+        .arg("-c")
+        .arg(source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test(format!("{probe} for {}: no compiler on PATH", target.name));
+        return None;
+    }
+    if !link {
+        return Some(Binary::open(&object).unwrap_or_else(|error| panic!("{error}")));
+    }
+    let executable = source.with_extension(format!("{}.elf", target.name));
+    let linked = Command::new("ld.lld")
+        .args(["-m", target.emulation, "--entry=0", "-o"])
+        .arg(&executable)
+        .arg(&object)
+        .output();
+    if !linked.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test(format!("{probe} for {}: no linker on PATH", target.name));
+        return None;
+    }
+    Some(Binary::open(&executable).unwrap_or_else(|error| panic!("{error}")))
+}
+
+fn printed(binary: &mut Binary, name: &str) -> String {
+    let address = binary
+        .find(name)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+        .addr;
+    binary
+        .decompile(address, None, None)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let path = common::root().join("target/abi-probes").join(name);
+    std::fs::create_dir_all(&path).expect("the scratch directory");
+    path
+}
+
+/// Compiles printed functions between `before` and `after`, which has the
+/// checks, and runs the program.
+fn check(path: &Path, before: &str, printed: &[String], after: &str) -> Result<(), String> {
+    let printed = printed.concat();
+    let program = format!(
+        "#include <math.h>\n#include <stdint.h>\n#include <stdio.h>\n{before}\n{}\n{after}",
+        vlk::render::combine(&printed)
+    );
+    std::fs::write(path, program).expect("the program is written");
+    common::compiler::compile_and_run(path)
+        .map_err(|error| format!("{}: {error}\n{printed}", path.display()))
+}
+
+const FLOATS: &str = "\
+__attribute__((noinline)) double scale(double x, int k) { return x * k; }
+__attribute__((noinline)) float lerp(float a, float b, float t) { return a + (b - a) * t; }
+__attribute__((noinline)) double mixed(int a, double b, int c, float d) { return a * b + c * d; }
+double use_scale(double v, int n) { return scale(v, n + 1) + 1.0; }
+float use_lerp(float p, float q) { return lerp(q, p, 0.25f) + 1.0f; }
+double use_mixed(double v, int n) { return mixed(n, v, n + 2, 0.5f) + 1.0; }
+";
+
+/// Functions of a program pass one another integers and floats, each in the
+/// place the convention gives it, and return floats. The arguments are sums
+/// of few powers of two, so that a fused operation rounds nothing.
+#[test]
+fn calls_pass_and_return_floats() {
+    const NAMES: [&str; 6] = [
+        "scale",
+        "lerp",
+        "mixed",
+        "use_scale",
+        "use_lerp",
+        "use_mixed",
+    ];
+    let scratch = scratch("floats");
+    let source = scratch.join("floats.c");
+    std::fs::write(&source, FLOATS).expect("the source is written");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let Some(mut binary) = build(target, "floats", &source, &["-O2", "-g"], true) else {
+            return Vec::new();
+        };
+        let code = NAMES.map(|name| printed(&mut binary, name));
+        let [_, _, mixed, use_scale, use_lerp, _] = &code;
+        let calls = use_scale.contains("scale(v, ")
+            && use_lerp.contains("lerp(q, p, ")
+            && !code.concat().contains("also returned by the call");
+        // Some conventions pass a float as the double its register holds.
+        let signature = ["float", "double"]
+            .iter()
+            .any(|ty| mixed.contains(&format!("double mixed(int a, double b, int c, {ty} d)")));
+        let rename: String = NAMES
+            .iter()
+            .map(|name| format!("#define {name} source_{name}\n"))
+            .collect();
+        let restore: String = NAMES
+            .iter()
+            .map(|name| format!("#undef {name}\n"))
+            .collect();
+        let run = check(
+            &scratch.join(format!("{}.c", target.name)),
+            &format!("{rename}{FLOATS}{restore}"),
+            &code,
+            "\
+int main(void) {
+    static const double floats[] = {0.0, 1.5, -2.25, 1024.125};
+    static const int integers[] = {0, 1, -3, 1000};
+    int failed = 0;
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+        double v = floats[i], w = floats[j];
+        int n = integers[j];
+        if (use_scale(v, n) != source_use_scale(v, n)) { printf(\"use_scale(%g, %d)\\n\", v, n); failed = 1; }
+        if (use_lerp(v, w) != source_use_lerp(v, w)) { printf(\"use_lerp(%g, %g)\\n\", v, w); failed = 1; }
+        if (use_mixed(v, n) != source_use_mixed(v, n)) { printf(\"use_mixed(%g, %d)\\n\", v, n); failed = 1; }
+    }
+    return failed;
+}
+",
+        );
+        vec![
+            (target.name, "calls", ensure(calls, &code.concat())),
+            (target.name, "signature", ensure(signature, mixed)),
+            (target.name, "run", run),
+        ]
+    });
+    assert_only_known_fail("floats", outcomes.concat());
+}
+
+/// Unoptimized code keeps its locals in the frame. One given a constant
+/// once is still not that constant when its address is passed on: the
+/// callee may write it.
+#[test]
+fn a_local_whose_address_is_passed_on_is_read_from_the_frame() {
+    const SOURCE: &str = "int scan(int *);\nint g;\n\
+         int changed(void) { int x = 5; scan(&x); return x + g; }\n\
+         int kept(void) { int x = 5; g += 1; return x + g; }\n";
+    let builds: Vec<(&Target, &'static str, &[&str])> = TARGETS
+        .iter()
+        .flat_map(|target| {
+            [
+                (target, "default", &[][..]),
+                (target, "fixed", target.fixed),
+            ]
+        })
+        .collect();
+    let outcomes = common::in_parallel(&builds, |(target, name, flags)| {
+        let scratch = scratch(&format!("taken-{name}"));
+        let source = scratch.join(format!("{}.c", target.name));
+        std::fs::write(&source, SOURCE).expect("the source is written");
+        let flags = [&["-O0"][..], *flags].concat();
+        let Some(mut binary) = build(target, "taken local", &source, &flags, false) else {
+            return Vec::new();
+        };
+        let code = ["changed", "kept"].map(|name| printed(&mut binary, name));
+        let run = check(
+            &scratch.join(format!("{}.printed.c", target.name)),
+            "uint64_t scan(int *x) { *x = 40; return 0; }",
+            &code,
+            "\
+uint32_t g;
+int main(void) {
+    g = 3;
+    if ((int32_t)changed() != 43) { puts(\"changed\"); return 1; }
+    if ((int32_t)kept() != 9 || g != 4) { puts(\"kept\"); return 1; }
+    return 0;
+}
+",
+        );
+        let [changed, kept] = &code;
+        let read = ensure(
+            changed.contains("scan(") && !changed.contains("return 5 + g") && kept.contains('g'),
+            &code.concat(),
+        );
+        let [text, runs] = match *name {
+            "default" => ["default text", "default runs"],
+            _ => ["fixed text", "fixed runs"],
+        };
+        vec![(target.name, text, read), (target.name, runs, run)]
+    });
+    assert_only_known_fail("taken", outcomes.concat());
+}
+
+/// The instructions that jump through the table of case addresses, one or
+/// two forms for each instruction set, the cases and the table.
+fn case_table(target: &Target) -> Option<(&'static [&'static str], &'static str, &'static str)> {
+    const MIPS_CASES: &str = "c0: jr $ra\n li $2, 10\nc1: jr $ra\n li $2, 21\nc2: jr $ra\n li $2, 32\nc3: jr $ra\n li $2, 43\nlast:\n jr $ra\n li $2, -1\n";
+    const POWERPC_CASES: &str = "c0: li 3, 10\n blr\nc1: li 3, 21\n blr\nc2: li 3, 32\n blr\nc3: li 3, 43\n blr\nlast: li 3, -1\n blr\n";
+    const RISCV_CASES: &str = "c0: li a0, 10\n ret\nc1: li a0, 21\n ret\nc2: li a0, 32\n ret\nc3: li a0, 43\n ret\nlast: li a0, -1\n ret\n";
+    Some(match target.name {
+        name if name.starts_with("mips32") => (
+            &[
+                // The index is scaled next to the read.
+                " sltiu $3, $4, 4\n beqz $3, last\n nop\n sll $2, $4, 2\n lui $4, %hi(table)\n addiu $4, $4, %lo(table)\n addu $4, $4, $2\n lw $2, 0($4)\n nop\n jr $2\n nop\n",
+                // The index is scaled in the block that checks the bound.
+                " sltiu $3, $4, 4\n sll $4, $4, 2\n beqz $3, last\n nop\n lui $2, %hi(table)\n addiu $2, $2, %lo(table)\n addu $2, $2, $4\n lw $2, 0($2)\n nop\n jr $2\n nop\n",
+            ],
+            MIPS_CASES,
+            ".4byte",
+        ),
+        name if name.starts_with("mips64") => (
+            &[
+                " sltiu $3, $4, 4\n beqz $3, last\n nop\n dsll $2, $4, 3\n lui $4, %highest(table)\n daddiu $4, $4, %higher(table)\n dsll $4, $4, 16\n daddiu $4, $4, %hi(table)\n dsll $4, $4, 16\n daddiu $4, $4, %lo(table)\n daddu $4, $4, $2\n ld $2, 0($4)\n jr $2\n nop\n",
+            ],
+            MIPS_CASES,
+            ".8byte",
+        ),
+        "powerpc" => (
+            &[
+                " cmplwi 3, 3\n bgt 0, last\n lis 4, table@ha\n addi 4, 4, table@l\n slwi 3, 3, 2\n lwzx 3, 4, 3\n mtctr 3\n bctr\n",
+            ],
+            POWERPC_CASES,
+            ".4byte",
+        ),
+        "powerpc64" => (
+            &[
+                " cmpldi 3, 3\n bgt 0, last\n lis 4, table@ha\n addi 4, 4, table@l\n sldi 3, 3, 3\n ldx 3, 4, 3\n mtctr 3\n bctr\n",
+            ],
+            POWERPC_CASES,
+            ".8byte",
+        ),
+        "riscv32" => (
+            &[
+                " li t0, 3\n bltu t0, a0, last\n slli a0, a0, 2\n lui t1, %hi(table)\n addi t1, t1, %lo(table)\n add t1, t1, a0\n lw t1, 0(t1)\n jr t1\n",
+            ],
+            RISCV_CASES,
+            ".4byte",
+        ),
+        "riscv64" => (
+            &[
+                " li t0, 3\n bltu t0, a0, last\n slli a0, a0, 3\n lui t1, %hi(table)\n addi t1, t1, %lo(table)\n add t1, t1, a0\n ld t1, 0(t1)\n jr t1\n",
+            ],
+            RISCV_CASES,
+            ".8byte",
+        ),
+        _ => return None,
+    })
+}
+
+/// A switch whose table holds the addresses of its cases, as code at a
+/// fixed address has it.
+#[test]
+fn tables_of_case_addresses_are_recovered() {
+    let scratch = scratch("cases");
+    let outcomes = common::in_parallel(TARGETS, |target| {
+        let Some((dispatches, cases, word)) = case_table(target) else {
+            return Vec::new();
+        };
+        let mut outcomes = Vec::new();
+        for (form, dispatch) in dispatches.iter().enumerate() {
+            let source = scratch.join(format!("{}.{form}.s", target.name));
+            let options = if target.name.starts_with("mips") {
+                ".set noreorder\n.set noat\n"
+            } else {
+                ""
+            };
+            std::fs::write(
+                &source,
+                format!(
+                    "{options}.text\n.globl pick\n.type pick,%function\npick:\n{dispatch}{cases}.size pick,.-pick\n.section .rodata\n.balign 8\ntable: {word} c0, c1, c2, c3\n"
+                ),
+            )
+            .expect("the source is written");
+            let Some(mut binary) = build(target, "case tables", &source, target.fixed, true) else {
+                return Vec::new();
+            };
+            let code = printed(&mut binary, "pick");
+            let shape = ensure(
+                code.contains("case 0:")
+                    && code.contains("case 3:")
+                    && code.contains("return 10;")
+                    && code.contains("return 43;")
+                    && !code.contains("vlk_jump_target"),
+                &code,
+            );
+            let run = check(
+                &source.with_extension("c"),
+                "",
+                &[code],
+                "\
+int main(void) {
+    static const int32_t expected[] = {10, 21, 32, 43, -1, -1};
+    for (int i = 0; i < 6; i++)
+        if ((int32_t)pick(i) != expected[i]) { printf(\"pick(%d)\\n\", i); return 1; }
+    return 0;
+}
+",
+            );
+            let [text, runs] = [["next text", "next runs"], ["before text", "before runs"]][form];
+            outcomes.extend([(target.name, text, shape), (target.name, runs, run)]);
+        }
+        outcomes
+    });
+    assert_only_known_fail("cases", outcomes.concat());
+}
+
+/// The arguments of the call to `say` after the format, without casts and
+/// the parentheses they need.
+fn arguments(code: &str) -> Vec<String> {
+    let call = code
+        .split_once("(say(")
+        .or_else(|| code.split_once("= say("))
+        .unwrap_or_else(|| panic!("{code}"))
+        .1;
+    let mut depth = 1;
+    let end = call
+        .find(|character| {
+            depth += match character {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        })
+        .expect("the end of the call");
+    call[..end]
+        .replace("(uint32_t)", "")
+        .replace("(int32_t)", "")
+        .replace(" & 0xffffffff", "")
+        .replace(['(', ')'], "")
+        .split(", ")
+        .skip(1)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A call to a variadic function of the program passes what its format asks
+/// for: none without conversions, those past the argument registers on the
+/// stack, and no word for the gap before a 64-bit value. Where the format is
+/// not known, every argument register may hold one.
+#[test]
+fn calls_pass_what_the_format_of_a_local_function_asks_for() {
+    let scratch = scratch("formats");
+    let source = scratch.join("formats.c");
+    std::fs::write(
+        &source,
+        "#include <stdarg.h>\nlong long wide;\n\
+         __attribute__((noinline)) int sink(const char *f, va_list ap) { return f[0] + va_arg(ap, int); }\n\
+         __attribute__((noinline)) int say(const char *fmt, ...) { va_list ap; va_start(ap, fmt); int r = sink(fmt, ap); va_end(ap); return r; }\n\
+         int plain(int x) { return say(\"plain\") + 1; }\n\
+         int two(int x, int y) { return say(\"%d and %d\", y, x) + 1; }\n\
+         int pair(void) { return say(\"%lld\", wide) + 1; }\n\
+         int many(int x) { return say(\"%d %d %d %d %d\", x, x + 1, x + 2, x + 3, x + 4) + 1; }\n\
+         int passed(const char *f, int x) { return say(f, x) + 1; }\n\
+         int lng(unsigned long v) { return say(\"%lu\", v) + 1; }\n",
+    )
+    .expect("the source is written");
+    let mut outcomes = Vec::new();
+    for target in TARGETS {
+        let flags = [&["-O1"][..], target.fixed].concat();
+        let Some(mut binary) = build(target, "formats", &source, &flags, false) else {
+            continue;
+        };
+        let wide: &[&str] = if target.name.contains("64") {
+            &["wide"]
+        } else {
+            &["wide[0]", "wide[1]"]
+        };
+        let registers = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"][..match target.name {
+            // Both on the stack, where nothing shows a further one.
+            "i386" => 2,
+            "arm32" | "thumb" | "mips32" | "mips32be" | "mips32r6" => 4,
+            "x86_64" => 6,
+            _ => 8,
+        }];
+        let mut literal = Ok(());
+        for (function, expected) in [
+            ("plain", &[][..]),
+            ("two", &["a1", "a0"]),
+            ("pair", wide),
+            ("many", &["a0", "a0 + 1", "a0 + 2", "a0 + 3", "a0 + 4"]),
+            ("lng", &["a0"]),
+            // The format itself is the first.
+            ("passed", &registers[1..]),
+        ] {
+            let code = printed(&mut binary, function);
+            let mut right = arguments(&code) == expected;
+            if ["plain", "pair"].contains(&function) {
+                right &= code.contains(&format!("{function}(void)"));
+            }
+            outcomes.push((target.name, function, ensure(right, &code)));
+            if function != "passed" {
+                literal = literal.and(ensure(code.contains("say(\""), &code));
+            }
+        }
+        outcomes.push((target.name, "literal", literal));
+    }
+    assert_only_known_fail("formats", outcomes);
+}

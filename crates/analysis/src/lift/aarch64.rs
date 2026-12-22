@@ -621,7 +621,13 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
             let target = lifter.target_of(operands[0], pc);
             // An outlined sequence runs as part of its caller: it reads and
             // leaves flags and registers no call would.
-            if let Some(body) = target.and_then(|target| outlined_body(lifter.image, target)) {
+            if let Some(body) = target.and_then(|target| {
+                let body = returning_body(lifter.image, target)?;
+                let wanted = named_outlined(lifter.image, target)
+                    || body.iter().any(|step| sets_flags(step.instruction.opcode))
+                        && flags_read_from(lifter.image, pc + 4);
+                wanted.then_some(body)
+            }) {
                 link(lifter, pc);
                 for step in &body {
                     Machine::step(lifter, &step.instruction, step.pc);
@@ -780,67 +786,126 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
     false
 }
 
-const OUTLINED_LIMIT: usize = 32;
+const OUTLINED_LIMIT: u64 = 32;
 
-/// Only a sequence named as outlined, with no branch or call in it, is taken; it runs
-/// with whatever registers and flags its caller has.
-fn outlined_body(
+fn named_outlined(image: &vlk_loader::loader::Image, address: u64) -> bool {
+    image.functions.get(&address).is_some_and(|function| {
+        function.name.iter().chain(&function.aliases).any(|name| {
+            name.trim_start_matches('_')
+                .starts_with("OUTLINED_FUNCTION_")
+        })
+    })
+}
+
+fn instructions(
+    image: &vlk_loader::loader::Image,
+    address: u64,
+) -> impl Iterator<Item = Decoded<Instruction>> + '_ {
+    (0..=OUTLINED_LIMIT).map_while(move |index| {
+        let pc = address.checked_add(index * 4)?;
+        decode(image.read_vaddr(pc, 4)?, pc).0.pop()
+    })
+}
+
+/// Whether the code at `address`, where a call returns, reads the flags
+/// before it sets them. No convention keeps flags over a call, so a callee
+/// that sets them is then a piece of its caller.
+fn flags_read_from(image: &vlk_loader::loader::Image, address: u64) -> bool {
+    instructions(image, address)
+        .find_map(|step| {
+            let opcode = step.instruction.opcode;
+            if uses_flags(opcode) {
+                Some(true)
+            } else {
+                (sets_flags(opcode) || leaves(opcode)).then_some(false)
+            }
+        })
+        .unwrap_or(false)
+}
+
+/// The few instructions at `address` up to a plain return to the caller,
+/// when every one of them runs: they then run in the caller with whatever
+/// registers and flags it has. One that names the link register may return
+/// elsewhere.
+fn returning_body(
     image: &vlk_loader::loader::Image,
     address: u64,
 ) -> Option<Vec<Decoded<Instruction>>> {
+    let mut body = Vec::new();
+    for step in instructions(image, address) {
+        if step.instruction.opcode == a64::Opcode::RET {
+            let plain = matches!(step.instruction.operands[0], Operand::Register(_, LR));
+            return plain.then_some(body);
+        }
+        if leaves(step.instruction.opcode)
+            || possibly_written_registers(&step.instruction).contains(&LR)
+        {
+            return None;
+        }
+        body.push(step);
+    }
+    None
+}
+
+fn uses_flags(opcode: a64::Opcode) -> bool {
     use a64::Opcode as O;
-    let Some(function) = image.functions.get(&address) else {
-        return None;
-    };
-    let named = function.name.iter().chain(&function.aliases).any(|name| {
-        name.trim_start_matches('_')
-            .starts_with("OUTLINED_FUNCTION_")
-    });
-    let Some(size) = function.size else {
-        return None;
-    };
-    if !named || function.size_estimated || size == 0 || size > (OUTLINED_LIMIT as u64 + 1) * 4 {
-        return None;
-    }
-    let Some(bytes) = image.read_vaddr(address, size) else {
-        return None;
-    };
-    // The sequence returns through the link register.
-    if !bytes.ends_with(&0xd65f_03c0u32.to_le_bytes()) {
-        return None;
-    }
-    let (mut body, stop) = decode(bytes, address);
-    if stop.is_some() || body.len() as u64 * 4 != size {
-        return None;
-    }
-    body.pop();
-    let straight = body.iter().all(|step| {
-        !matches!(
-            step.instruction.opcode,
-            O::B | O::Bcc(_)
-                | O::BL
-                | O::BLR
-                | O::BR
-                | O::CBZ
-                | O::CBNZ
-                | O::TBZ
-                | O::TBNZ
-                | O::RET
-                | O::RETAA
-                | O::RETAB
-                | O::RETAASPPC
-                | O::RETABSPPC
-                | O::RETAASPPCR
-                | O::RETABSPPCR
-                | O::ERET
-                | O::ERETAA
-                | O::ERETAB
-                | O::BRK
-                | O::UDF
-                | O::SVC
-        )
-    });
-    straight.then_some(body)
+    matches!(
+        opcode,
+        O::Bcc(0..14)
+            | O::CSEL
+            | O::CSINC
+            | O::CSINV
+            | O::CSNEG
+            | O::FCSEL
+            | O::CCMP
+            | O::CCMN
+            | O::FCCMP
+            | O::FCCMPE
+            | O::ADC
+            | O::ADCS
+            | O::SBC
+            | O::SBCS
+    )
+}
+
+/// Whether control may go elsewhere than to the next instruction.
+fn leaves(opcode: a64::Opcode) -> bool {
+    use a64::Opcode as O;
+    matches!(
+        opcode,
+        O::B | O::Bcc(_)
+            | O::BL
+            | O::BLR
+            | O::BLRAA
+            | O::BLRAAZ
+            | O::BLRAB
+            | O::BLRABZ
+            | O::BR
+            | O::BRAA
+            | O::BRAAZ
+            | O::BRAB
+            | O::BRABZ
+            | O::CBZ
+            | O::CBNZ
+            | O::TBZ
+            | O::TBNZ
+            | O::RET
+            | O::RETAA
+            | O::RETAB
+            | O::RETAASPPC
+            | O::RETABSPPC
+            | O::RETAASPPCR
+            | O::RETABSPPCR
+            | O::ERET
+            | O::ERETAA
+            | O::ERETAB
+            | O::BRK
+            | O::HLT
+            | O::UDF
+            | O::SVC
+            | O::HVC
+            | O::SMC
+    )
 }
 
 fn branch_target(instruction: &Instruction, pc: u64) -> Option<u64> {

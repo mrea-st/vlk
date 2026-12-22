@@ -6,10 +6,7 @@ use std::process::Command;
 use vlk::service::Binary;
 
 #[test]
-fn stripped_main_lookup_is_consistent_across_interfaces() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
+fn stripped_main_is_found_in_the_cli_and_scripts() {
     let directory = common::root().join("target/output-polish-errors");
     fs::create_dir_all(&directory).unwrap();
     let source = directory.join("input.c");
@@ -85,43 +82,6 @@ fn stripped_main_lookup_is_consistent_across_interfaces() {
     let outcome = vlk::script::Engine::new().unwrap().run(&script, None);
     assert!(outcome.error.is_none(), "{:?}", outcome.error);
     assert_eq!(outcome.output.trim(), address);
-
-    let request = serde_json::json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "vlk_run_script", "arguments": {"code": script}}
-    });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains(&address), "{text}");
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        serde_json::json!({
-            "id": 1,
-            "code": format!("vlk.open({path:?}).getFunction('main').addr", path = executable.display().to_string())
-        })
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["result"], address);
 }
 
 #[cfg(target_os = "macos")]

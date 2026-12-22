@@ -882,11 +882,25 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
     // and the empty assembly hides the address from the compiler, which
     // would otherwise take a call to address zero for one that never runs.
     for (name, address) in &case.callees {
+        // A function that calls itself is a callee its own definition declares.
+        let declared = if *address == case.address {
+            text.push_str(&own_prototype(body, &function));
+            &function
+        } else {
+            name
+        };
+        // A structure may share the callee's name, as `struct stat` does,
+        // and keeps it: only a call of the name is the callee then.
+        let bound = if tags(body, name) {
+            format!("{name}(...) (*vlk_address_{name}())(__VA_ARGS__)")
+        } else {
+            format!("{name} (*vlk_address_{name}())")
+        };
         writeln!(
             text,
-            "typedef __typeof__({name}) vlk_callee_{name};\n\
+            "typedef __typeof__({declared}) vlk_callee_{name};\n\
              static inline vlk_callee_{name} *vlk_address_{name}(void) {{ uintptr_t address = 0x{address:x}ULL; __asm__(\"\" : \"+r\"(address)); return (vlk_callee_{name} *)address; }}\n\
-             #undef {name}\n#define {name} (*vlk_address_{name}())"
+             #undef {name}\n#define {bound}"
         )
         .expect("writing to a String");
     }
@@ -929,6 +943,24 @@ pub fn translation_unit(case: &Case, index: usize) -> String {
         writeln!(text, "    {call};\n    return 0;\n}}").expect("writing to a String");
     }
     text
+}
+
+/// The declaration the definition of `function` in `body` gives it.
+fn own_prototype(body: &str, function: &str) -> String {
+    body.lines()
+        .find(|line| line.ends_with('{') && line.contains(&format!("{function}(")))
+        .and_then(|line| line.strip_suffix('{'))
+        .map(|line| format!("{};\n", line.trim_end()))
+        .unwrap_or_default()
+}
+
+/// Whether `code` names a structure, union or enumeration `name`.
+fn tags(code: &str, name: &str) -> bool {
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    ["struct ", "union ", "enum "].iter().any(|keyword| {
+        code.match_indices(&format!("{keyword}{name}"))
+            .any(|(at, tag)| !code[at + tag.len()..].starts_with(identifier))
+    })
 }
 
 /// The callees as absolute symbols at their binary addresses, the table
@@ -1103,6 +1135,22 @@ pub struct IrRun {
     /// The first stack byte it read that nothing wrote, as a callee the
     /// oracle stands in for would have through a pointer.
     pub undefined: Option<u64>,
+    /// The pages, by `eval::TOUCHED_PAGE`, it read or wrote.
+    pub touched: BTreeSet<u64>,
+}
+
+impl IrRun {
+    /// Whether the run reads, writes or calls an address in `ranges`.
+    pub fn reaches(&self, ranges: &[Range<u64>]) -> bool {
+        ranges.iter().any(|range| {
+            let pages = range.start / eval::TOUCHED_PAGE..range.end.div_ceil(eval::TOUCHED_PAGE);
+            self.touched.range(pages).next().is_some()
+                || self
+                    .calls
+                    .iter()
+                    .any(|call| call.target.is_some_and(|target| range.contains(&target)))
+        })
+    }
 }
 
 pub fn interpret(
@@ -1139,6 +1187,7 @@ pub fn interpret(
     let mut watched = Watched {
         blocks: BTreeSet::new(),
         undefined: None,
+        touched: BTreeSet::new(),
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
             let word = |address: u64| {
                 (0..8).fold(0u64, |word, byte| {
@@ -1189,21 +1238,23 @@ pub fn interpret(
         },
     };
     let outcome = eval::run_with_data(&case.lifted, &setup, data, &mut watched);
-    let (blocks, undefined) = (watched.blocks, watched.undefined);
+    let (blocks, undefined, touched) = (watched.blocks, watched.undefined, watched.touched);
     IrRun {
         outcome,
         calls,
         blocks,
         undefined,
+        touched,
     }
 }
 
-/// The calls a run makes, to `on_call`, the blocks it enters and the
-/// first stack byte it reads that nothing wrote.
+/// The calls a run makes, to `on_call`, the blocks it enters, the first
+/// stack byte it reads that nothing wrote and the pages it touches.
 struct Watched<F> {
     on_call: F,
     blocks: BTreeSet<u64>,
     undefined: Option<u64>,
+    touched: BTreeSet<u64>,
 }
 
 impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer for Watched<F> {
@@ -1217,6 +1268,10 @@ impl<F: FnMut(&eval::Call, Option<u64>, &dyn eval::CallState)> eval::Observer fo
 
     fn undefined_read(&mut self, address: u64) {
         self.undefined = Some(address);
+    }
+
+    fn touched(&mut self, pages: BTreeSet<u64>) {
+        self.touched = pages;
     }
 }
 
@@ -1240,6 +1295,9 @@ pub struct CRun {
     pub end: (String, u64),
     pub returned_pointee: Option<Vec<u8>>,
     pub written: BTreeMap<u64, u8>,
+    /// The addresses of the binary that something else holds in the
+    /// program's process.
+    pub occupied: Vec<Range<u64>>,
 }
 
 fn hex(word: &str) -> Result<u64, String> {
@@ -1304,6 +1362,7 @@ fn parse_run(frame: &str) -> Result<CRun, String> {
                 .ok_or_else(|| format!("the record `{line}` is short"))
         };
         match tag {
+            "o" => run.occupied.push(hex(word(0)?)?..hex(word(1)?)?),
             "h" => run.top = hex(word(0)?)?,
             "c" => {
                 let values = words
@@ -1504,6 +1563,9 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
         Outcome::Return { value, memory, .. } => (Some(*value), false, memory),
         Outcome::Trap { memory, .. } => (None, true, memory),
     };
+    if ir.reaches(&c.occupied) {
+        return Compared::Skip("touches image data the host cannot map there".to_owned());
+    }
     match c.end.0.as_str() {
         "conflict" => {
             return Compared::Skip("touches image data the host cannot map there".to_owned());
@@ -1792,9 +1854,15 @@ pub struct Checked {
     pub coverage: (usize, usize),
 }
 
-fn flags() -> Vec<&'static str> {
+pub fn flags() -> Vec<&'static str> {
     let mut flags = crate::execution::FLAGS.to_vec();
-    flags.extend(["-fno-builtin", "-D_FORTIFY_SOURCE=0"]);
+    // What the printed code leaves undefined holds the same bytes in every
+    // run, in a variable as on the stack the driver fills.
+    flags.extend([
+        "-fno-builtin",
+        "-D_FORTIFY_SOURCE=0",
+        "-ftrivial-auto-var-init=pattern",
+    ]);
     flags
 }
 
@@ -1814,7 +1882,9 @@ fn digest(data: &Data) -> u64 {
     sum
 }
 
-pub fn write_image(data: &Data, path: &Path) {
+/// Writes what the driver needs of the binary: its data, and the addresses
+/// of `code`, its functions and imports.
+pub fn write_image(data: &Data, code: &[u64], path: &Path) {
     let mut bytes = (data.ranges().len() as u64).to_le_bytes().to_vec();
     for range in data.ranges() {
         bytes.extend(range.start.to_le_bytes());
@@ -1822,6 +1892,8 @@ pub fn write_image(data: &Data, path: &Path) {
         bytes.extend(u64::from(range.read_only).to_le_bytes());
         bytes.extend(&range.bytes);
     }
+    bytes.extend((code.len() as u64).to_le_bytes());
+    bytes.extend(code.iter().flat_map(|address| address.to_le_bytes()));
     std::fs::write(path, bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
@@ -2078,7 +2150,13 @@ pub fn check_cases(
     std::fs::create_dir_all(scratch)
         .unwrap_or_else(|error| panic!("{}: {error}", scratch.display()));
     let image = scratch.join("image.bin");
-    write_image(&unit.data, &image);
+    let code: BTreeSet<u64> = unit
+        .names
+        .keys()
+        .copied()
+        .chain(unit.callees.values().map(|callee| callee.address))
+        .collect();
+    write_image(&unit.data, &code.into_iter().collect::<Vec<_>>(), &image);
     let image_digest = digest(&unit.data);
     let indexed: Vec<(usize, &Case)> = cases.iter().enumerate().collect();
     let batches: Vec<&[(usize, &Case)]> = indexed.chunks(BATCH).collect();

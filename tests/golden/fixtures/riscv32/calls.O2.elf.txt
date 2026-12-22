@@ -136,9 +136,9 @@ int sum_varargs(int count, ...) {
     }
     uint32_t v6 = 0;
     do {
-        uint32_t v5 = va_arg(varargs, int);
+        int32_t v5 = va_arg(varargs, int);
         ++v6;
-        v2 += v5;
+        v2 = (uint32_t)v2 + v5;
     } while (v6 != ((uint32_t)count - 1 & 0x3fffffff) + 1);
     va_end(varargs);
     return v2;

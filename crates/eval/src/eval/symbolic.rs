@@ -1101,6 +1101,7 @@ impl State {
                 block_indices_by_address: rustc_hash::FxHashMap::default(),
                 result_extensions: &super::NO_EXTENSIONS,
                 undefined_read: std::cell::Cell::new(None),
+                touched: std::cell::RefCell::default(),
             };
             let concrete: Vec<(&Expr, u64)> = operands
                 .iter()

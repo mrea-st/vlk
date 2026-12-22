@@ -57,7 +57,10 @@ fn lifted(words: &[u32]) -> FunctionIr {
 /// A caller of the sequence at 12, lifted alone: `bl 12; csinc x0, x9,
 /// xzr, ne; ret`, then the sequence `words` under `name`.
 fn calling_a_sequence(name: Option<&str>, words: &[u32]) -> FunctionIr {
-    let caller = [0x9400_0003, 0x9a9f_1520, RET];
+    calling_from([0x9400_0003, 0x9a9f_1520, RET], name, words)
+}
+
+fn calling_from(caller: [u32; 3], name: Option<&str>, words: &[u32]) -> FunctionIr {
     let code: Vec<_> = caller
         .iter()
         .chain(words)
@@ -89,44 +92,66 @@ fn calls(ir: &FunctionIr) -> usize {
         .count()
 }
 
+/// cmp x0, #0; csel x9, xzr, x1, eq; ret
+const TESTED: [u32; 3] = [0xf100_001f, 0x9a81_03e9, RET];
+
 #[test]
-fn a_named_outlined_sequence_runs_in_its_caller_with_its_flags_and_registers() {
-    // cmp x0, #0; csel x9, xzr, x1, eq; ret
-    let sequence = [0xf100_001f, 0x9a81_03e9, RET];
-    let ir = calling_a_sequence(Some("_OUTLINED_FUNCTION_0"), &sequence);
-    assert_eq!(calls(&ir), 0, "{}", ir.render());
-    assert!(!ir.render().contains("unsupported"), "{}", ir.render());
-    for (x0, x1, expected) in [(0u64, 7u64, 1u64), (5, 7, 7), (u64::MAX, 0, 0)] {
-        let registers = [(0, x0), (1, x1)];
-        match eval::run(&ir, &setup(&registers)) {
-            Outcome::Return { value, .. } => assert_eq!(value, expected, "{x0} {x1}"),
-            other => panic!("{other:?}\n{}", ir.render()),
+fn a_sequence_whose_flags_its_caller_reads_runs_in_the_caller() {
+    for name in [Some("_OUTLINED_FUNCTION_0"), Some("compare"), None] {
+        let ir = calling_a_sequence(name, &TESTED);
+        assert_eq!(calls(&ir), 0, "{}", ir.render());
+        assert!(!ir.render().contains("unsupported"), "{}", ir.render());
+        for (x0, x1, expected) in [(0u64, 7u64, 1u64), (5, 7, 7), (u64::MAX, 0, 0)] {
+            let registers = [(0, x0), (1, x1)];
+            match eval::run(&ir, &setup(&registers)) {
+                Outcome::Return { value, .. } => assert_eq!(value, expected, "{x0} {x1}"),
+                other => panic!("{other:?}\n{}", ir.render()),
+            }
         }
     }
 }
 
 #[test]
+fn a_sequence_that_moves_the_stack_pointer_moves_its_callers() {
+    // sub sp, sp, #16; cmp x0, #0; ret
+    let ir = calling_a_sequence(None, &[0xd100_43ff, 0xf100_001f, RET]);
+    assert_eq!(calls(&ir), 0, "{}", ir.render());
+    let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
+    assert!(
+        ir.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Assign { dest, .. } if dest.index == sp)),
+        "{}",
+        ir.render()
+    );
+}
+
+#[test]
 fn other_callees_stay_calls() {
-    let sequence = [0xf100_001f, 0x9a81_03e9, RET];
-    assert_eq!(calls(&calling_a_sequence(None, &sequence)), 1);
-    assert_eq!(calls(&calling_a_sequence(Some("compare"), &sequence)), 1);
-    // A branch inside, `b .+8`, or an end that is no return.
-    let branching = [0xf100_001f, 0x1400_0002, 0x9a81_03e9, RET];
-    assert_eq!(
-        calls(&calling_a_sequence(
-            Some("_OUTLINED_FUNCTION_0"),
-            &branching
-        )),
-        1
-    );
-    let unfinished = [0xf100_001f, 0x9a81_03e9];
-    assert_eq!(
-        calls(&calling_a_sequence(
-            Some("_OUTLINED_FUNCTION_0"),
-            &unfinished
-        )),
-        1
-    );
+    let unnamed = |caller, words: &[u32]| calls(&calling_from(caller, None, words));
+    // cmp x9, #0 sets the flags again before `csinc` could read them, and
+    // add x0, x9, #1 reads none.
+    assert_eq!(unnamed([0x9400_0003, 0xf100_013f, 0x9a9f_1520], &TESTED), 1);
+    assert_eq!(unnamed([0x9400_0003, 0x9100_0520, RET], &TESTED), 1);
+    // add x9, x1, #0; ret leaves the flags alone.
+    assert_eq!(calls(&calling_a_sequence(None, &[0x9100_0029, RET])), 1);
+    for name in [None, Some("_OUTLINED_FUNCTION_0")] {
+        for words in [
+            // A branch inside, `b .+8`, or an end that is no return.
+            &[0xf100_001f, 0x1400_0002, 0x9a81_03e9, RET][..],
+            &[0xf100_001f, 0x9a81_03e9],
+            // mov x30, x9, and ret x9: a return to somewhere else.
+            &[0xf100_001f, 0xaa09_03fe, RET],
+            &[0xf100_001f, 0xd65f_0120],
+        ] {
+            assert_eq!(calls(&calling_a_sequence(name, words)), 1, "{words:x?}");
+        }
+    }
+    // A long one.
+    let mut long = vec![0xf100_001f; 40];
+    long.push(RET);
+    assert_eq!(calls(&calling_a_sequence(None, &long)), 1);
 }
 
 #[test]

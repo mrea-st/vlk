@@ -74,7 +74,7 @@ int32_t record_total(struct record *items, int32_t n) {
         v4 = 0;
     }
     int64_t v10 = (uintptr_t)&items[v3].count;
-    uint8_t v14 = (v2 << 2) * 3;
+    uint8_t v14 = v2 * 12;
     int64_t i = 0;
     do {
         uint32_t v15 = *(int16_t *)((uint64_t)v10 + i) * *(uint32_t *)((uint64_t)v10 + i - 0x4);

@@ -167,6 +167,8 @@ pub fn variable_types(
                     uses.seen.insert(output.index);
                     if arg.float {
                         uses.float(output.index, Precision::Double);
+                    } else {
+                        uses.named.insert(output.index, arg.signed);
                     }
                 }
             }
@@ -249,6 +251,7 @@ pub fn variable_types(
             break;
         }
     }
+    let named = named_signs(ir, uses.named.clone());
     let mut types = BTreeMap::new();
     let mut ints = FxHashSet::default();
     for &index in &uses.seen {
@@ -343,6 +346,10 @@ pub fn variable_types(
             },
             None => CType::Int { bytes: 8, signed },
         };
+        let ty = match (ty, named.get(&index)) {
+            (CType::Int { bytes, .. }, Some(&signed)) => CType::Int { bytes, signed },
+            (ty, _) => ty,
+        };
         let ty = match ir.value_types.get(&index) {
             Some(given) => compatible_type(
                 ty,
@@ -364,6 +371,43 @@ pub fn variable_types(
         }
     }
     types
+}
+
+/// The signs of the integers `va_arg` reads, `named`, and of the variables
+/// that are only ever copies of one.
+fn named_signs(ir: &FunctionIr, mut named: FxHashMap<u16, bool>) -> FxHashMap<u16, bool> {
+    if named.is_empty() {
+        return named;
+    }
+    let mut sources: FxHashMap<u16, Vec<Option<u16>>> = FxHashMap::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let source = match stmt {
+            Stmt::Assign { value, .. } => copied(value),
+            _ => None,
+        };
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            sources.entry(register).or_default().push(source);
+        }
+    }
+    loop {
+        let signs: Vec<(u16, bool)> = sources
+            .iter()
+            .filter(|(index, _)| !named.contains_key(index))
+            .filter_map(|(index, sources)| {
+                let mut signs = sources
+                    .iter()
+                    .map(|source| source.and_then(|source| named.get(&source).copied()));
+                let first = signs.next()??;
+                signs
+                    .all(|sign| sign == Some(first))
+                    .then_some((*index, first))
+            })
+            .collect();
+        if signs.is_empty() {
+            return named;
+        }
+        named.extend(signs);
+    }
 }
 
 /// The integers set only to an address and read only to compare for
@@ -1129,6 +1173,9 @@ struct Uses {
     /// The pointer each assignment offsets, `u16::MAX` for any other value.
     derived: FxHashMap<u16, Vec<u16>>,
     extended: FxHashMap<u16, Vec<bool>>,
+    /// Registers `va_arg` reads an integer into, with the sign of the type
+    /// it names.
+    named: FxHashMap<u16, bool>,
 }
 
 impl Uses {
@@ -1396,6 +1443,101 @@ mod tests {
         );
         let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
         assert_eq!(types[&value].to_string(), "float");
+    }
+
+    /// An integer `va_arg` reads has the sign of the type it names, even
+    /// where only operations without a sign use it.
+    #[test]
+    fn an_argument_va_arg_reads_has_the_sign_of_its_type() {
+        let value = VARIABLE_BASE;
+        for signed in [true, false] {
+            let ir = FunctionIr::single_block(
+                vlk_base::target::Isa::Mips32,
+                vec![
+                    Stmt::Machine {
+                        at: None,
+                        instruction: vlk_ir::ir::MachineInstruction::VaArg(
+                            vlk_ir::ir::va_list::Arg {
+                                layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
+                                float: false,
+                                width: 4,
+                                signed,
+                            },
+                        ),
+                        inputs: vec![Expr::reg(4, 32)],
+                        outputs: vec![vlk_ir::ir::RegRef {
+                            index: value,
+                            width: 32,
+                        }],
+                    },
+                    Stmt::Ret {
+                        value: Expr::bin(BinOp::Add, Expr::reg(value, 32), Expr::reg(5, 32)),
+                        at: None,
+                    },
+                ],
+            );
+            let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
+            assert_eq!(
+                types[&value].integer().map(|(_, sign)| sign),
+                Some(signed),
+                "{}",
+                types[&value]
+            );
+        }
+    }
+
+    /// Variables that only ever hold what one `va_arg` reads have its sign,
+    /// and one also set to something else does not take it.
+    #[test]
+    fn a_copy_of_an_argument_va_arg_reads_has_its_sign() {
+        let (read, copy, second, mixed) = (
+            VARIABLE_BASE,
+            VARIABLE_BASE + 1,
+            VARIABLE_BASE + 2,
+            VARIABLE_BASE + 3,
+        );
+        let assign = |index, value| Stmt::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 32 },
+            value,
+            at: None,
+        };
+        let sum = [copy, second, mixed]
+            .into_iter()
+            .map(|index| Expr::reg(index, 32))
+            .reduce(|a, b| Expr::bin(BinOp::Add, a, b))
+            .unwrap();
+        let ir = FunctionIr::single_block(
+            vlk_base::target::Isa::Mips32,
+            vec![
+                Stmt::Machine {
+                    at: None,
+                    instruction: vlk_ir::ir::MachineInstruction::VaArg(vlk_ir::ir::va_list::Arg {
+                        layout: vlk_ir::ir::va_list::Layout::Pointer { word: 4 },
+                        float: false,
+                        width: 4,
+                        signed: true,
+                    }),
+                    inputs: vec![Expr::reg(4, 32)],
+                    outputs: vec![vlk_ir::ir::RegRef {
+                        index: read,
+                        width: 32,
+                    }],
+                },
+                assign(copy, Expr::reg(read, 32)),
+                assign(second, Expr::reg(copy, 32)),
+                assign(mixed, Expr::reg(read, 32)),
+                assign(mixed, Expr::reg(5, 32)),
+                Stmt::Ret {
+                    value: sum,
+                    at: None,
+                },
+            ],
+        );
+        let types = variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Untyped);
+        let sign = |index: u16| types[&index].integer().map(|(_, sign)| sign);
+        assert_eq!(sign(copy), Some(true));
+        assert_eq!(sign(second), Some(true));
+        assert_eq!(sign(mixed), Some(false));
     }
 
     #[test]

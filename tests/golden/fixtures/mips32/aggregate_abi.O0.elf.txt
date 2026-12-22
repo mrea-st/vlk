@@ -268,18 +268,17 @@ unsigned long long abi_exhaust_seven(int32_t a0, int32_t a1, int32_t a2, int32_t
     uint32_t v151 = v144 + (v143 < v138) + (v145 + v149 + (v150 < v146));
     uint32_t v152 = v143 + v150;
     uint32_t v153 = v151 + (v152 < v143);
-    uint32_t v154 = a17;
-    uint32_t v155 = v152 + 0x520cc0;
-    uint32_t v156 = v153 + ((v154 << 4) + v154 * 7) + (v155 < v152);
-    uint32_t v157 = a19;
-    uint32_t v158 = a18;
-    uint32_t v159 = v158 << 1;
-    uint32_t v160 = v159 + v158;
-    uint32_t v161 = (v157 << 1 | v158 >> 31) + v157 + (v160 < v159);
-    v157 = v157 << 5 | v158 >> 27;
-    uint32_t v162 = v158 << 5;
-    uint32_t v163 = v155 + (v162 - v160);
-    return v163 | (uint64_t)(v156 + (v157 - v161 - (v162 < v160)) + (v163 < v155)) << 32;
+    uint32_t v154 = v152 + 0x520cc0;
+    uint32_t v155 = v153 + a17 * 23 + (v154 < v152);
+    uint32_t v156 = a19;
+    uint32_t v157 = a18;
+    uint32_t v158 = v157 << 1;
+    uint32_t v159 = v158 + v157;
+    uint32_t v160 = (v156 << 1 | v157 >> 31) + v156 + (v159 < v158);
+    v156 = v156 << 5 | v157 >> 27;
+    uint32_t v161 = v157 << 5;
+    uint32_t v162 = v154 + (v161 - v159);
+    return v162 | (uint64_t)(v155 + (v156 - v160 - (v161 < v159)) + (v162 < v154)) << 32;
 }
 
 == 0x20a78 abi_indirect_make
@@ -435,16 +434,15 @@ unsigned long long abi_exhaust_seven_aligned(int32_t a0, int32_t a1, int32_t a2,
     uint32_t v151 = v144 + (v143 < v138) + (v145 + v149 + (v150 < v146));
     uint32_t v152 = v143 + v150;
     uint32_t v153 = v151 + (v152 < v143);
-    uint32_t v154 = a17;
-    uint32_t v155 = v152 + 0x520cc0;
-    uint32_t v156 = v153 + ((v154 << 4) + v154 * 7) + (v155 < v152);
-    uint32_t v157 = a19;
-    uint32_t v158 = a18;
-    uint32_t v159 = v158 << 1;
-    uint32_t v160 = v159 + v158;
-    uint32_t v161 = (v157 << 1 | v158 >> 31) + v157 + (v160 < v159);
-    v157 = v157 << 5 | v158 >> 27;
-    uint32_t v162 = v158 << 5;
-    uint32_t v163 = v155 + (v162 - v160);
-    return v163 | (uint64_t)(v156 + (v157 - v161 - (v162 < v160)) + (v163 < v155)) << 32;
+    uint32_t v154 = v152 + 0x520cc0;
+    uint32_t v155 = v153 + a17 * 23 + (v154 < v152);
+    uint32_t v156 = a19;
+    uint32_t v157 = a18;
+    uint32_t v158 = v157 << 1;
+    uint32_t v159 = v158 + v157;
+    uint32_t v160 = (v156 << 1 | v157 >> 31) + v156 + (v159 < v158);
+    v156 = v156 << 5 | v157 >> 27;
+    uint32_t v161 = v157 << 5;
+    uint32_t v162 = v154 + (v161 - v159);
+    return v162 | (uint64_t)(v155 + (v156 - v160 - (v161 < v159)) + (v162 < v154)) << 32;
 }

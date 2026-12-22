@@ -6,6 +6,10 @@
 
 typedef ucontext_t vlk_context;
 
+/* The starter fixes where the program lies, outside every binary. */
+#define VLK_HOST_START 0ULL
+#define VLK_HOST_END 0ULL
+
 static uint64_t vlk_pc(vlk_context *context) { return context->uc_mcontext.gregs[REG_RIP]; }
 static uint64_t vlk_sp(vlk_context *context) { return context->uc_mcontext.gregs[REG_RSP]; }
 static uint64_t vlk_integer_argument(vlk_context *context, int index) {

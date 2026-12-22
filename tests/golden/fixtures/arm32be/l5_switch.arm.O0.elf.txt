@@ -55,7 +55,6 @@ int dense(int x) {
         g_sink = 0;
         return g_sink;
     }
-    int32_t v3 = *(uint32_t *)(uintptr_t)(0x201c0 + (local_1 << 2));
     switch (local_1) {
     case 0:
         c0();

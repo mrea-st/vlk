@@ -114,7 +114,8 @@ pub const SOURCE: &str = env!("VLK_CHECK_SOURCE");
 /// work limit, and the values asked of a model. Only z3 itself is not in the key, so a
 /// store holds the replies of one z3 version. The checks run whole every time and take
 /// no verdict of their own from the store, so a change to them can only change what
-/// they ask, never what a reply they get means.
+/// they ask, never what a reply they get means. The equations that proved an application
+/// are kept beside them, for its next check to try first and prove again.
 pub trait Replies: Send + Sync {
     fn recall(&self, key: &Digest) -> Option<String>;
     fn keep(&self, key: &Digest, reply: &str);
@@ -351,6 +352,7 @@ pub fn collect() -> Recorded {
 fn install() {
     let _ = vlk_analysis::passes::VALIDATION.set(vlk_analysis::passes::Validation {
         enabled,
+        changed,
         applied,
         recorded,
     });
@@ -454,6 +456,37 @@ fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
     Some(plain)
 }
 
+fn changed(before: &FunctionIr, after: &FunctionIr) -> bool {
+    let (expanded_before, expanded_after) = (plain(before), plain(after));
+    differ(
+        expanded_before.as_ref().unwrap_or(before),
+        expanded_after.as_ref().unwrap_or(after),
+    )
+}
+
+fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
+    format!("{:?}", before.blocks) != format!("{:?}", after.blocks)
+        || Meaning::of(before) != Meaning::of(after)
+}
+
+/// Why the rewrites of the passes that make a function ready to print are not checked,
+/// for those the checks do not relate to the function's meaning.
+fn unrelated(site: &str) -> Option<&'static str> {
+    match site {
+        "passes::signature::standard_main"
+        | "passes::signature::physical_float_parameters"
+        | "passes::abi_objects::prepare" => {
+            Some("the parameters' relation to the entry state is not stated")
+        }
+        "passes::signature::call_pointer_types" => {
+            Some("the declarations of the called functions changed")
+        }
+        "passes::va_list::recover" => Some("variadic arguments are not modeled as read"),
+        vlk_analysis::passes::UNREPORTED => Some("rewritten to print outside a reported pass"),
+        _ => None,
+    }
+}
+
 /// Records an obligation for each statement the pass `site` rewrote in
 /// place: `before` is the function it was given, `ir` what it left.
 fn applied(
@@ -466,8 +499,7 @@ fn applied(
     let before = plain(&before).unwrap_or(before);
     let expanded = plain(ir);
     let ir = expanded.as_ref().unwrap_or(ir);
-    let changed = format!("{:?}", before.blocks) != format!("{:?}", ir.blocks)
-        || Meaning::of(&before) != Meaning::of(ir);
+    let changed = differ(&before, ir);
     // Only a pass that replaces loads by the bytes they read needs them;
     // other checks stay as fast without.
     let reads = if matches!(
@@ -518,7 +550,7 @@ fn record(
         (before, ir)
     };
     let (meaning, after_meaning) = (Meaning::of(&original), Meaning::of(ir));
-    let unmodeled = meaning.unmodeled(&after_meaning);
+    let unmodeled = unrelated(site).or_else(|| meaning.unmodeled(&after_meaning));
     let before = &original.blocks;
     let revisiting = {
         let mut state = STATE.lock().expect("validation state");

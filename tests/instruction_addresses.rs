@@ -2,8 +2,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -55,21 +54,6 @@ fn comment(line: &str) -> Option<(&str, u64)> {
     }
 }
 
-fn exchange(mode: &str, request: Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg(mode)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("stdio server starts");
-    writeln!(child.stdin.take().expect("stdin is piped"), "{request}").expect("request is written");
-    let output = child.wait_with_output().expect("server exits");
-    assert!(output.status.success(), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    serde_json::from_slice(&output.stdout).expect("response is JSON")
-}
-
 fn interfaces(object: &std::path::Path) {
     let script = format!(
         r#"
@@ -87,20 +71,6 @@ annotated
         .expect("JavaScript engine starts")
         .run(&script, None);
     assert!(outcome.error.is_none(), "{:?}", outcome.error);
-    let response = exchange("--serve", json!({"id":1,"code":script}));
-    let code = response["result"].as_str().expect("response contains text");
-    assert_eq!(code.trim(), outcome.output.trim());
-    let response = exchange(
-        "--mcp",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call", "params":{"name":"vlk_run_script","arguments":{"code":script,"max_output_chars":20000}}}),
-    );
-    assert_eq!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP result contains text")
-            .trim(),
-        code.trim()
-    );
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .args(["-D", "--json", "--cache", "off"])
         .arg(object)

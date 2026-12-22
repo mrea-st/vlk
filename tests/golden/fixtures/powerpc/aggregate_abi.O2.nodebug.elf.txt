@@ -143,7 +143,7 @@ struct S6 *abi_hfa4_adjust(struct S6 *a0, struct S7 *a1, double a2) {
 == 0x1001035c abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x1001035c */
-uint32_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
+uint64_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
     uint32_t v1 = a9;
     uint32_t v4 = a3 * 3;
     struct S1 *v5 = (struct S1 *)(uintptr_t)a10;
@@ -155,16 +155,18 @@ uint32_t abi_exhaust_five(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, ui
     uint32_t v18 = a13;
     uint32_t v19 = v5->f_4;
     uint32_t v21 = a7 * 7;
-    uint32_t v38 = v15 + v21;
+    uint32_t v42 = v15 + v21;
     uint32_t v25 = v1 * 11;
-    uint32_t v39 = v10 + (((uint64_t)a7 * 0x7 >> 32) + a6 * 7) + (v15 > (v21 ^ 0xffffffff));
-    uint32_t v40 = v38 + v25;
-    uint32_t v41 = v39 + (((uint64_t)v1 * 0xb >> 32) + a8 * 11) + (v38 > (v25 ^ 0xffffffff));
+    uint32_t v43 = v10 + (((uint64_t)a7 * 0x7 >> 32) + a6 * 7) + (v15 > (v21 ^ 0xffffffff));
+    uint32_t v44 = v42 + v25;
+    uint32_t v45 = v43 + (((uint64_t)v1 * 0xb >> 32) + a8 * 11) + (v42 > (v25 ^ 0xffffffff));
     uint32_t v31 = v18 * 19;
-    uint32_t v42 = v40 + v31;
-    uint32_t v43 = v41 + (((uint64_t)v18 * 0x13 >> 32) + a12 * 19) + (v40 > (v31 ^ 0xffffffff));
-    uint32_t v44 = v19 * 13;
-    return v43 + (((uint64_t)v19 * 0xd >> 32) + v5->f_0 * 13) + (v42 > (v44 ^ 0xffffffff)) + (((uint64_t)v12 * 0x11 >> 32) + v5->f_8 * 17) + (v42 + v44 > (v12 * 17 ^ 0xffffffff));
+    uint32_t v46 = v44 + v31;
+    uint32_t v47 = v45 + (((uint64_t)v18 * 0x13 >> 32) + a12 * 19) + (v44 > (v31 ^ 0xffffffff));
+    uint32_t v48 = v19 * 13;
+    uint32_t v49 = v46 + v48;
+    uint32_t v41 = v12 * 17;
+    return v49 + v41 | (v47 + (((uint64_t)v19 * 0xd >> 32) + v5->f_0 * 13) + (v46 > (v48 ^ 0xffffffff)) + (((uint64_t)v12 * 0x11 >> 32) + v5->f_8 * 17) + (v49 > (v41 ^ 0xffffffff))) << 32;
 }
 
 == 0x10010498 abi_exhaust_seven
@@ -223,7 +225,7 @@ struct S4 *abi_indirect_make(struct S4 *a0, struct S1 *a1, uint32_t a2, uint32_t
 == 0x10010690 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x10010690 */
-uint32_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
+uint64_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13) {
     uint32_t v1 = a9;
     uint32_t v4 = a3 * 3;
     struct S1 *v5 = (struct S1 *)(uintptr_t)a10;
@@ -235,16 +237,18 @@ uint32_t abi_exhaust_five_aligned(uint32_t a0, uint32_t a1, uint32_t a2, uint32_
     uint32_t v18 = a13;
     uint32_t v19 = v5->f_4;
     uint32_t v21 = a7 * 7;
-    uint32_t v38 = v15 + v21;
+    uint32_t v42 = v15 + v21;
     uint32_t v25 = v1 * 11;
-    uint32_t v39 = v10 + (((uint64_t)a7 * 0x7 >> 32) + a6 * 7) + (v15 > (v21 ^ 0xffffffff));
-    uint32_t v40 = v38 + v25;
-    uint32_t v41 = v39 + (((uint64_t)v1 * 0xb >> 32) + a8 * 11) + (v38 > (v25 ^ 0xffffffff));
+    uint32_t v43 = v10 + (((uint64_t)a7 * 0x7 >> 32) + a6 * 7) + (v15 > (v21 ^ 0xffffffff));
+    uint32_t v44 = v42 + v25;
+    uint32_t v45 = v43 + (((uint64_t)v1 * 0xb >> 32) + a8 * 11) + (v42 > (v25 ^ 0xffffffff));
     uint32_t v31 = v18 * 19;
-    uint32_t v42 = v40 + v31;
-    uint32_t v43 = v41 + (((uint64_t)v18 * 0x13 >> 32) + a12 * 19) + (v40 > (v31 ^ 0xffffffff));
-    uint32_t v44 = v19 * 13;
-    return v43 + (((uint64_t)v19 * 0xd >> 32) + v5->f_0 * 13) + (v42 > (v44 ^ 0xffffffff)) + (((uint64_t)v12 * 0x11 >> 32) + v5->f_8 * 17) + (v42 + v44 > (v12 * 17 ^ 0xffffffff));
+    uint32_t v46 = v44 + v31;
+    uint32_t v47 = v45 + (((uint64_t)v18 * 0x13 >> 32) + a12 * 19) + (v44 > (v31 ^ 0xffffffff));
+    uint32_t v48 = v19 * 13;
+    uint32_t v49 = v46 + v48;
+    uint32_t v41 = v12 * 17;
+    return v49 + v41 | (v47 + (((uint64_t)v19 * 0xd >> 32) + v5->f_0 * 13) + (v46 > (v48 ^ 0xffffffff)) + (((uint64_t)v12 * 0x11 >> 32) + v5->f_8 * 17) + (v49 > (v41 ^ 0xffffffff))) << 32;
 }
 
 == 0x100107cc abi_exhaust_seven_aligned

@@ -71,9 +71,113 @@ pub(crate) fn checked_assuming<R>(
         (validation.applied)(site, index, before, ir, callees);
         return result;
     }
+    #[cfg(feature = "validate")]
+    if let Some(validation) = VALIDATION.get()
+        && (validation.enabled)()
+        && PRINTING.with(|printing| printing.borrow().is_some())
+    {
+        let before = ir.clone();
+        let result = run(ir);
+        if (validation.changed)(&before, ir) {
+            let step = Step {
+                site,
+                before,
+                after: ir.clone(),
+            };
+            PRINTING.with(|printing| {
+                if let Some(steps) = printing.borrow_mut().as_mut() {
+                    steps.push(step);
+                }
+            });
+        }
+        return result;
+    }
     #[cfg(not(feature = "validate"))]
     let _ = (site, callees);
     run(ir)
+}
+
+/// A rewrite a pass made of a function while it was made ready to print, kept for the
+/// checker until the printer has chosen what it prints.
+#[derive(Clone)]
+pub struct Step {
+    pub site: &'static str,
+    pub before: FunctionIr,
+    pub after: FunctionIr,
+}
+
+/// The rewrite `site` made of `before` into `after`, for [`printed`], when the checker
+/// is on and it changed the function.
+pub fn step(site: &'static str, before: &FunctionIr, after: &FunctionIr) -> Option<Step> {
+    #[cfg(feature = "validate")]
+    if let Some(validation) = VALIDATION.get()
+        && (validation.enabled)()
+        && (validation.changed)(before, after)
+    {
+        return Some(Step {
+            site,
+            before: before.clone(),
+            after: after.clone(),
+        });
+    }
+    #[cfg(not(feature = "validate"))]
+    let _ = (site, before, after);
+    None
+}
+
+/// The site of a rewrite made to print a function outside any pass that reports.
+pub const UNREPORTED: &str = "passes::printing::unreported";
+
+/// Runs `run`, and gives with what it returns the rewrites the passes it ran made,
+/// when the checker is on; none otherwise.
+pub fn steps<R>(run: impl FnOnce() -> R) -> (R, Vec<Step>) {
+    #[cfg(feature = "validate")]
+    {
+        let outer = PRINTING.with(|printing| printing.replace(Some(Vec::new())));
+        let result = run();
+        let steps = PRINTING.with(|printing| printing.replace(outer));
+        (result, steps.unwrap_or_default())
+    }
+    #[cfg(not(feature = "validate"))]
+    (run(), Vec::new())
+}
+
+/// Reports to the checker the rewrites `steps` made of the function at `function` to
+/// print it, as applications after those of the function's own pipeline, and as one of
+/// [`UNREPORTED`] what changed between two of them. A function no pipeline of its own
+/// analyzed reports none.
+pub fn printed<'s>(function: u64, steps: impl IntoIterator<Item = &'s Step>) {
+    #[cfg(feature = "validate")]
+    if let Some(validation) = VALIDATION.get()
+        && (validation.enabled)()
+        && let Some(&applied) = APPLIED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&function)
+    {
+        let mut index = applied;
+        let mut last: Option<&FunctionIr> = None;
+        for step in steps {
+            if let Some(last) = last
+                && (validation.changed)(last, &step.before)
+            {
+                let before = last.clone();
+                (validation.applied)(UNREPORTED, index, before, &step.before, &Callees::default());
+                index += 1;
+            }
+            (validation.applied)(
+                step.site,
+                index,
+                step.before.clone(),
+                &step.after,
+                &Callees::default(),
+            );
+            index += 1;
+            last = Some(&step.after);
+        }
+    }
+    #[cfg(not(feature = "validate"))]
+    let _ = (function, steps.into_iter());
 }
 
 /// Reports what the pass `site` recorded in `ir` for the checker to hold the
@@ -101,7 +205,12 @@ pub fn pipeline<R>(function: u64, run: impl FnOnce() -> R) -> R {
     {
         let outer = PIPELINE.with(|pipeline| pipeline.replace(Some((function, 0))));
         let result = run();
-        PIPELINE.with(|pipeline| pipeline.set(outer));
+        if let Some((_, applied)) = PIPELINE.with(|pipeline| pipeline.replace(outer)) {
+            APPLIED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(function, applied);
+        }
         result
     }
     #[cfg(not(feature = "validate"))]
@@ -116,11 +225,20 @@ thread_local! {
     /// The function whose own pipeline runs on this thread, and how many passes it
     /// has applied.
     static PIPELINE: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
+    /// The rewrites made while [`steps`] runs on this thread.
+    static PRINTING: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
 }
+
+/// How many passes the last pipeline of each function applied to it.
+#[cfg(feature = "validate")]
+static APPLIED: std::sync::Mutex<std::collections::BTreeMap<u64, usize>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(feature = "validate")]
 pub struct Validation {
     pub enabled: fn() -> bool,
+    /// Whether a pass changed the function, as the checker compares it.
+    pub changed: fn(&FunctionIr, &FunctionIr) -> bool,
     /// Called with the pass, its place among the applications of the function's
     /// pipeline, the function before and after it.
     pub applied: fn(&'static str, usize, FunctionIr, &FunctionIr, &Callees),

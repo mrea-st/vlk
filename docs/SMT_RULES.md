@@ -159,6 +159,12 @@ and a model only drops candidate invariants, so any model serves as well as anot
 after a change to the checker asks everything and writes only the replies it used, so the store
 then holds what the checker asks; a run that reuses proofs keeps every reply as well.
 
+Beside the replies, under a key of its own, each proved application keeps a hint: the equations
+that proved it and how its memory was modelled. After a change to the checker that alters its
+queries, the next check starts with those equations. It proves again every one it uses and asks
+every obligation, so a hint says only what is tried first: where one fails, the check goes on as
+without it.
+
 An application left undecided is filed under its inputs, the Z3 version and the limits. A later
 run does not check it again, even after the checker changed, while it allows no more time than the
 run that left it undecided: it took the whole time limit and proved nothing, and such checks were
@@ -222,7 +228,8 @@ a time, the application is checked as a whole:
   private to each side. Stores, branches, switches, returns, traps, calls and unmodeled
   instructions are paired in order. Each pair must agree wherever the original is defined, and the
   rewritten side must be defined there too. Two paired calls may leave their outputs in different
-  registers, each side writing its own; and one may name its arguments where the other reads the
+  registers, each side writing its own; the rewritten side's may leave out an output, whose
+  register then holds any value there, so nothing on that side may read it; and one may name its arguments where the other reads the
   convention's argument registers, when they all travel in registers one each: each named argument
   is compared with the register the other call reads it from, and every other register the
   original's call reads is compared as it is. Both sides make one call: a pass may name a register
@@ -257,6 +264,12 @@ a time, the application is checked as a whole:
   convention lets it, alike on both sides: both make one call, and a pass describes the frame
   anew, as settling it does, without moving where the callee runs. A function with landing pads,
   or a call that may write any memory, keeps one memory.
+- A store the rewritten side makes in place of narrower ones that the original makes one after
+  another, side by side, is checked as those stores of the parts of its value, in the byte order
+  of the target. They stand where the one store stands, so what the original loads between its
+  stores is compared with what the rewritten side loads before or after all of them. Where
+  another store, a call or a branch comes between the original's, the application stays
+  unchecked.
 - Each byte of an access lies at its address modulo the range of the target's pointers, 2^32 or
   2^64, whatever masks the expression has: on a 32-bit target the word after one at `0xfffffffc`
   is at 0, so two word stores at `p` and `(p + 4) & 0xffffffff` are one store of eight bytes at

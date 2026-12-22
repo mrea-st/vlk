@@ -447,7 +447,7 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
         },
     ];
     let (live, leaving) = super::live_in_and_out(&ir);
-    let everything: FxHashSet<u16> = super::registers_used_or_machine(&ir).into_iter().collect();
+    let everything: FxHashSet<u16> = super::Registers::of(&ir).ascending.into_iter().collect();
     // An opaque block reads every register, and only those.
     assert_eq!(live[1], everything);
     assert!(live[2].contains(&sp));

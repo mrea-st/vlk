@@ -115,7 +115,7 @@ long long ldiv16(long long x) {
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x202c0 */
 int smod3(int x) {
-    return x - (uint32_t)(x / 3) * 3;
+    return x % 3;
 }
 
 == 0x202dc umod3
@@ -129,14 +129,14 @@ unsigned int umod3(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x202f8 */
 unsigned int umod10(unsigned int x) {
-    return x - (((uint64_t)x * 0xcccccccd >> 32 >> 3) * 0x5 << 1);
+    return x - ((uint64_t)x * 0xcccccccd >> 32 >> 3) * 10;
 }
 
 == 0x20314 smod10
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x20314 */
 int smod10(int x) {
-    return x - ((uint32_t)(x / 10) * 5 << 1);
+    return x % 10;
 }
 
 == 0x20334 lmod10

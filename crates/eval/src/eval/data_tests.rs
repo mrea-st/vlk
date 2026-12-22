@@ -233,3 +233,37 @@ fn the_observer_sees_each_block_entered() {
     run_with_data(&ir, &setup(&[]), &data(), &mut blocks);
     assert_eq!(blocks.0, [0, 0x20]);
 }
+
+/// A run over data names the page of each byte it reads or writes, both
+/// pages of an access that crosses from one into the next.
+#[test]
+fn the_observer_sees_the_pages_touched() {
+    struct Pages(std::collections::BTreeSet<u64>);
+    impl Observer for Pages {
+        fn touched(&mut self, pages: std::collections::BTreeSet<u64>) {
+            self.0 = pages;
+        }
+    }
+    let ir = FunctionIr::single_block(
+        ISA,
+        vec![
+            Stmt::Store {
+                addr: Expr::Const(0x7ffe),
+                value: Expr::Const(0),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Load {
+                    addr: Box::new(Expr::Const(0x3_0010)),
+                    width: 1,
+                    signed: false,
+                },
+                at: None,
+            },
+        ],
+    );
+    let mut pages = Pages(Default::default());
+    run_with_data(&ir, &setup(&[]), &data(), &mut pages);
+    assert_eq!(pages.0, [7, 8, 0x30].into());
+}

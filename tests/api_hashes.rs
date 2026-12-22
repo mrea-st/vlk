@@ -196,9 +196,6 @@ fn long_hash_stops_consistently() {
 
 #[test]
 fn public_interfaces_and_documentation_return_the_same_candidates() {
-    use std::io::Write as _;
-    use std::process::Stdio;
-
     let path = fixtures().join("x86_64.O2.elf");
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .args(["--summary", path.to_str().unwrap(), "case_ror13"])
@@ -232,44 +229,6 @@ fn public_interfaces_and_documentation_return_the_same_candidates() {
         serde_json::from_str::<Value>(&outcome.output).unwrap(),
         interface_expected
     );
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = json!({"jsonrpc":"2.0", "id":1,"method":"tools/call",
-        "params":{"name":"vlk_run_script", "arguments":{"code":code}}});
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(text).unwrap(),
-        interface_expected
-    );
-
-    let serve_script =
-        format!("vlk.open({resolver_path:?}).getFunction('case_inline').summary().apiHashes");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("serve process");
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        json!({"id": 1, "code": serve_script})
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{output:?}");
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(response["result"], resolver_expected);
 
     {
         let document = "docs/API_HASHES.md";

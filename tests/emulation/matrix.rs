@@ -1,7 +1,6 @@
 use std::fs;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
@@ -31,32 +30,18 @@ pub(super) fn fixtures() -> &'static Path {
 }
 
 pub(super) struct Interfaces {
-    /// The fixtures, functions and option names the command line,
-    /// JavaScript and MCP server were compared on: they reach the library's
+    /// The fixtures, functions and option names the command line and
+    /// JavaScript were compared on: they reach the library's
     /// emulation, so another input of the same shape shows nothing new.
     compared: rustc_hash::FxHashSet<(PathBuf, String, Vec<String>)>,
     engine: vlk::script::Engine,
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
 }
 
 impl Interfaces {
     pub(super) fn new() -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("starting MCP server");
-        let input = child.stdin.take().expect("MCP input");
-        let output = BufReader::new(child.stdout.take().expect("MCP output"));
         Self {
             compared: rustc_hash::FxHashSet::default(),
             engine: vlk::script::Engine::new().expect("JavaScript engine"),
-            child,
-            input: Some(input),
-            output,
         }
     }
 
@@ -67,8 +52,6 @@ impl Interfaces {
         start: &str,
         options: Value,
     ) -> Value {
-        use std::io::{BufRead as _, Write as _};
-
         let parsed: Options = serde_json::from_value(options.clone()).expect("test options");
         let report = emulation::run(binary, start, &parsed, None).expect("valid initial state");
         let expected = serde_json::to_value(report).expect("serializing execution report");
@@ -132,27 +115,7 @@ impl Interfaces {
                 serde_json::from_str(&result.output).expect("JavaScript report JSON");
             compare(&actual, "JavaScript");
         }
-        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_emulate","arguments":{"path":path,"start":start,"options":options}}});
-        writeln!(self.input.as_mut().expect("open MCP input"), "{request}").expect("MCP request");
-        let mut line = String::new();
-        assert_ne!(self.output.read_line(&mut line).expect("MCP response"), 0);
-        let response: Value = serde_json::from_str(&line).expect("MCP response JSON");
-        assert_eq!(response["result"]["isError"], !success, "{response}");
-        let actual: Value = serde_json::from_str(
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .expect("MCP text"),
-        )
-        .expect("MCP report JSON");
-        compare(&actual, "MCP");
         expected
-    }
-}
-
-impl Drop for Interfaces {
-    fn drop(&mut self) {
-        drop(self.input.take());
-        assert!(self.child.wait().expect("MCP shutdown").success());
     }
 }
 

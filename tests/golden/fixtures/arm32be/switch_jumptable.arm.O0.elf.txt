@@ -26,7 +26,6 @@ int d7(int x) {
         g = 0xffffffff;
         return g;
     }
-    int32_t v3 = *(uint32_t *)((0x20134 + ((uint64_t)x << 2)) & 0xffffffff);
     switch (x) {
     case 0:
         for (i = 0; i < 1; i++) {

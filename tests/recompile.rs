@@ -130,7 +130,7 @@ use short_circuit::{SC_COUNTER, SC_RIGHT, sc_ir, sc_load, sc_store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use vlk::eval::trials;
 use vlk::eval::{self, Outcome};

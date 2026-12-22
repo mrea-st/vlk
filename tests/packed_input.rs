@@ -3,9 +3,8 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::json;
 use vlk::service::Binary;
@@ -77,7 +76,7 @@ void start(void) { result = add3(data[0],data[1],data[2]); for (;;) {} }
 }
 
 #[test]
-fn upx_methods_and_filters_preserve_printed_functions_through_all_interfaces() {
+fn upx_methods_and_filters_preserve_printed_functions() {
     if Command::new("upx").arg("--version").output().is_err() {
         eprintln!("UPX fixture tests skipped: upx is not installed");
         return;
@@ -198,15 +197,10 @@ int main(void) {{
                     Binary::open(&saved).unwrap().image().entry,
                     original.image().entry
                 );
-                let script = directory.join("recover.js");
                 let script_saved = directory.join("script-saved");
-                fs::write(&script, format!("const b=vlk.open({}); if(b.packing.packer !== 'UPX') throw Error('packer'); b.saveUnpacked({}); b.getFunction('add3').decompile()", json!(packed_path), json!(script_saved))).unwrap();
-                let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .arg("--run")
-                    .arg(&script)
-                    .output()
-                    .unwrap();
-                assert!(output.status.success(), "{name}: {output:?}");
+                let outcome = vlk::script::Engine::new().unwrap().run(&format!("const b=vlk.open({}); if(b.packing.packer !== 'UPX') throw Error('packer'); b.saveUnpacked({}); b.getFunction('add3').decompile()", json!(packed_path), json!(script_saved)), None);
+                assert!(outcome.error.is_none(), "{name}: {:?}", outcome.error);
+                assert!(script_saved.is_file(), "{name}");
                 let cli_saved = directory.join("cli-saved");
                 let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
                     .args(["-D", "--save-unpacked"])
@@ -217,26 +211,6 @@ int main(void) {{
                     .unwrap();
                 assert!(output.status.success(), "{name}: {output:?}");
                 assert!(String::from_utf8_lossy(&output.stderr).contains("direct decoder"));
-                let mcp_saved = directory.join("mcp-saved");
-                let code = format!(
-                    "const b=vlk.open({}); b.saveUnpacked({}); b.getFunction('add3').decompile()",
-                    json!(packed_path),
-                    json!(mcp_saved)
-                );
-                let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                    .arg("--mcp")
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .unwrap();
-                let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":code}}});
-                writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-                let response = child.wait_with_output().unwrap();
-                assert!(response.status.success(), "{response:?}");
-                let response: serde_json::Value = serde_json::from_slice(&response.stdout).unwrap();
-                assert_eq!(response["result"]["isError"], false, "{response:?}");
-                assert!(mcp_saved.is_file());
                 let truncated = directory.join("damaged");
                 fs::write(&truncated, &packed_bytes[..packed_bytes.len() / 2]).unwrap();
                 assert!(Binary::open(&truncated).is_err(), "{name}");

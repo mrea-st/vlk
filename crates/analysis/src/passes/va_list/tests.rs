@@ -527,19 +527,19 @@ fn a_loop_that_stores_the_list_back_seeds_its_registers_from_the_list() {
     assert!(loop_seed(&walked(entry, true), &list, 1).is_none());
 }
 
-const LIST: u16 = 7;
-const LIST_AT: u64 = 0x1_0000;
-const AREA_AT: u64 = 0x2_0000;
+pub(super) const LIST: u16 = 7;
+pub(super) const LIST_AT: u64 = 0x1_0000;
+pub(super) const AREA_AT: u64 = 0x2_0000;
 
-fn variable(n: u16) -> u16 {
+pub(super) fn variable(n: u16) -> u16 {
     vlk_ir::ir::VARIABLE_BASE + n
 }
 
-fn value(n: u16, width: u8) -> Expr {
+pub(super) fn value(n: u16, width: u8) -> Expr {
     Expr::reg(variable(n), width * 8)
 }
 
-fn set(n: u16, width: u8, value: Expr) -> Stmt {
+pub(super) fn set(n: u16, width: u8, value: Expr) -> Stmt {
     Stmt::Assign {
         at: None,
         dest: RegRef {
@@ -550,7 +550,7 @@ fn set(n: u16, width: u8, value: Expr) -> Stmt {
     }
 }
 
-fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
+pub(super) fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
     Stmt::Store {
         at: None,
         addr,
@@ -559,7 +559,7 @@ fn put(addr: Expr, value: Expr, width: u8) -> Stmt {
     }
 }
 
-fn read(addr: Expr, width: u8) -> Expr {
+pub(super) fn read(addr: Expr, width: u8) -> Expr {
     Expr::Load {
         addr: Box::new(addr),
         width,
@@ -567,15 +567,15 @@ fn read(addr: Expr, width: u8) -> Expr {
     }
 }
 
-fn field(offset: i64) -> Expr {
+pub(super) fn field(offset: i64) -> Expr {
     address(LIST, offset)
 }
 
-fn plus(expr: Expr, by: i64) -> Expr {
+pub(super) fn plus(expr: Expr, by: i64) -> Expr {
     Expr::bin(BinOp::Add, expr, Expr::Const(by as u64))
 }
 
-fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
+pub(super) fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
     Stmt::Brif {
         at: None,
         cond,
@@ -585,18 +585,18 @@ fn branch(cond: vlk_ir::ir::Cond, lhs: Expr, rhs: u64, target: u64) -> Stmt {
     }
 }
 
-fn jump(target: u64) -> Stmt {
+pub(super) fn jump(target: u64) -> Stmt {
     Stmt::Br {
         at: None,
         target: Some(target),
     }
 }
 
-fn give(value: Expr) -> Stmt {
+pub(super) fn give(value: Expr) -> Stmt {
     Stmt::Ret { at: None, value }
 }
 
-fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
+pub(super) fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
     let mut blocks = blocks.into_iter();
     let mut ir = FunctionIr::single_block(isa, blocks.next().expect("an entry block"));
     ir.big_endian = big_endian;
@@ -608,7 +608,7 @@ fn function(isa: Isa, big_endian: bool, blocks: Vec<Vec<Stmt>>) -> FunctionIr {
 
 /// Fixed bytes for the list and the register save area, with `words` over
 /// them.
-fn memory(words: &[(u64, u64)]) -> Vec<(u64, u64)> {
+pub(super) fn memory(words: &[(u64, u64)]) -> Vec<(u64, u64)> {
     let mut memory: Vec<(u64, u64)> = (LIST_AT..LIST_AT + 32)
         .step_by(8)
         .chain((AREA_AT - 0x100..AREA_AT + 0x100).step_by(8))
@@ -625,11 +625,11 @@ fn memory(words: &[(u64, u64)]) -> Vec<(u64, u64)> {
 }
 
 /// Initial memory words and register values.
-type Entry = (Vec<(u64, u64)>, Vec<(u16, u64)>);
+pub(super) type Entry = (Vec<(u64, u64)>, Vec<(u16, u64)>);
 
 /// Runs `original` and `replaced` from each memory and register state and
 /// requires the same result and the same final bytes wherever either wrote.
-fn same(original: &FunctionIr, replaced: &FunctionIr, states: &[Entry]) {
+pub(super) fn same(original: &FunctionIr, replaced: &FunctionIr, states: &[Entry]) {
     use vlk_eval::eval::{self, Outcome};
     for (memory, registers) in states {
         let mut registers = registers.clone();
@@ -1447,5 +1447,214 @@ fn a_store_that_may_reach_the_list_ends_what_registers_hold() {
         let mut ir = stored(kept_at);
         read_from_list(&mut ir, &list);
         assert_eq!(reads_variable(&ir, 1), taken);
+    }
+}
+
+/// The splits of `ir`, whose arguments past the parameters start at 16.
+fn splits(ir: &FunctionIr, declared: bool) -> Vec<FunctionIr> {
+    let layout = Layout::Pointer { area: 16, word: 8 };
+    split_setups(ir, layout, declared, LIST, &mut FxHashSet::default())
+}
+
+fn uses_arguments(ir: &FunctionIr) -> bool {
+    ir.blocks[1..]
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+        .any(|expr| mentions_arguments(expr, 16, LIST))
+}
+
+#[test]
+fn a_setup_that_reads_an_argument_reads_it_through_the_list() {
+    let first = |stored_first: bool, moved_first: bool| {
+        // The slot of the list is at -8.
+        let argument = Expr::bin(BinOp::And, field(16 + 7), Expr::Const(!7));
+        let mut stmts = vec![put(field(16), value(5, 8), 8)];
+        if stored_first {
+            stmts.push(put(field(-8), field(16), 8));
+        }
+        stmts.push(set(1, 8, argument));
+        let load = set(2, 8, read(value(1, 8), 8));
+        let moved = put(field(-8), plus(value(1, 8), 8), 8);
+        stmts.extend(if moved_first {
+            [moved, load]
+        } else {
+            [load, moved]
+        });
+        stmts.push(give(plus(value(2, 8), 1)));
+        function(Isa::RiscV64, false, vec![stmts])
+    };
+    let mut words = memory(&[]);
+    words.push((LIST_AT - 8, 0));
+    let states = [(words, vec![(variable(5), 0x1234)])];
+    for (stored, moved) in [(false, false), (false, true), (true, false), (true, true)] {
+        let ir = first(stored, moved);
+        let [split] = splits(&ir, true).try_into().expect("one slot");
+        assert_eq!(
+            split.blocks[0].stmts.last(),
+            Some(&put(field(-8), field(16), 8))
+        );
+        assert!(!uses_arguments(&split), "{}", split.render());
+        same(&ir, &split, &states);
+    }
+
+    // A slot that held something else keeps it.
+    let mut ir = first(false, false);
+    ir.blocks[0].stmts.insert(0, put(field(-8), value(5, 8), 8));
+    assert!(splits(&ir, true).is_empty());
+}
+
+#[test]
+fn arguments_read_without_a_list_get_one_when_they_are_read_in_order() {
+    let reading = |offsets: &[i64]| {
+        let mut stmts: Vec<_> = (1..)
+            .zip(offsets)
+            .map(|(n, offset)| set(n, 8, read(field(*offset), 8)))
+            .collect();
+        stmts.push(give(plus(value(1, 8), 1)));
+        function(Isa::AArch64, false, vec![stmts])
+    };
+    let ir = reading(&[16, 24]);
+    let [split] = splits(&ir, true).try_into().expect("a list");
+    assert!(!uses_arguments(&split), "{}", split.render());
+    let moves = split
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| matches!(stmt, Stmt::Store { .. }))
+        .count();
+    assert_eq!(moves, 3);
+    // Only a declaration tells them from parameters on the stack, and a list
+    // reads neither the second alone nor one of them again.
+    assert!(splits(&ir, false).is_empty());
+    for offsets in [&[24][..], &[24, 16], &[16, 16]] {
+        assert!(splits(&reading(offsets), true).is_empty(), "{offsets:?}");
+    }
+}
+
+#[test]
+fn registers_past_the_parameters_are_read_where_a_list_would_find_them() {
+    let layout = Layout::Pointer { area: 16, word: 8 };
+    let saved = |big_endian: bool, stmts: Vec<Stmt>| {
+        let mut ir = function(Isa::RiscV64, big_endian, vec![stmts]);
+        ir.convention = Convention::Lp64;
+        let mut used = FxHashSet::from_iter([variable(1), variable(2)]);
+        let saved = read_registers_from_saves(&ir, layout, LIST, &mut used);
+        (ir, saved)
+    };
+    let arguments = Convention::Lp64.arguments();
+    let argument = |position: usize, width| Expr::reg(arguments[position], width);
+    let states: [Entry; 1] = [(
+        memory(&[]),
+        (0..)
+            .zip(arguments)
+            .map(|(n, register)| (*register, 0x8765_4321_0000_0007 + n))
+            .collect(),
+    )];
+    for big_endian in [false, true] {
+        // The first whole, the second in its low half alone.
+        let low = Expr::bin(BinOp::And, argument(1, 64), Expr::Const(0xffff_ffff));
+        let (ir, read) = saved(
+            big_endian,
+            vec![give(Expr::bin(BinOp::Sub, argument(0, 64), low))],
+        );
+        let read = read.expect("both read from their saves");
+        assert_eq!(read.blocks[0].stmts.len(), arguments.len() + 3);
+        let widths: Vec<_> = read.blocks[0].stmts[arguments.len()..][..2]
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Assign {
+                    value: Expr::Load { width, .. },
+                    ..
+                } => *width,
+                _ => panic!("{}", read.render()),
+            })
+            .collect();
+        assert_eq!(widths, [8, 4]);
+        let value = |ir: &FunctionIr| {
+            let setup = vlk_eval::eval::Setup {
+                seed: 3,
+                convention: vlk_eval::eval::Convention {
+                    arguments: &[],
+                    clobbered: &[],
+                },
+                registers: &[(LIST, LIST_AT), states[0].1[0], states[0].1[1]],
+                memory: &states[0].0,
+                step_limit: 64,
+            };
+            match vlk_eval::eval::run(ir, &setup) {
+                vlk_eval::eval::Outcome::Return { value, .. } => value,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(value(&ir), value(&read));
+        // Saved, and its low half read back from there.
+        let (ir, read) = saved(
+            big_endian,
+            vec![
+                put(field(16), argument(0, 64), 8),
+                give(Expr::Load {
+                    addr: Box::new(field(16 + padding(8, 4, big_endian))),
+                    width: 4,
+                    signed: true,
+                }),
+            ],
+        );
+        let read = read.expect("read from its save");
+        assert_eq!(value(&ir), value(&read));
+    }
+    // One left out, one written, and a save area used for something else.
+    for stmts in [
+        vec![give(argument(1, 64))],
+        vec![
+            give(argument(0, 64)),
+            Stmt::Assign {
+                dest: RegRef {
+                    index: arguments[0],
+                    width: 64,
+                },
+                value: Expr::Const(1),
+                at: None,
+            },
+        ],
+        vec![put(field(24), Expr::Const(1), 8), give(argument(0, 64))],
+    ] {
+        assert!(saved(false, stmts).1.is_none());
+    }
+}
+
+#[test]
+fn an_argument_read_where_it_arrives_is_recovered() {
+    for (isa, convention) in [
+        (Isa::RiscV64, Convention::Lp64),
+        (Isa::PowerPc64, Convention::Elfv2),
+    ] {
+        let arguments = convention.arguments();
+        let mut ir = FunctionIr::single_block(
+            isa,
+            vec![give(Expr::bin(
+                BinOp::Add,
+                Expr::reg(arguments[1], 64),
+                Expr::reg(arguments[0], 64),
+            ))],
+        );
+        ir.convention = convention;
+        ir.variadic = true;
+        ir.params = vec![vlk_types::types::Param {
+            index: arguments[0],
+            ty: CType::I64,
+            name: "count".to_owned(),
+        }];
+        let facts = Facts {
+            format: Some(Format::Elf),
+            declared_variadic: false,
+        };
+        recover(&mut ir, &facts);
+        let instructions: Vec<_> = ir.blocks[0]
+            .stmts
+            .iter()
+            .filter(|stmt| matches!(stmt, Stmt::Machine { .. }))
+            .collect();
+        assert_eq!(instructions.len(), 2, "{}", ir.render());
     }
 }

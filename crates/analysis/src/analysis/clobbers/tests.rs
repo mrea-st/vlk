@@ -264,6 +264,196 @@ fn a_block_taken_on_one_path_only_keeps_the_saves_where_the_paths_meet() {
 }
 
 #[test]
+fn a_block_taken_page_by_page_keeps_the_saves_above_it() {
+    // push rbp; rbp = rsp; push rbx; rsp = rsp - 16; rsi = rsp - rcx;
+    // page: rsp = rsp - 0x1000; [rsp + 0xff8] = [rsp + 0xff8];
+    // if (rsp != rsi) goto page; rsp = rsp - rdx;
+    // [rsp + rdx - 8] = [rsp + rdx - 8]; rdi = (rsp + 15) & -16;
+    // [rdi + by] = rax; f(); rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret
+    let touch = |addr: Expr| Stmt::Store {
+        value: Expr::Load {
+            addr: Box::new(addr.clone()),
+            width: 8,
+            signed: false,
+        },
+        addr,
+        width: 8,
+        at: None,
+    };
+    let add = |a, b| Expr::bin(BinOp::Add, a, b);
+    let body = |by: u64| {
+        let mut entry: Vec<Stmt> = push(RBP).into();
+        entry.push(assign(RBP, reg(RSP)));
+        entry.extend(push(RBX));
+        entry.push(assign(
+            RSP,
+            Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(16)),
+        ));
+        entry.push(assign(6, Expr::bin(BinOp::Sub, reg(RSP), reg(1))));
+        let page = vec![
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), Expr::Const(0x1000))),
+            touch(add(reg(RSP), Expr::Const(0xff8))),
+            Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Ne,
+                lhs: reg(RSP),
+                rhs: reg(6),
+                target: 0x1020,
+                at: None,
+            },
+        ];
+        let mut rest = vec![
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RSP), reg(2))),
+            touch(add(add(reg(RSP), reg(2)), Expr::Const((-8i64) as u64))),
+            assign(
+                7,
+                Expr::bin(
+                    BinOp::And,
+                    add(reg(RSP), Expr::Const(15)),
+                    Expr::Const((-16i64) as u64),
+                ),
+            ),
+            Stmt::Store {
+                addr: add(reg(7), Expr::Const(by)),
+                value: reg(0),
+                width: 8,
+                at: None,
+            },
+            call(),
+            assign(RBX, Expr::Const(7)),
+            assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))),
+        ];
+        rest.extend(pop(RBX));
+        rest.extend(pop(RBP));
+        rest.push(ret());
+        clobbers(
+            &[
+                block(0x1000, entry),
+                block(0x1020, page),
+                block(0x1040, rest),
+            ],
+            Convention::SysV,
+            RSP,
+        )
+        .unwrap()
+    };
+    let changed = body(16);
+    assert!(!changed.contains(RBX));
+    assert!(!changed.contains(RBP));
+    // Past the least the block takes, the write may reach the saves: the
+    // aligned address is at most 0x1018 below the entry's, and rbx is saved
+    // 16 below it.
+    assert!(!body(0x1000).contains(RBX));
+    assert!(body(0x1008).contains(RBX));
+}
+
+#[test]
+fn an_address_rising_through_a_loop_is_given_up_soon() {
+    // push rbp; rbp = rsp; push rbx; rsp = rsp - 64; rdi = rsp;
+    // down: rdi = rdi - 1; if (rcx != 0) goto down;
+    // up: [rdi] = rax; rdi = rdi + 8; rsp = rsp + 8;
+    // if (rdx != 0) goto up; rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret
+    let step = |index: u16, by: i64| {
+        assign(
+            index,
+            Expr::bin(BinOp::Add, reg(index), Expr::Const(by as u64)),
+        )
+    };
+    let again = |index: u16, target: u64| Stmt::Brif {
+        cond: vlk_ir::ir::Cond::Ne,
+        lhs: reg(index),
+        rhs: Expr::Const(0),
+        target,
+        at: None,
+    };
+    let mut entry: Vec<Stmt> = push(RBP).into();
+    entry.push(assign(RBP, reg(RSP)));
+    entry.extend(push(RBX));
+    entry.push(step(RSP, -64));
+    entry.push(assign(7, reg(RSP)));
+    let down = vec![step(7, -1), again(1, 0x1010)];
+    let up = vec![
+        Stmt::Store {
+            addr: reg(7),
+            value: reg(0),
+            width: 8,
+            at: None,
+        },
+        step(7, 8),
+        step(RSP, 8),
+        again(2, 0x1020),
+    ];
+    let mut rest = vec![
+        assign(RBX, Expr::Const(7)),
+        assign(RSP, Expr::bin(BinOp::Sub, reg(RBP), Expr::Const(8))),
+    ];
+    rest.extend(pop(RBX));
+    rest.extend(pop(RBP));
+    rest.push(ret());
+    // Were the bounds followed upward, the visits would run out.
+    let changed = clobbers(
+        &[
+            block(0x1000, entry),
+            block(0x1010, down),
+            block(0x1020, up),
+            block(0x1030, rest),
+        ],
+        Convention::SysV,
+        RSP,
+    )
+    .expect("the walk ends");
+    assert!(!changed.contains(RBX));
+    assert!(!changed.contains(RBP));
+}
+
+#[test]
+fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
+    let at = |value: Value| {
+        let mut state = State::entry(RSP, 0, 16);
+        state.machine[usize::from(RSP)] = value;
+        state
+    };
+    let mut met = at(Value::Beneath(-48));
+    assert!(met.join(&at(Value::Beneath(-32)), false));
+    assert_eq!(met.register(RSP), Value::Beneath(-32));
+    assert!(!met.join(&at(Value::Beneath(-40)), true));
+    assert_eq!(met.register(RSP), Value::Beneath(-32));
+    assert!(met.join(&at(Value::Beneath(-24)), true));
+    assert_eq!(met.register(RSP), Value::Other);
+    assert_eq!(met.exposed_below, Some(-32));
+}
+
+#[test]
+fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
+    let aligned = |alignment: u64| {
+        let mut state = State::entry(RSP, 0, alignment);
+        state.machine[usize::from(RSP)] = Value::Beneath(-25);
+        state.value(&Expr::bin(
+            BinOp::And,
+            reg(RSP),
+            Expr::Const((-16i64) as u64),
+        ))
+    };
+    assert_eq!(aligned(1), Value::Beneath(-25));
+    assert_eq!(aligned(8), Value::Beneath(-32));
+}
+
+#[test]
+fn a_constant_moves_an_address_down_at_the_width_of_the_registers() {
+    let moved = |narrow: u16, held: Value| {
+        let mut state = State::entry(RSP, narrow, 4);
+        state.machine[usize::from(RSP)] = held;
+        state.value(&Expr::Bin {
+            op: BinOp::Add,
+            lhs: Box::new(reg(RSP)),
+            rhs: Box::new(Expr::Const(0xffff_fff8)),
+        })
+    };
+    assert_eq!(moved(16, Value::Frame(-4)), Value::Frame(-12));
+    assert_eq!(moved(16, Value::Beneath(-4)), Value::Beneath(-12));
+    assert_eq!(moved(0, Value::Frame(-4)), Value::Frame(0xffff_fff4));
+}
+
+#[test]
 fn a_lowered_stack_pointer_given_back_a_saved_value_stays_bounded() {
     // push rbp; rbp = rsp; push rbx; r12 = rsp; rsp = rsp - rcx; f();
     // rsp = load [rdx]; f(); rbx = 7; rsp = rbp - 8; pop rbx; pop rbp; ret

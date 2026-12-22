@@ -71,8 +71,8 @@ fn pe_imports_and_relocations_match_the_reference_file() {
 }
 
 #[test]
-fn cli_javascript_and_mcp_recover_without_upx_on_path() {
-    use std::process::{Command, Stdio};
+fn cli_and_javascript_recover_without_upx_on_path() {
+    use std::process::Command;
 
     use serde_json::json;
 
@@ -91,7 +91,7 @@ fn cli_javascript_and_mcp_recover_without_upx_on_path() {
     .enumerate()
     {
         let input = common::root().join("tests/data/upx").join(name);
-        for interface in ["cli", "javascript", "mcp"] {
+        for interface in ["cli", "javascript"] {
             let saved = directory.join(format!("{index}-{interface}"));
             let _ = fs::remove_file(&saved);
             let code = format!(
@@ -109,25 +109,10 @@ fn cli_javascript_and_mcp_recover_without_upx_on_path() {
                     .arg("add3")
                     .output()
                     .unwrap(),
-                "javascript" => {
+                _ => {
                     let script = directory.join("recover.js");
                     fs::write(&script, &code).unwrap();
                     command.arg("--run").arg(script).output().unwrap()
-                }
-                _ => {
-                    let child = command
-                        .arg("--mcp")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::piped())
-                        .spawn()
-                        .unwrap();
-                    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":code,"timeout_ms":120_000}}});
-                    let output = common::mcp_request(child, &request);
-                    let response: serde_json::Value =
-                        serde_json::from_slice(&output.stdout).unwrap();
-                    assert_eq!(response["result"]["isError"], false, "{response}");
-                    output
                 }
             };
             assert!(output.status.success(), "{name} {interface}: {output:?}");

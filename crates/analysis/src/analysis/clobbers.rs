@@ -120,6 +120,16 @@ impl State {
         }
     }
 
+    /// The amount `constant` moves an address by, which wraps at 32 bits
+    /// where registers are that wide.
+    fn signed(&self, constant: u64) -> i64 {
+        if self.narrow != 0 {
+            i64::from(constant as u32 as i32)
+        } else {
+            constant as i64
+        }
+    }
+
     fn value(&self, expr: &Expr) -> Value {
         self.class(expr).0
     }
@@ -263,6 +273,16 @@ impl State {
                         return (Value::Frame(offset), false);
                     }
                 }
+                // Aligning an address moves it down, to a multiple of what
+                // both the mask and the stack pointer on entry are.
+                if *op == BinOp::And
+                    && let (Value::Beneath(top), Value::Constant(mask))
+                    | (Value::Constant(mask), Value::Beneath(top)) = (left.0, right.0)
+                    && self.signed(mask) < 0
+                {
+                    let step = 1i64 << mask.trailing_zeros().min(self.alignment.trailing_zeros());
+                    return (Value::Beneath(top.div_euclid(step) * step), false);
+                }
                 let bits = |value| match value {
                     (_, true) | (Value::Frame(_) | Value::Beneath(_) | Value::Tagged(..), _) => {
                         u64::MAX
@@ -344,22 +364,19 @@ impl State {
                     }
                     (BinOp::Add, Value::Frame(at), Value::Constant(delta))
                     | (BinOp::Add, Value::Constant(delta), Value::Frame(at)) => {
-                        return (Value::Frame(at.wrapping_add(delta as i64)), false);
+                        return (Value::Frame(at.wrapping_add(self.signed(delta))), false);
                     }
                     (BinOp::Sub, Value::Frame(at), Value::Constant(delta)) => {
-                        return (Value::Frame(at.wrapping_sub(delta as i64)), false);
+                        return (Value::Frame(at.wrapping_sub(self.signed(delta))), false);
                     }
-                    // Moved down, an address at or below an offset stays so.
+                    // Moved by a constant, an address at or below an offset
+                    // is at or below the offset moved as far.
                     (BinOp::Add, Value::Beneath(top), Value::Constant(delta))
-                    | (BinOp::Add, Value::Constant(delta), Value::Beneath(top))
-                        if (delta as i64) <= 0 =>
-                    {
-                        return (Value::Beneath(top.wrapping_add(delta as i64)), false);
+                    | (BinOp::Add, Value::Constant(delta), Value::Beneath(top)) => {
+                        return (Value::Beneath(top.wrapping_add(self.signed(delta))), false);
                     }
-                    (BinOp::Sub, Value::Beneath(top), Value::Constant(delta))
-                        if (delta as i64) >= 0 =>
-                    {
-                        return (Value::Beneath(top.wrapping_sub(delta as i64)), false);
+                    (BinOp::Sub, Value::Beneath(top), Value::Constant(delta)) => {
+                        return (Value::Beneath(top.wrapping_sub(self.signed(delta))), false);
                     }
                     _ => {}
                 }
@@ -398,7 +415,9 @@ impl State {
         }
     }
 
-    fn join(&mut self, other: &State) -> bool {
+    /// What holds here or in `other`, which comes `again` when it comes
+    /// back from a block reached through this one, as around a loop.
+    fn join(&mut self, other: &State, again: bool) -> bool {
         let mut changed = false;
         // A frame address held on one way in only is no longer followed; a
         // register keeps one computed from it as such, other storage not.
@@ -414,9 +433,21 @@ impl State {
             let bounded = match (*held, *incoming) {
                 (Value::Beneath(a), Value::Beneath(b) | Value::Frame(b))
                 | (Value::Frame(a), Value::Beneath(b)) => Some(a.max(b)),
-                (Value::Frame(a), Value::Frame(b)) if index != sp && b < a => Some(a),
+                (Value::Frame(a), Value::Frame(b)) if index == sp || b < a => Some(a.max(b)),
                 _ => None,
             };
+            // An address a loop moves up has no bound, but like one plus an
+            // unknown index stays in the object it started in.
+            let rises = matches!(
+                (*held, bounded),
+                (Value::Frame(at) | Value::Beneath(at), Some(top)) if top > at
+            );
+            if again && rises {
+                unfollowed.push(*held);
+                *held = Value::Other;
+                changed = true;
+                continue;
+            }
             if let Some(top) = bounded {
                 let joined = Value::Beneath(top);
                 if *held != joined {
@@ -673,7 +704,7 @@ impl State {
                 },
                 Value::Frame(top) | Value::Beneath(top),
             ) if dest.index == self.sp
-                && !matches!(computed, Value::Frame(_))
+                && !matches!(computed, Value::Frame(_) | Value::Beneath(_))
                 && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.sp) =>
             {
                 Some(Value::Beneath(top))
@@ -764,18 +795,20 @@ pub(crate) fn clobbers(blocks: &[Block], convention: Convention, sp: u16) -> Opt
     clobbers_knowing(blocks, convention, sp, &|_| None)
 }
 
-/// Joins `state` into what holds on entry to the block at `target`, queueing
-/// the block when that grows; None when no block starts there.
+/// Joins `state`, which leaves the block `from`, into what holds on entry to
+/// the block at `target`, queueing the block when that grows; None when no
+/// block starts there.
 fn enter(
     starts: &rustc_hash::FxHashMap<u64, usize>,
     entry_states: &mut [Option<State>],
     pending: &mut std::collections::BTreeSet<usize>,
+    from: usize,
     target: u64,
     state: &State,
 ) -> Option<()> {
     let target = *starts.get(&target)?;
     let grew = match &mut entry_states[target] {
-        Some(known) => known.join(state),
+        Some(known) => known.join(state, target <= from),
         none => {
             *none = Some(state.clone());
             true
@@ -836,6 +869,18 @@ pub(crate) fn clobbers_knowing(
                     ..
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
                 Stmt::Assign { dest, value, .. } => state.assign(*dest, value),
+                // Touching a page of the stack stores what it already holds.
+                Stmt::Store {
+                    addr,
+                    value:
+                        Expr::Load {
+                            addr: from,
+                            width: read,
+                            ..
+                        },
+                    width,
+                    ..
+                } if from.as_ref() == addr && read == width => {}
                 Stmt::Store {
                     addr, value, width, ..
                 } => {
@@ -866,20 +911,41 @@ pub(crate) fn clobbers_knowing(
                     }
                 }
                 Stmt::Brif { target, .. } | Stmt::BrifFlags { target, .. } => {
-                    enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
+                    enter(
+                        &starts,
+                        &mut entry_states,
+                        &mut pending,
+                        index,
+                        *target,
+                        &state,
+                    )?;
                 }
                 Stmt::Br {
                     target: Some(target),
                     ..
                 } => {
-                    enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
+                    enter(
+                        &starts,
+                        &mut entry_states,
+                        &mut pending,
+                        index,
+                        *target,
+                        &state,
+                    )?;
                     block_terminated = true;
                     break;
                 }
                 Stmt::Switch { cases, default, .. } => {
                     let targets = cases.iter().map(|(_, target)| target).chain(default);
                     for target in targets {
-                        enter(&starts, &mut entry_states, &mut pending, *target, &state)?;
+                        enter(
+                            &starts,
+                            &mut entry_states,
+                            &mut pending,
+                            index,
+                            *target,
+                            &state,
+                        )?;
                     }
                     block_terminated = true;
                     break;
@@ -911,7 +977,14 @@ pub(crate) fn clobbers_knowing(
             let Some(next) = blocks.get(index + 1) else {
                 return None;
             };
-            enter(&starts, &mut entry_states, &mut pending, next.start, &state)?;
+            enter(
+                &starts,
+                &mut entry_states,
+                &mut pending,
+                index,
+                next.start,
+                &state,
+            )?;
         }
     }
     for register in convention.fixed() {

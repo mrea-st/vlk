@@ -482,3 +482,64 @@ fn a_stack_pointer_set_from_a_narrow_copy_moves_by_its_displacement() {
         ir.render()
     );
 }
+
+/// `push ebp; mov ebp, esp`, a local whose address leaves the function,
+/// `mov esp, ebp; pop ebp`.
+#[test]
+fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
+    const ESP: u16 = 4;
+    const EBP: u16 = 5;
+    let word = |expr| Expr::bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let at = |base: u16, offset: i64| {
+        word(Expr::bin(
+            BinOp::Add,
+            Expr::reg(base, 64),
+            Expr::Const(offset as u64),
+        ))
+    };
+    let assign = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
+    let store = |addr, value| Stmt::Store {
+        addr,
+        value,
+        width: 4,
+        at: None,
+    };
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::I386,
+        vec![
+            assign(ESP, at(ESP, -4)),
+            store(Expr::reg(ESP, 64), Expr::reg(EBP, 64)),
+            assign(EBP, Expr::reg(ESP, 64)),
+            assign(ESP, at(ESP, -8)),
+            // The address of the local at -4(%ebp) goes to memory elsewhere.
+            store(at(EBP, -4), Expr::Const(5)),
+            store(Expr::Const(0x4000), at(EBP, -4)),
+            assign(0, load(at(EBP, -4))),
+            assign(ESP, Expr::reg(EBP, 64)),
+            assign(EBP, load(Expr::reg(ESP, 64))),
+            assign(ESP, at(ESP, 4)),
+            Stmt::Ret {
+                value: Expr::reg(0, 64),
+                at: None,
+            },
+        ],
+    );
+    super::settle_i386(&mut ir);
+    assert!(
+        !ir.blocks[0]
+            .stmts
+            .iter()
+            .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, EBP)),
+        "{}",
+        ir.render()
+    );
+}

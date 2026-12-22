@@ -38,8 +38,7 @@ unsigned long greet(const char *who) {
 -- decompile
 /* vlk pseudo-C: _name_of @ 0x4c */
 char *name_of(unsigned char index) {
-    uint8_t v1 = index * 0xab >> 9;
-    return (char *)names[index - ((uint32_t)v1 + (v1 << 1)) & 0xff];
+    return (char *)names[index - (uint32_t)(index * 0xab >> 9) * 3 & 0xff];
 }
 
 == 0x74 _narrow_sum

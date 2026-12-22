@@ -18,7 +18,7 @@ int add3(int a, int b, int c) {
 -- decompile
 /* vlk pseudo-C: scale @ 0x180001010 */
 int scale(int x) {
-    return (uint32_t)x * 8 - x + 3;
+    return (uint32_t)x * 7 + 3;
 }
 
 == 0x180001020 pick

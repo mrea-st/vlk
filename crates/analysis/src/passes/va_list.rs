@@ -9,6 +9,8 @@ use vlk_ir::ir::va_list::{Arg, Descriptor, Start};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, MachineInstruction, RegRef, Stmt};
 use vlk_types::types::{CType, Convention};
 
+mod region;
+
 const TOP: u16 = u16::MAX;
 const STACK: u16 = u16::MAX - 1;
 /// A value the entry blocks compute from memory outside the frame.
@@ -150,18 +152,23 @@ impl List {
     /// The address of the next argument in the overflow area, and the
     /// overflow pointer past it.
     fn overflow(&self) -> (Expr, Expr) {
+        self.overflow_from(Expr::reg(STACK, 64))
+    }
+
+    /// The same where the overflow pointer is `stack`.
+    fn overflow_from(&self, stack: Expr) -> (Expr, Expr) {
         let descriptor = self.layout.descriptor();
         let (size, alignment) = self.stack_slot();
         let argument = match alignment {
             Some(alignment) => Expr::bin(
                 BinOp::And,
-                add(Expr::reg(STACK, 64), Expr::Const(alignment as u64 - 1)),
+                add(stack, Expr::Const(alignment as u64 - 1)),
                 Expr::Const(
                     !(alignment as u64 - 1)
                         & vlk_ir::ir::semantics::mask(u32::from(descriptor.pointer) * 8),
                 ),
             ),
-            None => Expr::reg(STACK, 64),
+            None => stack,
         };
         let next = add(argument.clone(), Expr::Const(size as u64));
         (argument, next)
@@ -617,15 +624,9 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts) -> Option<()> {
     if matches!(layout, Layout::PowerPc) {
         join_word_pairs(&mut candidate, sp, &mut used);
     }
-    let saves = crate::analysis::variadic::register_saves(&candidate);
-    if !matches!(layout, Layout::Apple) && saves.is_none() {
-        return None;
-    }
-    let init_blocks = if saves.as_ref().is_some_and(|saves| saves.guard) {
-        3
-    } else {
-        1
-    };
+    let guarded =
+        crate::analysis::variadic::register_saves(&candidate).is_some_and(|saves| saves.guard);
+    let init_blocks = if guarded { 3 } else { 1 };
     let predecessors = vlk_ir::ir::cfg::predecessor_counts(&candidate);
     if predecessors
         .get(&candidate.blocks[0].start)
@@ -646,104 +647,531 @@ fn recover_unchecked(ir: &mut FunctionIr, facts: &Facts) -> Option<()> {
     {
         return None;
     }
-    let initial = initial_state(ir, &candidate, layout, sp, init_blocks)?;
-    let incoming = address(sp, layout.incoming(ir.params.len() as i64));
-    for (&(stack, width), value) in &initial.memory {
-        if width != layout.descriptor().pointer || *value != incoming {
+    let mut candidates = vec![candidate];
+    if init_blocks == 1 && matches!(layout, Layout::Apple | Layout::Pointer { .. }) {
+        // Where the registers have a save area of their own, only its
+        // declaration marks a function variadic.
+        let declared = facts.declared_variadic
+            || ir.variadic
+                && crate::analysis::variadic::argument_save_area(ir.convention).is_some();
+        let saved = declared
+            .then(|| read_registers_from_saves(&candidates[0], layout, sp, &mut used))
+            .flatten();
+        let whole = saved.as_ref().unwrap_or(&candidates[0]);
+        let split = split_setups(whole, layout, declared, sp, &mut used);
+        candidates.extend(split);
+    }
+    for (way, candidate) in candidates.iter().enumerate() {
+        let saves = crate::analysis::variadic::register_saves(candidate);
+        if !matches!(layout, Layout::Apple) && saves.is_none() {
             continue;
         }
-        let Some(base) = stack.checked_sub(layout.descriptor().stack) else {
+        let Some(initial) = initial_state(ir, candidate, layout, sp, init_blocks) else {
             continue;
         };
-        // Keep every subsequent field and extent calculation in range.
-        if base.checked_add(32).is_none() {
-            continue;
+        let incoming = address(sp, layout.incoming(ir.params.len() as i64));
+        for (&(stack, width), value) in &initial.memory {
+            if width != layout.descriptor().pointer || *value != incoming {
+                continue;
+            }
+            let Some(base) = stack.checked_sub(layout.descriptor().stack) else {
+                continue;
+            };
+            // Keep every subsequent field and extent calculation in range.
+            if base.checked_add(32).is_none() {
+                continue;
+            }
+            // The classes of argument one list may hand out.
+            let class = |floating, pair| List {
+                floating,
+                pair,
+                layout,
+                base,
+                sp,
+                named: ir.params.len() as i64,
+            };
+            let list = class(false, false);
+            let mut classes = vec![class(false, false), class(true, false)];
+            if matches!(layout, Layout::PowerPc) {
+                classes.push(class(false, true));
+            }
+            let Some(areas) = initial_areas(candidate, &initial, &list) else {
+                continue;
+            };
+            let Some(start) = start(candidate, &list, saves.as_ref(), areas) else {
+                continue;
+            };
+            let frame = setup_frame(&initial, &list);
+            // One read at a time first; then those of a turn together.
+            for together in [false, true] {
+                let mut rewritten = candidate.clone();
+                read_from_list(&mut rewritten, &list);
+                let mut fresh = used.clone();
+                let mut count = 0;
+                while together && region::recover(&mut rewritten, &classes, init_blocks, &mut fresh)
+                {
+                    count += 1;
+                }
+                while (init_blocks - 1..rewritten.blocks.len()).any(|start| {
+                    classes.iter().any(|list| {
+                        recover_access(
+                            &mut rewritten,
+                            list,
+                            (init_blocks, start),
+                            &frame,
+                            &mut fresh,
+                        )
+                    })
+                }) {
+                    count += 1;
+                }
+                // An access in the setup's last block moves the saves after it.
+                let moved = crate::analysis::variadic::register_saves(&rewritten);
+                if count == 0
+                    || saves.is_some() != moved.is_some()
+                    || !place_start(
+                        &mut rewritten,
+                        &list,
+                        moved.as_ref(),
+                        init_blocks,
+                        start.clone(),
+                    )
+                {
+                    continue;
+                }
+                super::dce::dce_flow(&mut rewritten);
+                let saved_ranges: Vec<_> = saves
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|saves| &saves.stores)
+                    .filter_map(|(block, position)| {
+                        match &candidate.blocks[*block].stmts[*position] {
+                            Stmt::Store { addr, width, .. } => {
+                                slot(addr, sp).map(|offset| (offset, *width))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                // A slot that holds the address of the list or of the saves, as
+                // unoptimized code keeps one, goes when nothing reads it.
+                let mut addressed = saved_ranges.clone();
+                addressed
+                    .extend(u8::try_from(layout.descriptor().size).map(|size| (list.base, size)));
+                drop_unused_addresses(&mut rewritten, sp, &addressed);
+                // Nothing but the list's own statements may still observe the
+                // saved registers, the list or its address.
+                if rewritten
+                    .blocks
+                    .iter()
+                    .flat_map(|block| &block.stmts)
+                    .filter(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt))
+                    .any(|stmt| {
+                        stmt.operands().into_iter().any(|expr| {
+                            references_ranges(expr, sp, &saved_ranges) || mentions_list(expr, &list)
+                        })
+                    })
+                {
+                    continue;
+                }
+                if way > 0 {
+                    let rest = rewritten.blocks.remove(1);
+                    rewritten.blocks[0].stmts.extend(rest.stmts);
+                }
+                sign_unextended_arguments(&mut rewritten);
+                *ir = rewritten;
+                return Some(());
+            }
         }
-        // The classes of argument one list may hand out.
-        let class = |floating, pair| List {
-            floating,
-            pair,
-            layout,
-            base,
-            sp,
-            named: ir.params.len() as i64,
+    }
+    None
+}
+
+/// Where a value `width` bytes wide lies in a slot of `size` bytes.
+fn padding(size: i64, width: u8, big_endian: bool) -> i64 {
+    if big_endian {
+        (size - i64::from(width)).max(0)
+    } else {
+        0
+    }
+}
+
+/// `ir` with each register past its parameters saved on entry and read from
+/// there. A compiler that sees which arguments a function takes reads them
+/// where they arrive, and then drops the saves nothing reads. None unless it
+/// reads the first few of these registers, writes none of them, and uses
+/// their save area for nothing else.
+fn read_registers_from_saves(
+    ir: &FunctionIr,
+    layout: Layout,
+    sp: u16,
+    used: &mut FxHashSet<u16>,
+) -> Option<FunctionIr> {
+    let Layout::Pointer { area, word: 8 } = layout else {
+        return None;
+    };
+    let named = ir.params.len();
+    let registers = ir.convention.arguments().get(named..)?;
+    let saves: Vec<Stmt> = (named as i64..)
+        .zip(registers)
+        .map(|(position, register)| set_slot(area + 8 * position, Expr::reg(*register, 64), 8, sp))
+        .collect();
+    let saves_register = |stmt: &Stmt| {
+        saves.iter().position(|save| {
+            matches!(stmt, Stmt::Store { width: 8, .. })
+                && save.operands().into_iter().eq(stmt.operands())
+        })
+    };
+    let slots: Vec<(i64, u8)> = (0..registers.len() as i64)
+        .map(|position| (area + 8 * (named as i64 + position), 8))
+        .collect();
+    let mut rest = ir.clone();
+    let mut kept = Vec::new();
+    rest.blocks[0].stmts.retain(|stmt| {
+        let save = saves_register(stmt);
+        kept.extend(save.map(|position| (slots[position].0, registers[position])));
+        save.is_none()
+    });
+    for stmt in rest.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for expr in stmt.operands_mut() {
+            read_kept_registers(expr, &kept, ir.big_endian, sp);
+        }
+    }
+    if rest
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            registers
+                .iter()
+                .any(|register| vlk_ir::ir::visit::statement_writes_register(stmt, *register))
+                || stmt.operands().into_iter().any(|expr| {
+                    references_ranges(expr, sp, &slots) || reads_slots(expr, sp, &slots)
+                })
+        })
+    {
+        return None;
+    }
+    let bits = used_bits(&rest);
+    let read = registers
+        .iter()
+        .take_while(|register| bits.contains_key(register))
+        .count();
+    if read == 0
+        || registers[read..]
+            .iter()
+            .any(|register| bits.contains_key(register))
+    {
+        return None;
+    }
+    let mut entry = saves;
+    let mut values = Vec::new();
+    for (register, (at, _)) in registers[..read].iter().zip(slots) {
+        let width = if bits[register] >> 32 == 0 { 4 } else { 8 };
+        let value = fresh_register(used)?;
+        entry.push(Stmt::Assign {
+            dest: RegRef {
+                index: value,
+                width: 64,
+            },
+            value: Expr::Load {
+                addr: Box::new(address(sp, at + padding(8, width, ir.big_endian))),
+                width,
+                signed: false,
+            },
+            at: None,
+        });
+        values.push((*register, value));
+    }
+    for stmt in rest.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        for expr in stmt.operands_mut() {
+            rename_reads(expr, &values);
+        }
+    }
+    rest.blocks[0].stmts.splice(0..0, entry);
+    Some(rest)
+}
+
+/// Reads the registers `kept` holds the slots of in place of their slots.
+fn read_kept_registers(expr: &mut Expr, kept: &[(i64, u16)], big_endian: bool, sp: u16) {
+    if let Expr::Load {
+        addr,
+        width: width @ (4 | 8),
+        signed,
+    } = expr
+        && let Some(offset) = slot(addr, sp)
+        && let Some((_, register)) = kept
+            .iter()
+            .find(|(at, _)| at + padding(8, *width, big_endian) == offset)
+    {
+        let value = Expr::reg(*register, *width * 8);
+        *expr = if *signed {
+            Expr::SignExtend {
+                value: Box::new(value),
+                width: *width,
+            }
+        } else {
+            value
         };
-        let list = class(false, false);
-        let mut classes = vec![class(false, false), class(true, false)];
-        if matches!(layout, Layout::PowerPc) {
-            classes.push(class(false, true));
+        return;
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        read_kept_registers(child, kept, big_endian, sp);
+    }
+}
+
+fn rename_reads(expr: &mut Expr, names: &[(u16, u16)]) {
+    if let Expr::Reg { index, .. } = expr
+        && let Some((_, name)) = names.iter().find(|(register, _)| register == index)
+    {
+        *index = *name;
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        rename_reads(child, names);
+    }
+}
+
+/// `ir` for each slot its first block may keep a pointer list in, where that
+/// block also reads arguments: the setup ends before the first of them, and
+/// the rest of the block, on its own, finds the argument at `first` through
+/// the slot. A slot the compiler only set past the arguments it had read is
+/// set to the first one there, which nothing could tell from what it held.
+fn split_setups(
+    ir: &FunctionIr,
+    layout: Layout,
+    declared: bool,
+    sp: u16,
+    used: &mut FxHashSet<u16>,
+) -> Vec<FunctionIr> {
+    let descriptor = layout.descriptor();
+    let pointer = descriptor.pointer;
+    let step = descriptor.stack_slots[0].0;
+    let first = layout.incoming(ir.params.len() as i64);
+    let stmts = &ir.blocks[0].stmts;
+    let initial = |stmt: &Stmt, at: i64| {
+        matches!(stmt, Stmt::Store { addr, value, width, .. }
+            if *width == pointer && slot(addr, sp) == Some(at) && slot(value, sp) == Some(first))
+    };
+    let Some(from) = stmts.iter().position(|stmt| match stmt {
+        Stmt::Assign { value, .. } => {
+            slot(value, sp).is_none() && mentions_arguments(value, first, sp)
         }
-        let Some(areas) = initial_areas(&candidate, &initial, &list) else {
-            continue;
-        };
-        let Some(start) = start(&candidate, &list, saves.as_ref(), areas) else {
-            continue;
-        };
-        let frame = setup_frame(&initial, &list);
-        let mut rewritten = candidate.clone();
-        read_from_list(&mut rewritten, &list);
-        let mut fresh = used.clone();
-        let mut count = 0;
-        while (init_blocks - 1..rewritten.blocks.len()).any(|start| {
-            classes.iter().any(|list| {
-                recover_access(
-                    &mut rewritten,
-                    list,
-                    (init_blocks, start),
-                    &frame,
-                    &mut fresh,
-                )
-            })
-        }) {
-            count += 1;
+        Stmt::Store { value, .. } => {
+            slot(value, sp) != Some(first) && mentions_arguments(value, first, sp)
         }
-        // An access in the setup's last block moves the saves after it.
-        let moved = crate::analysis::variadic::register_saves(&rewritten);
-        if count == 0
-            || saves.is_some() != moved.is_some()
-            || !place_start(&mut rewritten, &list, moved.as_ref(), init_blocks, start)
-        {
-            continue;
-        }
-        super::dce::dce_flow(&mut rewritten);
-        let saved_ranges: Vec<_> = saves
-            .as_ref()
+        stmt => stmt
+            .operands()
             .into_iter()
-            .flat_map(|saves| &saves.stores)
-            .filter_map(
-                |(block, position)| match &candidate.blocks[*block].stmts[*position] {
-                    Stmt::Store { addr, width, .. } => {
-                        slot(addr, sp).map(|offset| (offset, *width))
-                    }
-                    _ => None,
-                },
-            )
-            .collect();
-        // A slot that holds the address of the list or of the saves, as
-        // unoptimized code keeps one, goes when nothing reads it.
-        let mut addressed = saved_ranges.clone();
-        addressed.extend(u8::try_from(layout.descriptor().size).map(|size| (list.base, size)));
-        drop_unused_addresses(&mut rewritten, sp, &addressed);
-        // Nothing but the list's own statements may still observe the
-        // saved registers, the list or its address.
-        if rewritten
+            .any(|expr| mentions_arguments(expr, first, sp)),
+    }) else {
+        return Vec::new();
+    };
+    let starts: FxHashSet<u64> = ir.blocks.iter().map(|block| block.start).collect();
+    let Some(start) = (ir.blocks[0].start..).find(|start| !starts.contains(start)) else {
+        return Vec::new();
+    };
+    let mut slots: Vec<i64> = stmts[from..]
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Store { addr, width, .. } if *width == pointer => {
+                slot(addr, sp).filter(|at| *at <= -i64::from(pointer))
+            }
+            _ => None,
+        })
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let mut found = Vec::new();
+    for at in slots {
+        let set = stmts[..from].iter().rev().find(|stmt| {
+            matches!(stmt, Stmt::Store { addr, width, .. }
+            if slot(addr, sp).is_none_or(|start| {
+                start < at + i64::from(pointer) && start + i64::from(*width) > at
+            }))
+        });
+        if set.is_some_and(|stmt| !initial(stmt, at)) {
+            continue;
+        }
+        let Some(list) = fresh_register(used) else {
+            break;
+        };
+        let mut split = ir.clone();
+        let rest = split.blocks[0].stmts.split_off(from);
+        if set.is_none() {
+            split.blocks[0]
+                .stmts
+                .push(set_slot(at, address(sp, first), pointer, sp));
+        }
+        split
+            .blocks
+            .insert(1, vlk_ir::ir::Block { start, stmts: rest });
+        read_arguments_from(&mut split, list, at, (pointer, first), sp);
+        found.push(split);
+    }
+    // Where the compiler kept no slot, one below the frame takes a list that
+    // each read moves past its argument.
+    if declared && let Some(reads) = reads_in_order(ir, from, (step, first), sp) {
+        let lowest = ir
             .blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .filter(|stmt| !vlk_ir::ir::va_list::is_list_access(stmt))
-            .any(|stmt| {
-                stmt.operands().into_iter().any(|expr| {
-                    references_ranges(expr, sp, &saved_ranges) || mentions_list(expr, &list)
-                })
-            })
+            .flat_map(Stmt::operands)
+            .filter_map(|expr| lowest_slot(expr, sp))
+            .fold(0, i64::min);
+        if let Some(at) = lowest.checked_sub(8).map(|at| at & !7)
+            && let Some(list) = fresh_register(used)
         {
-            continue;
+            let mut split = ir.clone();
+            let mut rest = split.blocks[0].stmts.split_off(from);
+            for (count, position) in reads.iter().enumerate().rev() {
+                let next = first + step * (count as i64 + 1);
+                rest.insert(
+                    position - from,
+                    set_slot(at, address(sp, next), pointer, sp),
+                );
+            }
+            split.blocks[0]
+                .stmts
+                .push(set_slot(at, address(sp, first), pointer, sp));
+            split
+                .blocks
+                .insert(1, vlk_ir::ir::Block { start, stmts: rest });
+            read_arguments_from(&mut split, list, at, (pointer, first), sp);
+            found.push(split);
         }
-        sign_unextended_arguments(&mut rewritten);
-        *ir = rewritten;
-        return Some(());
     }
-    None
+    found
+}
+
+fn set_slot(at: i64, value: Expr, width: u8, sp: u16) -> Stmt {
+    Stmt::Store {
+        addr: address(sp, at),
+        value,
+        width,
+        at: None,
+    }
+}
+
+/// Where the first block, from `from` on, reads the arguments from `first`
+/// on, each `step` bytes past the last, once and in order; none when
+/// anything else in the function uses their addresses.
+fn reads_in_order(
+    ir: &FunctionIr,
+    from: usize,
+    (step, first): (i64, i64),
+    sp: u16,
+) -> Option<Vec<usize>> {
+    fn collect(expr: &Expr, first: i64, sp: u16, found: &mut Vec<Option<(i64, u8)>>) {
+        if let Expr::Load { addr, width, .. } = expr
+            && let Some(offset) = slot(addr, sp)
+        {
+            if offset >= first {
+                found.push(Some((offset, *width)));
+            }
+            return;
+        }
+        if mentions_arguments(expr, first, sp) && slot(expr, sp).is_some() {
+            found.push(None);
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            collect(child, first, sp, found);
+        }
+    }
+    let mut reads = Vec::new();
+    for (block, contents) in ir.blocks.iter().enumerate() {
+        for (position, stmt) in contents.stmts.iter().enumerate() {
+            if block == 0 && position < from {
+                continue;
+            }
+            let mut found = Vec::new();
+            for expr in stmt.operands() {
+                collect(expr, first, sp, &mut found);
+            }
+            match found.as_slice() {
+                [] => {}
+                [Some((offset, width))]
+                    if block == 0
+                        && i64::from(*width) <= step
+                        && *offset
+                            == first
+                                + step * reads.len() as i64
+                                + padding(step, *width, ir.big_endian) =>
+                {
+                    reads.push(position);
+                }
+                _ => return None,
+            }
+        }
+    }
+    (!reads.is_empty()).then_some(reads)
+}
+
+fn lowest_slot(expr: &Expr, sp: u16) -> Option<i64> {
+    slot(expr, sp).or_else(|| {
+        vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .filter_map(|expr| lowest_slot(expr, sp))
+            .min()
+    })
+}
+
+/// Reads the pointer from its slot at `at` where the second block begins,
+/// and gives the addresses of arguments from there on as so far past it.
+fn read_arguments_from(
+    ir: &mut FunctionIr,
+    list: u16,
+    at: i64,
+    (pointer, first): (u8, i64),
+    sp: u16,
+) {
+    for stmt in ir.blocks[1..].iter_mut().flat_map(|block| &mut block.stmts) {
+        for expr in stmt.operands_mut() {
+            find_arguments_from(expr, list, first, sp);
+        }
+    }
+    ir.blocks[1].stmts.insert(
+        0,
+        Stmt::Assign {
+            dest: RegRef {
+                index: list,
+                width: 64,
+            },
+            value: Expr::Load {
+                addr: Box::new(address(sp, at)),
+                width: pointer,
+                signed: false,
+            },
+            at: None,
+        },
+    );
+}
+
+fn mentions_arguments(expr: &Expr, first: i64, sp: u16) -> bool {
+    match slot(expr, sp) {
+        Some(offset) => offset >= first,
+        None => vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .any(|expr| mentions_arguments(expr, first, sp)),
+    }
+}
+
+/// Reads the addresses from `first` past `sp` on as so far past `register`.
+fn find_arguments_from(expr: &mut Expr, register: u16, first: i64, sp: u16) {
+    match slot(expr, sp) {
+        Some(offset) if offset >= first => {
+            let start = Expr::reg(register, 64);
+            *expr = match offset - first {
+                0 => start,
+                past => add(start, Expr::Const(past as u64)),
+            };
+        }
+        Some(_) => {}
+        None => {
+            for child in vlk_ir::ir::visit::children_mut(expr) {
+                find_arguments_from(child, register, first, sp);
+            }
+        }
+    }
 }
 
 /// The register a recovered argument is read into: one the function does
@@ -2031,12 +2459,9 @@ fn step_held(stmt: &Stmt, list: &List, addressed: bool, known: &mut Known) {
     }
 }
 
-/// Reads each field of the list from the list where a register holds it, as
-/// optimized code keeps fields in registers over several arguments: every
-/// access then reads and writes the list alone.
-fn read_from_list(ir: &mut FunctionIr, list: &List) {
-    let addressed = ir
-        .blocks
+/// Whether a store whose address does not say so may reach the list.
+fn list_reached(ir: &FunctionIr, list: &List) -> bool {
+    ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .any(|stmt| match stmt {
@@ -2050,7 +2475,14 @@ fn read_from_list(ir: &mut FunctionIr, list: &List) {
                 .operands()
                 .into_iter()
                 .any(|expr| takes_address(expr, list)),
-        });
+        })
+}
+
+/// Reads each field of the list from the list where a register holds it, as
+/// optimized code keeps fields in registers over several arguments: every
+/// access then reads and writes the list alone.
+fn read_from_list(ir: &mut FunctionIr, list: &List) {
+    let addressed = list_reached(ir, list);
     let entry = vlk_ir::ir::cfg::forward_meet(
         &ir.blocks,
         &vlk_ir::ir::cfg::all_successors(ir),

@@ -6,7 +6,6 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S3 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint64_t f_10; };
 struct state_fill_s2 { uint8_t *f_0; uint32_t f_8; };
 
 #ifndef VLK_ADD_LANES32
@@ -142,6 +141,13 @@ int state_step(struct state *s, int flush) {
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x2102dc */
 struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct stream {
+    __attribute__((aligned(8))) unsigned char *next;
+    unsigned int avail;
+    uint8_t gap_0xc[0x4];
+    struct state *state;
+    long total;
+};
 struct state {
     __attribute__((aligned(8))) struct stream *owner;
     unsigned char *window;
@@ -156,18 +162,11 @@ struct state {
     uint8_t gap_0x6c[0x4];
     long start;
 };
-struct stream {
-    __attribute__((aligned(8))) unsigned char *next;
-    unsigned int avail;
-    uint8_t gap_0xc[0x4];
-    struct state *state;
-    long total;
-};
 int stream_run(struct stream *strm, int flush) {
-    struct S3 *v1 = (struct S3 *)strm->state;
-    if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
+    struct state *v1 = strm->state;
+    if (v1 != 0 && v1->owner == strm) {
         int32_t v3 = state_step(v1, flush);
-        strm->total += v1->f_10;
+        strm->total += v1->pending;
         return v3;
     }
     return -2;

@@ -186,27 +186,6 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
         serde_json::from_str::<Value>(&outcome.output).expect("JavaScript exploration JSON"),
         cli
     );
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("exploration MCP starts");
-    let output = common::mcp_request(
-        child,
-        &json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_explore","arguments":{"path":path,"start":"main","options":setup}}}),
-    );
-    let response: Value = serde_json::from_slice(&output.stdout).expect("exploration MCP JSON");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert_eq!(
-        serde_json::from_str::<Value>(
-            response["result"]["content"][0]["text"]
-                .as_str()
-                .expect("exploration report")
-        )
-        .expect("exploration report JSON"),
-        cli
-    );
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         use std::io::Write;
@@ -230,7 +209,6 @@ fn raw_assembly_discovers_call_only_helper_and_explores_stdin() {
 
 #[test]
 fn raw_syscall_interfaces_capture_the_same_output() {
-    use std::process::Stdio;
     let engine = vlk::script::Engine::new().expect("JavaScript engine starts");
     for arch in ["x86_64", "i386", "aarch64"] {
         let path = fixtures().join(format!("{arch}.elf"));
@@ -255,25 +233,6 @@ fn raw_syscall_interfaces_capture_the_same_output() {
             assert!(result.error.is_none(), "{:?}", result.error);
             assert_eq!(
                 serde_json::from_str::<Value>(&result.output).expect("JavaScript JSON"),
-                cli
-            );
-            let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--mcp")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("MCP starts");
-            let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_emulate","arguments":{"path":path,"start":start,"options":options}}});
-            let output = common::mcp_request(child, &request);
-            let response: Value = serde_json::from_slice(&output.stdout).expect("MCP JSON");
-            assert_eq!(response["result"]["isError"], false, "{response}");
-            assert_eq!(
-                serde_json::from_str::<Value>(
-                    response["result"]["content"][0]["text"]
-                        .as_str()
-                        .expect("MCP report")
-                )
-                .expect("report JSON"),
                 cli
             );
         }

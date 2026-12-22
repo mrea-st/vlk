@@ -1168,3 +1168,216 @@ fn every_target_reads_and_writes_memory_as_the_source_says() {
     });
     assert_checked(checked, &[(Isa::I386, false)]);
 }
+
+/// Functions of a source printed together as one program, and calls whose
+/// results the program must give as the source, compiled beside it, does.
+struct Program {
+    source: &'static str,
+    text: &'static str,
+    /// The functions printed: those the calls reach. The ones left out read
+    /// a table of functions at its address in the image.
+    functions: &'static [&'static str],
+    /// The function called, and its arguments in each call.
+    calls: &'static [(&'static str, &'static [&'static str])],
+    /// The code keeps addresses of its own frame in integers of the target's
+    /// width, which on a 32-bit target do not hold an address of this host.
+    takes_addresses: bool,
+}
+
+/// Builds whose program does not do what the source does: its first function,
+/// the builds and the reason. One that comes right fails the test until it is
+/// taken out.
+const KNOWN: &[(&str, &[&str], &str)] = &[
+    (
+        "sum_varargs",
+        &[
+            "compilers/calls.gcc12.elf",
+            "compilers/calls.gcc14.elf",
+            "compilers/calls.gcc15.elf",
+            "metrics/calls.win64.O0.debug.dll",
+            "metrics/calls.win64.O2.debug.dll",
+            "powerpc64/calls.O2.elf",
+        ],
+        "the arguments are read through the machine's stack, not by va_arg",
+    ),
+    (
+        "sum_varargs",
+        &[
+            "mips64/calls.O2.nodebug.elf",
+            "mips64be/calls.O2.nodebug.elf",
+            "mips64r6/calls.O2.nodebug.elf",
+            "mips64r6be/calls.O2.nodebug.elf",
+            "powerpc64/calls.O2.nodebug.elf",
+            "riscv64/calls.O2.nodebug.elf",
+        ],
+        "without debug information the function is printed without `...`",
+    ),
+];
+
+const PROGRAMS: &[Program] = &[
+    Program {
+        source: "calls",
+        text: include_str!("cases/c/calls.c"),
+        functions: &[
+            "twice",
+            "square",
+            "apply_pointer",
+            "factorial",
+            "is_even",
+            "is_odd",
+            "sum9",
+            "call_sum9",
+        ],
+        calls: &[
+            ("factorial", &["0", "1", "5", "12"]),
+            ("is_even", &["0", "1", "6", "7"]),
+            ("is_odd", &["0", "1", "6", "7"]),
+            ("call_sum9", &["0", "100", "-1000"]),
+        ],
+        takes_addresses: false,
+    },
+    Program {
+        source: "calls",
+        text: include_str!("cases/c/calls.c"),
+        functions: &["sum_varargs"],
+        calls: &[(
+            "sum_varargs",
+            &[
+                "0",
+                "1, -7",
+                "3, 1, 20, 300",
+                "9, 1, 2, 3, 4, 5, 6, 7, 8, 9",
+            ],
+        )],
+        takes_addresses: true,
+    },
+    Program {
+        source: "l6_abi",
+        text: include_str!("cases/c/l6_abi.c"),
+        functions: &["tail_target", "tail_direct", "six_args"],
+        calls: &[
+            ("tail_direct", &["0", "5", "-9"]),
+            ("six_args", &["1, 20, 300, 4000, 50000, 600000"]),
+        ],
+        takes_addresses: false,
+    },
+    Program {
+        source: "l6_abi",
+        text: include_str!("cases/c/l6_abi.c"),
+        functions: &["wide_add"],
+        calls: &[("wide_add", &["0xffffffffull, 1", "1ull << 40, 0x80000000u"])],
+        takes_addresses: false,
+    },
+    Program {
+        source: "tail_calls",
+        text: include_str!("cases/c/tail_calls.c"),
+        functions: &["tail_one", "tail_two", "tail_three"],
+        calls: &[
+            ("tail_two", &["0", "5", "-9"]),
+            ("tail_three", &["0", "5", "-9"]),
+        ],
+        takes_addresses: false,
+    },
+];
+
+/// Functions that call one another, on every build of their source, printed
+/// as one program and run beside the source: arguments, results and tail
+/// calls pass between the printed functions as they do between the source's.
+#[test]
+fn every_target_calls_as_the_source_does() {
+    let scratch = common::root().join("target/target-programs");
+    std::fs::create_dir_all(&scratch).expect("the scratch directory");
+    let fixtures: Vec<_> = PROGRAMS
+        .iter()
+        .flat_map(|program| {
+            builds(program.source)
+                .into_iter()
+                .map(move |path| (program, path))
+        })
+        .collect();
+    let checked = common::in_parallel(&fixtures, |(program, fixture)| {
+        let mut binary = Binary::open(&common::fixtures_dir().join(fixture))
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
+        let abi = Abi::of(binary.image());
+        let first = program.functions[0];
+        if program.takes_addresses && abi.pointer_bits == 32 {
+            return Checked {
+                target: (abi.isa, abi.big_endian),
+                failures: Vec::new(),
+                functions: 0,
+            };
+        }
+        let addresses: Vec<u64> = program
+            .functions
+            .iter()
+            .map(|name| {
+                binary
+                    .find(name)
+                    .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()))
+                    .addr
+            })
+            .collect();
+        let printed: Vec<String> = binary
+            .decompile_program(&addresses, None, None)
+            .and_then(|results| results.into_iter().collect())
+            .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
+        let mut text = String::from(HEADER);
+        for name in program.functions {
+            writeln!(text, "#define {name} source_{name}").expect("writing to a String");
+        }
+        text.push_str(program.text);
+        for name in program.functions {
+            writeln!(text, "#undef {name}").expect("writing to a String");
+        }
+        text.push_str(&vlk::render::combine(&printed.concat()));
+        text.push_str("\nint main(void) {\n    int failed = 0;\n");
+        for (name, calls) in program.calls {
+            let position = program
+                .functions
+                .iter()
+                .position(|function| function == name)
+                .expect("a called function is printed");
+            let defined = defined_name(&printed[position]);
+            // A long of the source is 32 bits on some targets.
+            let ty = if name.contains("wide") || (abi.long_bits == 64 && name.contains("sum9")) {
+                "uint64_t"
+            } else {
+                "uint32_t"
+            };
+            for arguments in *calls {
+                writeln!(
+                    text,
+                    "    if (({ty}){defined}({arguments}) != ({ty})source_{name}({arguments})) {{ printf(\"%s\\n\", \"{name}({arguments})\"); failed = 1; }}"
+                )
+                .expect("writing to a String");
+            }
+        }
+        text.push_str("    return failed;\n}\n");
+        let name = fixture.to_string_lossy().replace('/', "-");
+        let path = scratch.join(format!("{name}.{first}.c"));
+        std::fs::write(&path, text).expect("the program is written");
+        let known = KNOWN.iter().find(|(function, builds, _)| {
+            *function == first && builds.iter().any(|build| Path::new(build) == fixture)
+        });
+        let failure = match (common::compiler::compile_and_run(&path), known) {
+            (Err(error), None) => Some(format!(
+                "{}: {error}\n{}",
+                fixture.display(),
+                path.display()
+            )),
+            (Ok(()), Some((.., reason))) => Some(format!(
+                "{} {first} is right now; take it out of KNOWN: {reason}",
+                fixture.display()
+            )),
+            _ => None,
+        };
+        let failures = failure.into_iter().collect();
+        Checked {
+            target: (abi.isa, abi.big_endian),
+            failures,
+            functions: program.functions.len(),
+        }
+    });
+    assert_checked(checked, &[(Isa::I386, false)]);
+    std::fs::remove_dir_all(&scratch).ok();
+}

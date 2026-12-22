@@ -408,10 +408,10 @@ L_201c98:;
    catch (...) { handler L_201cbf; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201cb0 @ 0x201cb0 */
-int32_t sub_201cb0(void) {
-    int32_t v1;
+int64_t sub_201cb0(void) {
+    int64_t v1;
     uint32_t *v4;
-    int32_t v7;
+    uint32_t v7;
 
     return imported_value();
 L_201cb8:
@@ -424,7 +424,7 @@ L_201cbf:;
         v4 = __cxa_begin_catch(v3);
         if (v2 != 2) {
             __cxa_end_catch();
-            return -1;
+            return 0xffffffff;
         }
         v7 = 2;
     } else {
@@ -447,8 +447,8 @@ L_201cbf:;
    cleanup { handler L_201d30; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201d00 @ 0x201d00 */
-int32_t sub_201d00(void) {
-    int32_t v1;
+int64_t sub_201d00(void) {
+    int64_t v1;
 
     return imported_value();
 L_201d09:
@@ -459,8 +459,8 @@ L_201d11:;
     void *v3 = (void *)vlk_exception_value();
     if (v2 == 2) {
         uint32_t *v4 = __cxa_begin_catch(v3);
-        int32_t v10 = imported_value(*v4);
-        v10 = v10;
+        int64_t v10 = imported_value(*v4);
+        v10 &= 0xffffffff;
         __cxa_end_catch();
         return v10;
     /* landing pad: an exception thrown by a call at 0x201d27-0x201d2c arrives here */
@@ -474,7 +474,7 @@ L_201d3b:
         _Unwind_Resume(v3);
     }
     uint32_t *v9 = __cxa_begin_catch(v3);
-    int32_t v11 = *v9 + 3;
+    uint32_t v11 = *v9 + 3;
     __cxa_end_catch();
     return v11;
 }

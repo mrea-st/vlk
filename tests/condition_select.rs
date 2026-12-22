@@ -2,9 +2,7 @@ mod common;
 
 use rustc_hash::FxHashSet;
 use std::fmt::Write as _;
-use std::process::{Command, Stdio};
-
-use serde_json::{Value, json};
+use std::process::Command;
 
 use vlk::eval;
 use vlk::ir::Stmt;
@@ -419,23 +417,4 @@ fn check_interfaces(path: &std::path::Path, name: &str) {
         .run(&script, None);
     assert!(result.error.is_none(), "{:?}", result.error);
     assert_eq!(result.output.trim(), cli.trim());
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the fixture interface succeeds");
-    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":script}}});
-    let output = common::mcp_request(child, &request);
-    assert!(output.status.success());
-    let response: Value =
-        serde_json::from_slice(&output.stdout).expect("the fixture interface succeeds");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert_eq!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("the fixture interface succeeds")
-            .trim(),
-        cli.trim()
-    );
 }

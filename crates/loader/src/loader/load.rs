@@ -292,7 +292,7 @@ pub fn load(
         },
         sections,
         load_segments,
-        functions,
+        functions: functions.into(),
         data_symbols,
         data_sizes,
         objc_selectors: BTreeMap::new(),
@@ -327,7 +327,6 @@ pub fn load(
         go: false,
         languages: Default::default(),
         uncompressed: Default::default(),
-        vtables: Default::default(),
         classes: Default::default(),
         wasm: None,
     };
@@ -1029,8 +1028,8 @@ fn entry_point(
     entry
 }
 
-/// Finds, in a 32-bit ARM executable, the read-only code sections that may
-/// hold literals and the addresses its dynamic relocations apply to.
+/// Finds, in a 32-bit ARM file, the read-only code sections that may hold
+/// literals and the addresses its loader's relocations apply to.
 fn literal_regions(
     file: &ObjFile,
     bases: &FxHashMap<object::SectionIndex, u64>,
@@ -1086,16 +1085,32 @@ fn literal_regions(
         }
     }
     if file.architecture() == object::Architecture::Arm
-        && file.kind() == object::ObjectKind::Executable
+        && matches!(
+            file.kind(),
+            object::ObjectKind::Executable | object::ObjectKind::Dynamic
+        )
     {
         for section in file.sections() {
             if section.kind() != object::SectionKind::Text {
                 continue;
             }
-            let object::SectionFlags::Elf { sh_flags, .. } = section.flags() else {
-                continue;
+            let fixed = match section.flags() {
+                object::SectionFlags::Elf { sh_flags, .. } => {
+                    !sh_flags.contains(object::elf::SHF_WRITE)
+                }
+                // The loader writes code only where the section says so.
+                object::SectionFlags::MachO { flags, .. } => {
+                    section.segment_name().ok().flatten() == Some("__TEXT")
+                        && !flags.intersects(
+                            object::macho::S_ATTR_EXT_RELOC | object::macho::S_ATTR_LOC_RELOC,
+                        )
+                }
+                object::SectionFlags::Coff { characteristics } => {
+                    !characteristics.contains(object::pe::IMAGE_SCN_MEM_WRITE)
+                }
+                _ => false,
             };
-            if sh_flags.contains(object::elf::SHF_WRITE) {
+            if !fixed {
                 continue;
             }
             if let Some(end) = section.address().checked_add(section.size()) {
@@ -1105,8 +1120,34 @@ fn literal_regions(
         if let Some(relocations) = file.dynamic_relocations() {
             literal_relocations.extend(relocations.map(|(address, _)| address));
         }
+        if let object::File::Pe32(pe) = file {
+            match base_relocations(pe) {
+                Ok(addresses) => literal_relocations.extend(addresses),
+                Err(_) => literal_sections.clear(),
+            }
+        }
     }
     (literal_sections, literal_relocations)
+}
+
+/// The addresses whose words the loader changes when it moves a PE image.
+fn base_relocations(pe: &object::read::pe::PeFile32<'_>) -> object::Result<Vec<u64>> {
+    let mut addresses = Vec::new();
+    let blocks = pe
+        .data_directories()
+        .relocation_blocks(pe.data(), &pe.section_table())?;
+    if let Some(mut blocks) = blocks {
+        while let Some(block) = blocks.next()? {
+            addresses.extend(
+                block
+                    .filter(|relocation| relocation.typ != object::pe::IMAGE_REL_BASED_ABSOLUTE)
+                    .map(|relocation| {
+                        pe.relative_address_base() + u64::from(relocation.virtual_address)
+                    }),
+            );
+        }
+    }
+    Ok(addresses)
 }
 
 /// Finds the file-backed read-only data sections of a linked image that no

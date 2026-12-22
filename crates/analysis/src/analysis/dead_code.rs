@@ -69,6 +69,12 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                             lhs,
                             rhs,
                         } => terms.extend([lhs.as_ref(), rhs.as_ref()]),
+                        // A 32-bit target cuts the sum to an address.
+                        Expr::Bin {
+                            op: vlk_ir::ir::BinOp::And,
+                            lhs,
+                            rhs,
+                        } if **rhs == Expr::Const(0xffff_ffff) => terms.push(lhs),
                         Expr::Const(value) => base = Some(*value),
                         Expr::Reg { index, .. } if *index == sp => frame = true,
                         other if !constant_loads(other, constant, sp) => return false,

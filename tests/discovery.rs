@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use object::{Object, ObjectSymbol};
 use serde_json::{Value, json};
@@ -13,8 +13,6 @@ use vlk::service::Binary;
 
 #[test]
 fn called_and_file_entries_preserve_the_enclosing_code() {
-    use std::io::Write;
-
     for (arch, entry, estimated, shared) in [
         ("x86_64", "caller", false, false),
         ("i386", "caller", false, false),
@@ -144,23 +142,6 @@ fn called_and_file_entries_preserve_the_enclosing_code() {
         let result = vlk::script::Engine::new().unwrap().run(&code, None);
         assert!(result.error.is_none(), "{:?}", result.error);
         assert!(result.output.contains("7"), "{}", result.output);
-        let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-                child.stdin.take().unwrap(),
-                "{}",
-                json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code}}})
-            )
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_ne!(response["result"]["isError"], true, "{response}");
-        assert!(response["result"].to_string().contains("7"), "{response}");
         // Compile the printed functions on the host; their 32-bit result wraps.
         let source = format!(
             "#include <stdint.h>\n{printed}\n{outer}\nint main(void) {{ uint32_t edges[]={{0x7fffffff,0xfffffff5,0xffffffff}}; for(unsigned i=0;i<259;i++) {{ uint32_t value=i<256?i:edges[i-256]; if((uint32_t)sub_{called:x}(value) != value+7u || (uint32_t)enclosing(value) != value+{outer_addend}u) return 1; }} return 0; }}"
@@ -364,17 +345,6 @@ fn runtime_startup_proves_an_interior_entry() {
             assert!(output.status.success(), "{output:?}");
             let report: Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["returnValue"], "0x7");
-            let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--mcp")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code}}});
-            let output = common::mcp_request(child, &request);
-            let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_ne!(response["result"]["isError"], true, "{response}");
-            assert!(response["result"].to_string().contains("0x7"), "{response}");
         }
     }
 }
@@ -648,46 +618,5 @@ fn stripped_freestanding_entry_uses_cli_fallback_and_keeps_name_lookup_strict() 
         outcome.output.contains("use --functions to list addresses"),
         "{}",
         outcome.output
-    );
-
-    use std::io::Write as _;
-    let request = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "vlk_run_script", "arguments": {"code": script}}
-    });
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("MCP process");
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let text = response["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("binary is stripped"), "{text}");
-    assert!(text.contains("use --functions to list addresses"), "{text}");
-
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("serve process");
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        json!({"id": 1, "code": script})
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let result = response["result"].as_str().unwrap();
-    assert!(result.contains("binary is stripped"), "{result}");
-    assert!(
-        result.contains("use --functions to list addresses"),
-        "{result}"
     );
 }

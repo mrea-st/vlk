@@ -128,8 +128,7 @@ uint64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, ui
 /* vlk pseudo-C: abi_exhaust_seven @ 0x204b4 */
 int32_t abi_exhaust_seven(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     uint32_t v5 = a18;
-    uint32_t v7 = a14;
-    return a2 * 3 + a0 + a4 * 5 + a6 * 7 + a8 * 11 + a10 * 13 + a12 * 17 + ((v7 << 4) + v7 * 3) + ((v5 << 5) - v5 * 3) + a16 * 23;
+    return a2 * 3 + a0 + a4 * 5 + a6 * 7 + a8 * 11 + a10 * 13 + a12 * 17 + a14 * 19 + v5 * 29 + a16 * 23;
 }
 
 == 0x207a8 abi_indirect_make
@@ -162,6 +161,5 @@ uint64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x20a3c */
 int32_t abi_exhaust_seven_aligned(uint32_t a0, int32_t a1, uint32_t a2, int32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8, uint32_t a9, uint32_t a10, uint32_t a11, uint32_t a12, uint32_t a13, uint32_t a14, uint32_t a15, uint32_t a16, uint32_t a17, uint32_t a18, uint32_t a19) {
     uint32_t v5 = a18;
-    uint32_t v7 = a14;
-    return a2 * 3 + a0 + a4 * 5 + a6 * 7 + a8 * 11 + a10 * 13 + a12 * 17 + ((v7 << 4) + v7 * 3) + ((v5 << 5) - v5 * 3) + a16 * 23;
+    return a2 * 3 + a0 + a4 * 5 + a6 * 7 + a8 * 11 + a10 * 13 + a12 * 17 + a14 * 19 + v5 * 29 + a16 * 23;
 }

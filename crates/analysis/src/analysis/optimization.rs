@@ -60,6 +60,11 @@ pub(super) fn optimize(
         Err(error) => return Err(error),
     };
     ir.addresses = refs::addresses(&references);
+    if !declared_return {
+        passes::checked("analysis::typing::widen_returned_address", &mut ir, |ir| {
+            typing::widen_returned_address(ir)
+        });
+    }
     ir.pointer_values = pointer_arguments(&ir, program);
     if let Err(error) = apply_prototype_types(&mut ir, image, deadline) {
         return Err(error);
@@ -363,7 +368,9 @@ fn apply_types(
         });
     }
     passes::checked("analysis::typing::apply_width_types", ir, |ir| {
-        typing::apply_width_types(ir, uniform_32)
+        typing::apply_width_types(ir, uniform_32, &|target| {
+            summary::summary(program, target).narrow_return
+        })
     });
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -481,6 +488,11 @@ fn settle_frame(
         return Err(error);
     }
     passes::frame_slots::settle(ir);
+    if ir.isa.mips() {
+        passes::checked("lift::mips32::drop_global_pointer_saves", ir, |ir| {
+            crate::lift::mips32::drop_global_pointer_saves(ir, image)
+        });
+    }
     if let Err(error) = passed(deadline) {
         return Err(error);
     }

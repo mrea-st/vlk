@@ -459,7 +459,7 @@ fn call_output_width_follows_the_reads_of_the_high_half() {
     ];
     for (name, mut ir, param, ret) in rows {
         let blocks = format!("{:?}", ir.blocks);
-        apply_width_types(&mut ir, &Default::default());
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
         let typed = &ir.params.iter().find(|param| param.index == 1).unwrap().ty;
         assert_eq!(*typed, param, "{name}");
         if let Some(ret) = ret {
@@ -475,7 +475,7 @@ fn a_register_the_machine_code_uses_only_at_32_bits_is_a_32_bit_parameter() {
     // touched it before optimization read or wrote w1.
     for (uniform, expected) in [(&[][..], CType::I64), (&[1][..], CType::I32)] {
         let mut ir = call_width_case(|ir| ir.blocks[0].stmts.insert(1, store_x1(0x4000_0000)));
-        apply_width_types(&mut ir, &uniform.iter().copied().collect());
+        apply_width_types(&mut ir, &uniform.iter().copied().collect(), &|_| false);
         assert_eq!(ir.params[0].ty, expected, "{uniform:?}");
     }
 }
@@ -909,7 +909,7 @@ fn parameter_through(op: BinOp) -> CType {
         name: "a0".to_owned(),
         ty: CType::U32,
     }];
-    apply_width_types(&mut ir, &Default::default());
+    apply_width_types(&mut ir, &Default::default(), &|_| false);
     ir.params[0].ty.clone()
 }
 
@@ -1210,7 +1210,7 @@ fn wrapping_parameters_are_signed_only_with_signed_evidence() {
         if signed_param {
             ir.signed_params.insert(7);
         }
-        apply_width_types(&mut ir, &Default::default());
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
         assert_eq!(ir.params[0].ty, expected, "{name}");
     }
 }
@@ -1289,6 +1289,43 @@ fn format_argument_written_by_body_is_mutable() {
 }
 
 #[test]
+fn a_local_string_the_body_writes_through_is_mutable() {
+    let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x2000, Vec::new());
+    image.imports.insert(0x1000, "strlen".into());
+    let local = vlk_ir::ir::TEMP_BASE;
+    for writes in [false, true] {
+        let mut call = crate::lift::call_through(
+            vlk_types::types::CallKind::Invoke,
+            &image,
+            Expr::Load {
+                addr: Box::new(Expr::Const(0x1000)),
+                width: 8,
+                signed: false,
+            },
+        );
+        if let Stmt::Call { args, .. } = &mut call {
+            *args = Some(vec![Expr::reg(local, 64)]);
+        }
+        let mut statements = vec![call];
+        if writes {
+            statements.push(Stmt::Store {
+                addr: Expr::bin(BinOp::Add, Expr::reg(local, 64), Expr::Const(4)),
+                value: Expr::Const(0),
+                width: 1,
+                at: None,
+            });
+        }
+        let mut ir = FunctionIr::single_block(Isa::X86_64, statements);
+        super::apply_prototypes(&mut ir, &image);
+        let expected = if writes { "char" } else { "const char" };
+        assert_eq!(
+            ir.value_types.get(&local),
+            Some(&CType::pointer_to(CType::Named(expected.into())))
+        );
+    }
+}
+
+#[test]
 fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
     // if (rdi == 0) return 0; return *(uint64_t *)rsi;
     let mut ir = FunctionIr::single_block(
@@ -1320,7 +1357,7 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
         }],
     });
     ir.ret_type = CType::U64;
-    apply_width_types(&mut ir, &Default::default());
+    apply_width_types(&mut ir, &Default::default(), &|_| false);
     assert_eq!(ir.ret_type.integer().map(|(bits, _)| bits), Some(64));
 }
 
@@ -1328,7 +1365,7 @@ fn a_constant_return_does_not_narrow_another_returning_a_wide_load() {
 fn wide_return(stmts: Vec<Stmt>) -> bool {
     let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
     ir.ret_type = CType::U32;
-    apply_width_types(&mut ir, &Default::default());
+    apply_width_types(&mut ir, &Default::default(), &|_| false);
     ir.ret_type.integer().is_some_and(|(bits, _)| bits == 64)
 }
 
@@ -1869,4 +1906,132 @@ fn a_stack_parameter_read_only_to_be_passed_on_takes_the_parameter_type() {
         };
         assert_eq!(ir.stack_params[0].ty, expected, "{read_elsewhere}");
     }
+}
+
+/// A mask within 32 bits reads at most the low half of what a sum or product
+/// is made of, but every bit of what is shifted right or divided.
+#[test]
+fn a_masked_right_shift_reads_the_high_half() {
+    let parameter = |value: Expr| {
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                Stmt::Store {
+                    addr: Expr::reg(0, 64),
+                    value: Expr::bin(BinOp::And, value, Expr::Const(0xff)),
+                    width: 8,
+                    at: None,
+                },
+                Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                },
+            ],
+        );
+        ir.params.push(vlk_types::types::Param {
+            index: 1,
+            name: "a1".into(),
+            ty: CType::U64,
+        });
+        super::apply_width_types(&mut ir, &Default::default(), &|_| false);
+        ir.params[0].ty.integer().expect("an integer").0
+    };
+    let whole = || Expr::reg(1, 64);
+    for (op, bits) in [
+        (BinOp::Add, 32),
+        (BinOp::Mul, 32),
+        (BinOp::Shl, 32),
+        (BinOp::Shr, 64),
+        (BinOp::Sar, 64),
+        (BinOp::DivU, 64),
+        (BinOp::ModU, 64),
+    ] {
+        assert_eq!(
+            parameter(Expr::bin(op, whole(), Expr::Const(40))),
+            bits,
+            "{op:?}"
+        );
+    }
+    // A shift of the low half alone reads no more than that.
+    let low = Expr::bin(BinOp::Shr, Expr::reg(1, 32), Expr::Const(8));
+    assert_eq!(parameter(low), 32);
+}
+
+#[test]
+fn a_call_result_returned_beside_a_constant_keeps_its_width() {
+    let saved = vlk_ir::ir::VARIABLE_BASE;
+    // One path returns what the call gave, the other a constant.
+    let returned = |value, constant| {
+        call_width_case(|ir| {
+            ir.ret_type = CType::U64;
+            ir.blocks[0].stmts[1] = Stmt::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(2, 64),
+                rhs: Expr::Const(0),
+                target: 20,
+                at: None,
+            };
+            ir.blocks.push(vlk_ir::ir::Block {
+                start: 10,
+                stmts: vec![assign(saved, Expr::Const(constant))],
+            });
+            ir.blocks.push(vlk_ir::ir::Block {
+                start: 20,
+                stmts: vec![Stmt::Ret { value, at: None }],
+            });
+        })
+    };
+    let low = Expr::bin(BinOp::And, Expr::reg(saved, 64), Expr::Const(0xffff_ffff));
+    for (name, mut ir, bits) in [
+        ("the whole result", returned(Expr::reg(saved, 64), 0), 64),
+        ("its low word", returned(low, 0), 32),
+        // -1 written to a 32-bit register: the function returns an int.
+        (
+            "beside a negative word",
+            returned(Expr::reg(saved, 64), 0xffff_ffff),
+            32,
+        ),
+    ] {
+        apply_width_types(&mut ir, &Default::default(), &|_| false);
+        assert_eq!(
+            ir.ret_type.integer().map(|(bits, _)| bits),
+            Some(bits),
+            "{name}"
+        );
+    }
+    // A callee returning an int leaves the bits above it undefined.
+    let mut ir = returned(Expr::reg(saved, 64), 0);
+    apply_width_types(&mut ir, &Default::default(), &|target| target == 0x1000);
+    assert!(ir.ret_type.is_32_bit_int());
+}
+
+/// The address of a string is returned whole though it fits 32 bits, and a
+/// number of the same size is not.
+#[test]
+fn a_returned_address_has_the_width_of_a_pointer() {
+    let register = vlk_ir::ir::VARIABLE_BASE;
+    let returned = |isa, stmts: Vec<Stmt>, addresses: &[u64]| {
+        let mut ir = FunctionIr::single_block(isa, stmts);
+        ir.ret_type = CType::I32;
+        ir.addresses = addresses.iter().copied().collect();
+        super::widen_returned_address(&mut ir);
+        ir.ret_type
+    };
+    let direct = || {
+        vec![Stmt::Ret {
+            value: Expr::Const(0x15da0),
+            at: None,
+        }]
+    };
+    let assigned = vec![
+        assign(register, Expr::Const(0x15da0)),
+        Stmt::Ret {
+            value: Expr::reg(register, 64),
+            at: None,
+        },
+    ];
+    assert_eq!(returned(Isa::AArch64, direct(), &[0x15da0]), CType::U64);
+    assert_eq!(returned(Isa::AArch64, assigned, &[0x15da0]), CType::U64);
+    assert_eq!(returned(Isa::AArch64, direct(), &[]), CType::I32);
+    assert_eq!(returned(Isa::Arm32, direct(), &[0x15da0]), CType::I32);
 }

@@ -484,7 +484,7 @@ fn disabled_defaults_and_user_aliases_do_not_leave_stale_names() {
 }
 
 #[test]
-fn cli_javascript_and_mcp_show_the_same_evidence_and_options() {
+fn cli_and_javascript_show_the_same_evidence_and_options() {
     let path = fixture("xxhash.x86_64.O2.stripped.elf", "library-api-test");
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .arg("-f")
@@ -583,37 +583,9 @@ console.log("library evidence checked");
         empty = serde_json::to_string(&empty_path).unwrap(),
         aliases = serde_json::to_string(&alias_path).unwrap(),
     );
-    let script = path.parent().unwrap().join("check.js");
-    fs::write(&script, &code).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("-r")
-        .arg(script)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("library evidence checked"));
-    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
-        "params":{"name":"vlk_run_script","arguments":{"code":code}}});
-    // Exercise the actual newline-delimited MCP transport.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_ne!(response["result"]["isError"], true, "{response}");
-    assert!(
-        response.to_string().contains("library evidence checked"),
-        "{response}"
-    );
+    let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    assert!(outcome.output.contains("library evidence checked"));
 }
 
 #[test]

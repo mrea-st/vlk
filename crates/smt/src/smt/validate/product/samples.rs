@@ -124,28 +124,26 @@ pub(super) fn followed(candidates: &[Candidate]) -> Vec<bool> {
         .collect()
 }
 
-/// Whether the rewritten side has no undefined value and every call of it
-/// changes and sets the registers the original's in its place does. A run gives
+/// Whether the rewritten side has no undefined value and every call of it changes the
+/// registers the original's in its place does and sets no others. A run gives
 /// a call's outputs by the registers they come from and a machine statement's by
 /// their places, so a rewrite may move them to other registers.
 pub(super) fn runnable(application: &Application) -> bool {
-    let calls = |block: &Block| -> Vec<_> {
+    fn calls(block: &Block) -> Vec<&Stmt> {
         block
             .stmts
             .iter()
-            .filter_map(|stmt| match stmt {
-                Stmt::Call { .. } => Some((
-                    stmt.call_clobbers(),
-                    stmt.call_outputs()
-                        .iter()
-                        .map(|output| output.register)
-                        .collect(),
-                    0,
-                )),
-                Stmt::Machine { outputs, .. } => Some((Vec::new(), Vec::new(), outputs.len())),
-                _ => None,
-            })
+            .filter(|stmt| matches!(stmt, Stmt::Call { .. } | Stmt::Machine { .. }))
             .collect()
+    }
+    let alike = |(old, new): (&Stmt, &Stmt)| match (old, new) {
+        (Stmt::Call { .. }, Stmt::Call { .. }) => {
+            old.call_clobbers() == new.call_clobbers() && super::run::keeps_outputs(old, new)
+        }
+        (Stmt::Machine { outputs: old, .. }, Stmt::Machine { outputs: new, .. }) => {
+            old.len() == new.len()
+        }
+        _ => false,
     };
     application.before.len() == application.after.len()
         && application
@@ -154,7 +152,8 @@ pub(super) fn runnable(application: &Application) -> bool {
             .zip(&application.after)
             .all(|(old, new)| {
                 old.start == new.start
-                    && calls(old) == calls(new)
+                    && calls(old).len() == calls(new).len()
+                    && calls(old).into_iter().zip(calls(new)).all(alike)
                     && !new
                         .stmts
                         .iter()

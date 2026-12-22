@@ -74,14 +74,14 @@ int64_t sub_1800010a0(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_1800010b0 @ 0x1800010b0 */
 uint32_t sub_1800010b0(uint32_t a0) {
-    return a0 - (0xaaaaaaab * (uint64_t)a0 >> 33) * 3;
+    return a0 % 3;
 }
 
 == 0x1800010d0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
 int32_t sub_1800010d0(int32_t a0) {
-    return a0 - (uint32_t)(a0 / 3) * 3;
+    return a0 % 3;
 }
 
 == 0x1800010f0 -

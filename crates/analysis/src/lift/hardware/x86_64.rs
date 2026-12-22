@@ -985,7 +985,13 @@ fn compare_exchange_writes_the_accumulator_as_the_processor_does() {
         (vec![0x89, 0x03], vec![0x0f, 0xb1, 0x0b]),
         (vec![0x48, 0x89, 0x03], vec![0x48, 0x0f, 0xb1, 0x0b]),
     ] {
+        // Translated on an Arm host, a 32-bit compare that succeeds clears
+        // the upper half of rax, which an x86-64 processor keeps.
+        let translated = cfg!(target_arch = "aarch64") && store == [0x89, 0x03];
         for succeeds in [false, true] {
+            if succeeds && translated {
+                continue;
+            }
             for lock in [false, true] {
                 let mut code = if succeeds { store.clone() } else { Vec::new() };
                 if lock {

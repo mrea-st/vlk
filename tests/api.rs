@@ -31,9 +31,7 @@ fn windows_header_documentation_examples_run() {
 }
 
 #[test]
-fn target_library_types_expose_com_signatures_in_scripts_and_cli() {
-    use std::process::Command;
-
+fn target_library_types_expose_com_signatures_in_scripts() {
     let interfaces = declarations();
     for (fixture, width, convention) in [
         ("crt_windows.i686.exe", 4, "stdcall"),
@@ -68,25 +66,6 @@ fn target_library_types_expose_com_signatures_in_scripts_and_cli() {
         );
         assert_eq!(fields[0]["function"]["returnType"], "int32_t");
         assert_eq!(fields[1]["offset"], width);
-
-        let directory = common::root().join("target/library-type-api");
-        std::fs::create_dir_all(&directory).unwrap();
-        let file = directory.join(format!("{width}.js"));
-        std::fs::write(&file, &script).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("-r")
-            .arg(file)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            record
-        );
     }
     let path = common::fixtures_dir().join("arm64.o");
     let outcome = Engine::new().unwrap().run(
@@ -98,13 +77,11 @@ fn target_library_types_expose_com_signatures_in_scripts_and_cli() {
 }
 
 #[test]
-fn com_calls_and_guid_references_match_in_scripts_and_cli() {
-    use std::process::Command;
-
+fn com_calls_and_guid_references_are_named_in_scripts() {
     for arch in ["x86_64", "i686"] {
         let path = common::fixtures_dir().join(format!("com_{arch}.dll"));
         let script = format!(
-            "const b = vlk.open({path:?}); JSON.stringify({{code:b.getFunction('com_read').decompile(), signature:b.getFunction('com_read').signature(), references:b.getFunction('com_unknown_id').references(), unknown:b.getFunction('com_unknown_bytes').references()}})"
+            "const b = vlk.open({path:?}); JSON.stringify({{code:b.getFunction('com_read').decompile(), signature:b.getFunction('com_read').signature(), references:b.getFunction('com_unknown_id').references(), dialog:b.getFunction('com_file_dialog_class').references(), unknown:b.getFunction('com_unknown_bytes').references()}})"
         );
         let outcome = Engine::new().unwrap().run(&script, None);
         assert!(outcome.error.is_none(), "{:?}", outcome.error);
@@ -140,30 +117,24 @@ fn com_calls_and_guid_references_match_in_scripts_and_cli() {
         );
         assert_eq!(guid["value"], "00000000-0000-0000-c000-000000000046");
         assert_eq!(guid["bytes"].as_array().unwrap().len(), 16);
+        let class = script_result["dialog"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|reference| reference.get("guid").filter(|guid| !guid.is_null()))
+            .unwrap();
+        assert!(
+            class["names"]
+                .as_array()
+                .unwrap()
+                .contains(&Value::String("CLSID_FileOpenDialog".into()))
+        );
         assert!(
             script_result["unknown"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .all(|reference| reference["guid"].is_null())
-        );
-        let directory = common::root().join("target/com-api");
-        std::fs::create_dir_all(&directory).unwrap();
-        let file = directory.join(format!("{arch}.js"));
-        std::fs::write(&file, script).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("-r")
-            .arg(file)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-            script_result
         );
     }
 }

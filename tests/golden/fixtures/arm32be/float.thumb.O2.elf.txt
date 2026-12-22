@@ -33,19 +33,19 @@ double average(double *values, int n) {
             v4 = 0;
         } else {
             int32_t v9 = n & 0x7ffffffc;
-            v10 = (v2 - 32) & 0xffffffff;
+            v10 = v2 - 32;
             v4 = 0;
             while (true) {
                 int32_t v13 = *(uint32_t *)((v10 + 32) & 0xffffffff);
-                v10 = (v10 + 32) & 0xffffffff;
+                v10 = (uint64_t)(uint32_t)v10 + 32;
                 uint32_t *v14 = (uint32_t *)((v10 + 4) & 0xffffffff);
                 int32_t v15 = *v14;
                 int32_t v16 = v14[2];
-                int32_t v30 = v14[1];
-                int32_t v31 = *(uint32_t *)((v10 + 20) & 0xffffffff);
-                int32_t v32 = v14[3];
-                int32_t v33 = *(uint32_t *)((v10 + 24) & 0xffffffff);
-                int32_t v34 = *(uint32_t *)(((v10 + 24) & 0xffffffff) + 0x4);
+                int32_t v29 = v14[1];
+                int32_t v30 = *(uint32_t *)((v10 + 20) & 0xffffffff);
+                int32_t v31 = v14[3];
+                int32_t v32 = *(uint32_t *)((v10 + 24) & 0xffffffff);
+                int32_t v33 = *(uint32_t *)(((v10 + 24) & 0xffffffff) + 0x4);
                 v4 += 4;
                 if (v9 == v4) break;
             }
@@ -55,14 +55,14 @@ double average(double *values, int n) {
             }
         }
         struct S1 *v22 = (struct S1 *)((v2 + (v4 << 3)) & 0xffffffff);
-        int32_t v35 = *(uint32_t *)((v2 + (v4 << 3)) & 0xffffffff);
-        int32_t v36 = v22->f_4;
+        int32_t v34 = *(uint32_t *)((v2 + (v4 << 3)) & 0xffffffff);
+        int32_t v35 = v22->f_4;
         if (v3 != 1) {
-            int32_t v37 = v22->f_8;
-            int32_t v38 = v22->f_c;
+            int32_t v36 = v22->f_8;
+            int32_t v37 = v22->f_c;
             if (v3 != 2) {
-                int32_t v39 = v22->f_10;
-                int32_t v40 = v22->f_14;
+                int32_t v38 = v22->f_10;
+                int32_t v39 = v22->f_14;
                 return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;
             }
             return ((union { uint64_t bits; double value; }){ .bits = (n <= 0 ? 0 : 0) | (uint64_t)(n <= 0 ? 0x0 : 0x0) << 32 }).value;

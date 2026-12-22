@@ -1370,7 +1370,7 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         .data_symbols
         .insert(0x1000, "_ZTV5Shape".into());
     assert!(vtables(&program).contains(&0x1008));
-    assert_eq!(slot_functions(&program, 1), vec![0x20]);
+    assert_eq!(*slot_functions(&program, 1), [0x20]);
     let virtual_slot = via(&program, Some((0x1008, 4)), false);
     assert_eq!((virtual_slot.table, virtual_slot.slot), (Table::Vtable, 1));
     let method = via(&program, Some((0x1010, 12)), false);
@@ -1386,4 +1386,62 @@ fn table_slots_are_pointer_sized_words_on_32_bit_targets() {
         via(&program, Some((0x1010, 0)), false).table,
         Table::Pointer
     );
+}
+
+#[test]
+fn virtual_call_candidates_follow_the_functions_added_and_removed() {
+    // The caller loads the table of its argument and calls the first slot. Two
+    // tables follow the code (offset to top, type information, one slot), which
+    // no symbol names: a table is one only where its slot holds a function.
+    let mut code = vec![0xc3; 0x40];
+    code[..6].copy_from_slice(&[0x48, 0x8b, 0x07, 0xff, 0x10, 0xc3]);
+    for word in [0u64, 0, 0x20, 0, 0, 0x30] {
+        code.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+    program.image.sections[0].size = 0x40;
+    program.image.sections.push(Section {
+        name: ".rodata".to_owned(),
+        vaddr: 0x1000,
+        size: 0x30,
+        file_offset: Some(0x40),
+        file_size: 0x30,
+        executable: false,
+        loaded: true,
+        read_only: true,
+    });
+    program
+        .addressed
+        .set([0x1010, 0x1028].into_iter().collect())
+        .expect("nothing has asked yet");
+    let function = |addr, size| Function {
+        addr,
+        size: Some(size),
+        size_estimated: false,
+        name: None,
+        aliases: Vec::new(),
+        library: None,
+        sources: Vec::new(),
+    };
+    program.image.functions.insert(0, function(0, 6));
+    program.image.functions.insert(0x20, function(0x20, 1));
+    let candidates = |program: &vlk_program::program::Program| {
+        let blocks = crate::lift::lift_shared(program, 0, 6, &|_| Default::default())
+            .expect("the caller lifts");
+        let mut blocks = std::sync::Arc::unwrap_or_clone(blocks);
+        resolve(&mut blocks, &[], program);
+        blocks
+            .into_iter()
+            .flat_map(|block| block.stmts)
+            .find_map(|stmt| match stmt {
+                Stmt::Call { via: Some(via), .. } => Some(via.candidates),
+                _ => None,
+            })
+            .expect("a virtual call")
+    };
+    assert_eq!(candidates(&program), [0x20]);
+    program.image.functions.insert(0x30, function(0x30, 1));
+    assert_eq!(candidates(&program), [0x20, 0x30]);
+    program.image.functions.remove(&0x30);
+    assert_eq!(candidates(&program), [0x20]);
 }

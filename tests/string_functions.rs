@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 use vlk::render::Rendered;
@@ -316,7 +316,7 @@ fn optimized_fixtures_compile_and_match_reference_execution() {
 }
 
 #[test]
-fn summaries_agree_in_cli_javascript_and_mcp() {
+fn summaries_agree_in_cli_and_javascript() {
     let mut seen = std::collections::BTreeSet::new();
     for architecture in ["x86_64", "aarch64"] {
         for compiler in ["clang", "gcc"] {
@@ -352,28 +352,9 @@ fn summaries_agree_in_cli_javascript_and_mcp() {
                     assert!(output.status.success());
                     let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
                     assert_eq!(summary["inlineFunctions"], expected);
-                    let code = format!(
-                        "const b=vlk.open({path:?}); b.getFunction('{name}').summary().inlineFunctions"
-                    );
                     let result = Engine::new().unwrap().run(&format!("const b=vlk.open({path:?}); JSON.stringify(b.getFunction('{name}').summary().inlineFunctions)"), None);
                     assert!(result.error.is_none(), "{:?}", result.error);
                     let result: Value = serde_json::from_str(&result.output).unwrap();
-                    assert_eq!(result, expected);
-                    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                        .arg("--mcp")
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::piped())
-                        .spawn()
-                        .unwrap();
-                    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code}}});
-                    let output = common::mcp_request(child, &request);
-                    assert!(output.status.success());
-                    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-                    assert_eq!(response["result"]["isError"], false, "{response}");
-                    let result: Value = serde_json::from_str(
-                        response["result"]["content"][0]["text"].as_str().unwrap(),
-                    )
-                    .unwrap();
                     assert_eq!(result, expected);
                 }
             }

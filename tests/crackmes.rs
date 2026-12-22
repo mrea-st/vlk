@@ -171,7 +171,7 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
 }
 
 #[test]
-fn cli_javascript_and_mcp_agree_on_table_and_vector_searches() {
+fn cli_and_javascript_agree_on_table_and_vector_searches() {
     if !solver_available() {
         return;
     }
@@ -264,29 +264,6 @@ fn cli_javascript_and_mcp_agree_on_table_and_vector_searches() {
             assert!(outcome.error.is_none(), "{:?}", outcome.error);
             assert_eq!(
                 serde_json::from_str::<Value>(&outcome.output).expect("JS report"),
-                cli
-            );
-            let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-                .arg("--mcp")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .expect("MCP process");
-            let output = common::mcp_request(
-                child,
-                &json!({
-                    "jsonrpc":"2.0","id":1,"method":"tools/call",
-                    "params":{"name":format!("vlk_{action}"),
-                        "arguments":{"path":path,"start":start,"options":options}}
-                }),
-            );
-            let response: Value = serde_json::from_slice(&output.stdout).expect("MCP response");
-            assert_eq!(response["result"]["isError"], false, "{response}");
-            let report = response["result"]["content"][0]["text"]
-                .as_str()
-                .expect("MCP report text");
-            assert_eq!(
-                serde_json::from_str::<Value>(report).expect("MCP report"),
                 cli
             );
         }

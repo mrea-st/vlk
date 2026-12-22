@@ -98,6 +98,7 @@ fn evidence() -> Evidence {
         parameter_pairs: 0,
         carry_pairs: 0,
         values: 0,
+        carried: FxHashSet::default(),
         floats: None,
     }
 }
@@ -237,4 +238,76 @@ fn two_words_of_one_load_are_the_words_after_one_another() {
         signed: false,
     };
     assert!(!loaded_pair(&byte, &at(4), false));
+}
+
+#[test]
+fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
+    let (a, b) = (word(Expr::reg(4, 64)), word(Expr::reg(6, 64)));
+    let ones = Expr::constant(0xffff_ffff);
+    let complement = |value: &Expr| Expr::bin(BinOp::Xor, value.clone(), ones.clone());
+    let sum = Sum::carried_by(&Expr::truth(Cond::Hi, a.clone(), complement(&b))).unwrap();
+    assert!(sum.is(BinOp::Add, &a, &b));
+    assert!(sum.is(BinOp::Add, &b, &a));
+    assert!(!sum.is(BinOp::Sub, &a, &b));
+    assert!(sum.reads(4) && sum.reads(6) && !sum.reads(5));
+    let difference = Sum::carried_by(&Expr::truth(Cond::Cs, b.clone(), a.clone())).unwrap();
+    assert!(difference.is(BinOp::Sub, &b, &a));
+    assert!(!difference.is(BinOp::Sub, &a, &b));
+    // A comparison that tells no carry, or of something else than registers.
+    assert_eq!(
+        Sum::carried_by(&Expr::truth(Cond::Hi, a.clone(), b.clone())),
+        None
+    );
+    assert_eq!(
+        Sum::carried_by(&Expr::truth(Cond::Gt, a.clone(), complement(&b))),
+        None
+    );
+    assert_eq!(Sum::carried_by(&Expr::truth(Cond::Cs, load(a), b)), None);
+}
+
+#[test]
+fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
+    // The words of two 64-bit values, the high word of each first.
+    let words = |evidence: &mut Evidence, summed: bool| {
+        let mut state = State::default();
+        for index in 0..4 {
+            state
+                .registers
+                .insert(3 + index, Value::input(u32::from(index)));
+        }
+        let register = |index: u16| word(Expr::reg(index, 64));
+        let (low, high) = (
+            Expr::bin(BinOp::Add, register(4), register(6)),
+            Expr::bin(BinOp::Add, register(3), register(5)),
+        );
+        let carry = Expr::truth(
+            Cond::Hi,
+            register(4),
+            Expr::bin(BinOp::Xor, register(6), Expr::constant(0xffff_ffff)),
+        );
+        let carried = evidence.assigned(100, &carry, &mut state);
+        assert!(carried.carry_of.is_some());
+        let low = if summed {
+            evidence.assigned(4, &word(low), &mut state)
+        } else {
+            Value::default()
+        };
+        let total = Expr::bin(BinOp::Add, high, Expr::reg(100, 64));
+        let high = evidence.assigned(3, &word(total), &mut state);
+        (low, high)
+    };
+    let powerpc = || Evidence {
+        isa: Isa::PowerPc,
+        high_first: true,
+        ..evidence()
+    };
+    let mut joined = powerpc();
+    let (low, high) = words(&mut joined, true);
+    assert!(low.low_of.is_some());
+    assert_eq!(high.high_of, low.low_of);
+    assert_eq!(joined.carry_pairs, 0b101);
+    // The same comparison without the sum may join anything.
+    let mut compared = powerpc();
+    words(&mut compared, false);
+    assert_eq!(compared.carry_pairs, 0);
 }

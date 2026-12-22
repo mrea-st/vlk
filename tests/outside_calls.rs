@@ -21,17 +21,27 @@ fn object_calls_to_outside_functions_are_named() {
     )
     .unwrap();
     let mut checked = 0;
-    for target in [
-        "x86_64-linux-gnu",
-        "i386-linux-gnu",
-        "armv7-linux-gnueabihf",
-        "aarch64-linux-gnu",
-        "riscv64-linux-gnu",
+    const MIPS: &[&str] = &["-fno-pic", "-mno-abicalls"];
+    for (target, flags) in [
+        ("x86_64-linux-gnu", &[][..]),
+        ("i386-linux-gnu", &[]),
+        ("armv7-linux-gnueabihf", &[]),
+        ("aarch64-linux-gnu", &[]),
+        ("riscv32-linux-gnu", &[]),
+        ("riscv64-linux-gnu", &[]),
+        ("mipsel-linux-gnu", MIPS),
+        ("mips-linux-gnu", MIPS),
+        ("mips64el-linux-gnuabi64", MIPS),
+        ("powerpc-linux-gnu", &["-fno-pic"]),
+        ("powerpc-linux-gnu", &["-fPIC"]),
+        ("powerpc64le-linux-gnu", &["-fno-pic"]),
+        ("powerpc64le-linux-gnu", &["-fPIC"]),
     ] {
-        let object = scratch.join(format!("outside.{target}.o"));
+        let object = scratch.join(format!("outside.{target}{}.o", flags.concat()));
         let compiled = Command::new("clang")
             .arg(format!("--target={target}"))
             .args(["-O1", "-c"])
+            .args(flags)
             .arg(&source)
             .arg("-o")
             .arg(&object)
@@ -45,19 +55,19 @@ fn object_calls_to_outside_functions_are_named() {
         let code = binary.decompile(address, None, None).unwrap();
         // Each call passes the registers set before it, or on i386 the
         // words stored where the stack pointer is at the call.
-        assert!(code.contains(" + 1)"), "{target}:\n{code}");
-        assert!(code.contains(", 2)"), "{target}:\n{code}");
-        assert!(code.contains("sink"), "{target}:\n{code}");
-        assert!(code.contains("other"), "{target}:\n{code}");
-        assert!(!code.contains("sub_"), "{target}:\n{code}");
+        assert!(code.contains(" + 1)"), "{target} {flags:?}:\n{code}");
+        assert!(code.contains(", 2)"), "{target} {flags:?}:\n{code}");
+        assert!(code.contains("sink"), "{target} {flags:?}:\n{code}");
+        assert!(code.contains("other"), "{target} {flags:?}:\n{code}");
+        assert!(!code.contains("sub_"), "{target} {flags:?}:\n{code}");
         // A call the function ends with is a jump to the other function.
         let address = binary.find("last").unwrap().addr;
         let code = binary.decompile(address, None, None).unwrap();
-        assert!(code.contains("other("), "{target}:\n{code}");
-        assert!(!code.contains("vlk_dynamic"), "{target}:\n{code}");
+        assert!(code.contains("other("), "{target} {flags:?}:\n{code}");
+        assert!(!code.contains("vlk_dynamic"), "{target} {flags:?}:\n{code}");
         checked += 1;
     }
-    eprintln!("checked {checked} architectures");
+    eprintln!("checked {checked} objects");
 }
 
 /// A reference in an object file to data, the object's own or another module's, is

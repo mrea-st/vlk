@@ -133,7 +133,8 @@ fn render_unaligned(
     let original_code = original
         .render(references, symbols, data_ranges, Variables::Merged)
         .code;
-    let candidate = prepare_function(&merged, references, symbols);
+    let mut candidate = prepare_function(&merged, references, symbols);
+    candidate.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, &merged);
     let candidate_code = candidate
         .render(references, symbols, data_ranges, Variables::Merged)
         .code;
@@ -165,6 +166,9 @@ enum Variables {
 struct PreparedFunction {
     baseline: Prepared,
     candidate: Option<Prepared>,
+    /// The rewrite that made the function prepared from the one analyzed, for the
+    /// checker.
+    merged: Option<vlk_analysis::passes::Step>,
 }
 
 fn prepare_function(
@@ -199,6 +203,7 @@ fn prepare_function(
         candidate: prepared
             .candidate
             .map(|candidate| prepare(ir, candidate, references, symbols)),
+        merged: None,
     }
 }
 
@@ -213,18 +218,29 @@ impl PreparedFunction {
         let baseline = self
             .baseline
             .render(references, symbols, data_ranges, variables);
-        let Some(candidate) = &self.candidate else {
-            return baseline;
+        let (chosen, rendered) = match &self.candidate {
+            None => (&self.baseline, baseline),
+            Some(candidate) => {
+                let rendered = candidate.render(references, symbols, data_ranges, variables);
+                if super::cost::casts(&rendered.code) <= super::cost::casts(&baseline.code)
+                    && rendered.code.lines().count() <= baseline.code.lines().count()
+                    && rendered.code.matches("goto ").count()
+                        <= baseline.code.matches("goto ").count()
+                {
+                    (candidate, rendered)
+                } else {
+                    (&self.baseline, baseline)
+                }
+            }
         };
-        let candidate = candidate.render(references, symbols, data_ranges, variables);
-        if super::cost::casts(&candidate.code) <= super::cost::casts(&baseline.code)
-            && candidate.code.lines().count() <= baseline.code.lines().count()
-            && candidate.code.matches("goto ").count() <= baseline.code.matches("goto ").count()
-        {
-            candidate
-        } else {
-            baseline
+        // The variables are split only for what is printed.
+        if matches!(variables, Variables::Split) {
+            vlk_analysis::passes::printed(
+                chosen.folded.addr,
+                self.merged.iter().chain(&chosen.steps),
+            );
         }
+        rendered
     }
 }
 
@@ -242,6 +258,8 @@ struct Prepared {
     float_entries: rustc_hash::FxHashSet<u16>,
     variadic: Option<super::variadic::Plan>,
     classification: Option<(FunctionIr, Vec<Node>)>,
+    /// The rewrites that made `folded`, for the checker.
+    steps: Vec<vlk_analysis::passes::Step>,
 }
 
 fn prepare(
@@ -256,6 +274,7 @@ fn prepare(
         plan,
         incoming,
         frame,
+        steps,
     } = variant;
     naming::roles::name_parameters(&mut folded, symbols);
     for param in &mut folded.params {
@@ -310,6 +329,7 @@ fn prepare(
         classification,
         structured,
         folded,
+        steps,
     }
 }
 

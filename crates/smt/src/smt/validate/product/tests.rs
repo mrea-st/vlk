@@ -1,5 +1,6 @@
 use super::*;
 use crate::smt::raw_bin;
+use crate::smt::validate::Replies as _;
 use vlk_ir::ir::memory::stack_offsets;
 use vlk_ir::ir::{BinOp, Cond, RegRef, Stmt};
 use vlk_types::types::Convention;
@@ -8190,7 +8191,7 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
         assign(11, plus(11, 24)),
         exit(r(11), r(12)),
     );
-    let checked = |less: u64| {
+    let counted = |less: u64| {
         let count = raw_bin(
             BinOp::Add,
             raw_bin(
@@ -8224,10 +8225,23 @@ fn a_register_dead_past_its_copy_still_relates_what_it_set() {
         assert!(!candidates(&application).contains(&pair));
         let (every, all) = super::candidates(&application, true);
         assert!(all && every.contains(&pair));
-        check(&application, 50_000_000, 1_000_000_000)
+        application
     };
-    assert_eq!(checked(1), Verdict::Proved);
-    let wrong = checked(2);
+    let right = counted(1);
+    let kept = std::sync::Arc::new(Kept::default());
+    let (verdict, without) = checked_keeping(&right, &kept);
+    assert_eq!(verdict, Verdict::Proved);
+    // The hint names equations only every pair of registers gives.
+    let hint = kept.recall(&hints::key(&right)).expect("a hint");
+    let kept = std::sync::Arc::new(Kept::default());
+    kept.keep(&hints::key(&right), &hint);
+    let (verdict, with) = checked_keeping(&right, &kept);
+    assert_eq!(verdict, Verdict::Proved);
+    assert!(
+        with < without,
+        "{with} queries with the hint, {without} without"
+    );
+    let wrong = check(&counted(2), 50_000_000, 1_000_000_000);
     assert!(not_proved(&wrong), "{wrong:?}");
 }
 
@@ -8373,4 +8387,451 @@ fn addresses_wrap_at_the_pointer_width() {
     };
     assert_eq!(swapped(false), Verdict::Proved);
     assert!(not_proved(&swapped(true)));
+}
+
+/// One store in place of narrower ones side by side is checked as those, in either byte
+/// order, where it stands.
+#[test]
+fn a_store_that_joins_narrower_ones_is_checked_as_those() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |old: Vec<Stmt>, new: Vec<Stmt>, big_endian: bool| {
+        let side = |mut stmts: Vec<Stmt>| {
+            if !matches!(stmts.last(), Some(Stmt::Ret { .. })) {
+                stmts.push(ret(Expr::Const(0)));
+            }
+            vec![block(0, stmts)]
+        };
+        let mut application = application(side(old), side(new));
+        application.big_endian = big_endian;
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    let load = |addr: Expr, width| Expr::Load {
+        addr: Box::new(addr),
+        width,
+        signed: false,
+    };
+    let part = |value: Expr, shift| raw_bin(BinOp::Shr, value, Expr::Const(shift));
+    for big_endian in [false, true] {
+        // The shift of the part of a value `whole` bytes wide that lies at `offset`.
+        let shift = |offset: u8, width: u8, whole: u8| {
+            8 * u64::from(if big_endian {
+                whole - width - offset
+            } else {
+                offset
+            })
+        };
+        for (whole, parts) in [
+            (8, vec![(0, 4), (4, 4)]),
+            (8, vec![(4, 4), (0, 4)]),
+            (4, vec![(0, 2), (2, 2)]),
+            (8, vec![(4, 2), (0, 4), (6, 2)]),
+        ] {
+            let stores = |value: &dyn Fn() -> Expr, moved: u64| -> Vec<Stmt> {
+                parts
+                    .iter()
+                    .map(|&(offset, width)| {
+                        store_of(
+                            plus(0, i64::from(offset)),
+                            part(value(), shift(offset, width, whole) ^ moved),
+                            width,
+                        )
+                    })
+                    .collect()
+            };
+            let joined = vec![store_of(r(0), r(1), whole)];
+            assert_eq!(
+                checked(stores(&|| r(1), 0), joined.clone(), big_endian),
+                Verdict::Proved,
+                "{parts:?}"
+            );
+            assert!(
+                not_proved(&checked(stores(&|| r(1), 8), joined, big_endian)),
+                "{parts:?}"
+            );
+        }
+
+        // The joined store's value reads what the store writes.
+        let next = || raw_bin(BinOp::Add, load(r(0), 8), Expr::Const(1));
+        let words = |value: Expr| {
+            [
+                store_of(plus(0, 4), part(value.clone(), shift(4, 4, 8)), 4),
+                store_of(r(0), part(value, shift(0, 4, 8)), 4),
+            ]
+        };
+        let [high, low] = words(r(2));
+        assert_eq!(
+            checked(
+                vec![assign(2, next()), high.clone(), low.clone()],
+                vec![store(r(0), next())],
+                big_endian
+            ),
+            Verdict::Proved
+        );
+        // Read again after the low half of the sum was written, the high half may be another.
+        let [past, at] = words(next());
+        let low_first = if big_endian { [past, at] } else { [at, past] };
+        assert!(not_proved(&checked(
+            low_first.into(),
+            vec![store(r(0), next())],
+            big_endian
+        )));
+
+        // A load between the two stores reads what the joined one has not written yet,
+        // unless it reads other bytes.
+        let around = |addr: i64| {
+            let read = assign(3, load(plus(0, addr), 4));
+            checked(
+                vec![high.clone(), read.clone(), low.clone(), ret(r(3))],
+                vec![store(r(0), r(2)), read, ret(r(3))],
+                big_endian,
+            )
+        };
+        assert!(not_proved(&around(0)));
+        assert_eq!(around(4), Verdict::Proved);
+        assert_eq!(around(8), Verdict::Proved);
+
+        // A store between them the check does not see passed.
+        let between = store_of(plus(0, 8), r(4), 4);
+        assert!(matches!(
+            checked(
+                vec![high.clone(), between.clone(), low.clone()],
+                vec![store(r(0), r(2)), between],
+                big_endian
+            ),
+            Verdict::Unchecked(_)
+        ));
+    }
+
+    // The second word's address through a register and a mask, which an address space of
+    // 32 bits alone makes the one past the first.
+    let masked = |narrow: bool| {
+        let word = |index| Expr::reg(index, 32);
+        let mut application = application(
+            vec![block(
+                0,
+                vec![
+                    assign(5, raw_bin(BinOp::And, plus(0, 4), Expr::Const(0xffff_ffff))),
+                    store_of(r(0), word(1), 4),
+                    store_of(r(5), word(2), 4),
+                    ret(Expr::Const(0)),
+                ],
+            )],
+            vec![block(
+                0,
+                vec![
+                    store(
+                        r(0),
+                        raw_bin(
+                            BinOp::Or,
+                            raw_bin(BinOp::Shl, word(2), Expr::Const(32)),
+                            word(1),
+                        ),
+                    ),
+                    ret(Expr::Const(0)),
+                ],
+            )],
+        );
+        application.narrow_stack = narrow.then_some(13);
+        check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(masked(true), Verdict::Proved);
+    assert!(matches!(masked(false), Verdict::Unchecked(_)));
+}
+
+/// A call may lose an output on the rewritten side when nothing there reads its register
+/// afterwards.
+#[test]
+fn an_output_a_call_loses_is_read_by_nothing_after_it() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let called = |registers: &[u16]| {
+        let mut call = call();
+        if let Stmt::Call { outputs, .. } = &mut call {
+            *outputs = registers
+                .iter()
+                .map(|&register| vlk_ir::ir::CallOutput {
+                    register,
+                    dest: RegRef {
+                        index: register,
+                        width: 64,
+                    },
+                })
+                .collect();
+        }
+        call
+    };
+    let checked = |kept: &[u16], after_call: Vec<Stmt>, next: Vec<Stmt>| {
+        let side = |registers: &[u16]| {
+            let mut first = vec![called(registers)];
+            first.extend(after_call.clone());
+            first.push(br(1));
+            vec![block(0, first), block(1, next.clone())]
+        };
+        check(
+            &application(side(&[0, 2]), side(kept)),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let unread = || (Vec::new(), vec![ret(r(0))]);
+    let (after, next) = unread();
+    assert_eq!(checked(&[0], after, next), Verdict::Proved);
+    // Read in the same block, in the next, by a callee that may take any argument, and
+    // only past being written again.
+    let wrong = checked(&[0], vec![assign(0, r(2))], vec![ret(r(0))]);
+    assert!(not_proved(&wrong), "{wrong:?}");
+    let wrong = checked(&[0], Vec::new(), vec![ret(r(2))]);
+    assert!(not_proved(&wrong), "{wrong:?}");
+    let unnamed = call_of(Convention::SysV, None);
+    let wrong = checked(&[0], vec![unnamed], vec![ret(Expr::Const(0))]);
+    assert!(not_proved(&wrong), "{wrong:?}");
+    assert_eq!(
+        checked(&[0], vec![assign(2, r(0))], vec![ret(r(2))]),
+        Verdict::Proved
+    );
+    // The other output of the call is not the one it lost.
+    let (after, next) = unread();
+    let wrong = checked(&[2], after, next);
+    assert!(not_proved(&wrong), "{wrong:?}");
+
+    // The register does not hold what it did before the call either: the callee may change
+    // it whether or not anything takes what it leaves.
+    let saved = |registers: &[u16], returned: u16| {
+        let stmts = vec![assign(9, r(2)), called(registers), ret(r(returned))];
+        vec![block(0, stmts)]
+    };
+    let wrong = check(
+        &application(saved(&[0, 2], 9), saved(&[0], 2)),
+        50_000_000,
+        1_000_000_000,
+    );
+    assert!(not_proved(&wrong), "{wrong:?}");
+    assert_eq!(
+        check(
+            &application(saved(&[0, 2], 9), saved(&[0], 9)),
+            50_000_000,
+            1_000_000_000,
+        ),
+        Verdict::Proved
+    );
+
+    // A rewritten call takes no output the original's does not.
+    let gained = check(
+        &application(
+            vec![block(0, vec![called(&[0]), ret(r(0))])],
+            vec![block(0, vec![called(&[0, 2]), ret(r(0))])],
+        ),
+        50_000_000,
+        1_000_000_000,
+    );
+    assert!(matches!(gained, Verdict::Unchecked(_)), "{gained:?}");
+}
+
+/// An output in a register the callee leaves alone is what that register held before the
+/// call, on both sides, whether or not the rewritten call names it.
+#[test]
+fn a_lost_output_the_callee_preserves_is_what_its_register_held() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let checked = |clobbers: &[u16], returned: Expr| {
+        let side = |registers: &[(u16, u16)], value: Expr| {
+            let mut stmt = call();
+            if let Stmt::Call {
+                outputs,
+                clobbers: changed,
+                ..
+            } = &mut stmt
+            {
+                *changed = Some(clobbers.iter().copied().collect());
+                *outputs = registers
+                    .iter()
+                    .map(|&(register, dest)| vlk_ir::ir::CallOutput {
+                        register,
+                        dest: RegRef {
+                            index: dest,
+                            width: 64,
+                        },
+                    })
+                    .collect();
+            }
+            vec![block(0, vec![assign(9, r(2)), stmt, ret(value)])]
+        };
+        check(
+            &application(side(&[(0, 0), (2, 5)], r(5)), side(&[(0, 0)], returned)),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    for held in [r(2), r(9)] {
+        assert_eq!(checked(&[0, 1], held.clone()), Verdict::Proved);
+        let changed = checked(&[0, 1, 2], held);
+        assert!(not_proved(&changed), "{changed:?}");
+    }
+    for other in [r(0), r(1), r(5)] {
+        let wrong = checked(&[0, 1], other);
+        assert!(not_proved(&wrong), "{wrong:?}");
+    }
+}
+
+/// Checks the application with the replies and hints `kept` holds, and tells how many
+/// queries it asked z3.
+fn checked_keeping(application: &Application, kept: &std::sync::Arc<Kept>) -> (Verdict, usize) {
+    let replies: std::sync::Arc<dyn super::super::Replies> = kept.clone();
+    let limits = (50_000_000, 1_000_000_000);
+    let (verdict, stats) = check_measured(application, limits.0, limits.1, None, Some(&replies));
+    (verdict, stats.queries.iter().sum())
+}
+
+#[test]
+fn a_hint_chooses_what_is_tried_first_and_never_the_verdict() {
+    if !crate::smt::z3_available("kept hints") {
+        return;
+    }
+    const VALUE: u64 = 0x1234_5678_9abc;
+    let step = raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX));
+    let rewritten = |step: Expr, result: Expr| {
+        application(
+            entered_for_one_value(VALUE, plus(2, 1), r(6)),
+            entered_for_one_value(VALUE, step, result),
+        )
+    };
+    let right = rewritten(step.clone(), Expr::Const(VALUE));
+    let kept = std::sync::Arc::new(Kept::default());
+    let (verdict, without) = checked_keeping(&right, &kept);
+    assert_eq!(verdict, Verdict::Proved);
+    let hint = kept.recall(&hints::key(&right)).expect("a hint");
+    let hinted = |application: &Application, hint: &str| {
+        let kept = std::sync::Arc::new(Kept::default());
+        kept.keep(&hints::key(application), hint);
+        checked_keeping(application, &kept)
+    };
+    let (verdict, with) = hinted(&right, &hint);
+    assert_eq!(verdict, Verdict::Proved);
+    assert!(
+        with < without,
+        "{with} queries with the hint, {without} without"
+    );
+    let every = |application: &Application| {
+        let candidates = candidates(application);
+        let all = vec![(0..candidates.len()).collect(); application.before.len()];
+        format!("0 {}", hints::written(&candidates, &all))
+    };
+    let (names, blocks) = hint.rsplit_once(' ').expect("a block of the hint");
+    let stale = {
+        let mut parts: Vec<&str> = hint.split(' ').collect();
+        let names = vec!["00000000"; parts[1].split(',').count()].join(",");
+        parts[1] = &names;
+        parts.join(" ")
+    };
+    let wrong = [
+        every(&right),
+        hint.replace('1', "0"),
+        format!("{names} {}", blocks.replace('1', "0")),
+        names.to_owned(),
+        // Of a block more, of names no equation has now, in a model it was not proved in,
+        // cut short, and no hint at all.
+        format!("{hint} 1"),
+        stale,
+        hint.replacen('0', "2", 1),
+        hint[..hint.len() / 2].to_owned(),
+        "unsat".to_owned(),
+        String::new(),
+    ];
+    for hint in &wrong {
+        assert_eq!(hinted(&right, hint).0, Verdict::Proved, "{hint}");
+    }
+    // Neither the hint of the right rewrite nor any other proves a wrong one.
+    for wrong_rewrite in [
+        rewritten(plus(2, 2), Expr::Const(VALUE)),
+        rewritten(step, Expr::Const(VALUE + 1)),
+    ] {
+        for hint in wrong.iter().chain([&hint, &every(&wrong_rewrite)]) {
+            let (verdict, _) = hinted(&wrong_rewrite, hint);
+            assert!(not_proved(&verdict), "{hint}: {verdict:?}");
+        }
+    }
+}
+
+#[test]
+fn an_application_proved_in_a_later_model_is_tried_in_it_first() {
+    if !crate::smt::z3_available("kept hints") {
+        return;
+    }
+    // A slot of a private frame read back past a call, or kept in a register instead, and
+    // between them a loop that no sample enters, so that its equations take rounds to find.
+    const VALUE: u64 = 0x1234_5678_9abc;
+    let looped = |saved: Vec<Stmt>, [step, known, result]: [Expr; 3]| {
+        let past = |target, lhs, value| Stmt::Brif {
+            at: None,
+            cond: Cond::Ne,
+            lhs,
+            rhs: Expr::Const(value),
+            target,
+        };
+        let mut first = vec![assign(4, plus(4, -32))];
+        first.extend(saved);
+        first.extend([call(), assign(6, r(1)), past(0x30, r(1), VALUE)]);
+        vec![
+            block(0, first),
+            block(
+                0x10,
+                vec![assign(2, step), assign(7, plus(7, -1)), past(0x10, r(7), 0)],
+            ),
+            block(
+                0x20,
+                vec![ret(raw_bin(
+                    BinOp::Add,
+                    raw_bin(BinOp::Add, r(2), known),
+                    result,
+                ))],
+            ),
+            block(0x30, vec![ret(Expr::Const(0))]),
+        ]
+    };
+    let framed = |result: Expr| {
+        let before = looped(
+            vec![store(plus(4, 8), r(3))],
+            [plus(2, 1), r(6), load_of(plus(4, 8), 8)],
+        );
+        let after = looped(
+            Vec::new(),
+            [
+                raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX)),
+                Expr::Const(VALUE),
+                result,
+            ],
+        );
+        let frames = Frames {
+            before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
+            after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
+        };
+        Application {
+            private_frame: private_frame(&before, &[], 4),
+            frames: Some(frames),
+            ..followed(before, after)
+        }
+    };
+    let right = framed(r(3));
+    let kept = std::sync::Arc::new(Kept::default());
+    let (verdict, without) = checked_keeping(&right, &kept);
+    assert_eq!(verdict, Verdict::Proved);
+    let hint = kept.recall(&hints::key(&right)).expect("a hint");
+    assert!(!hint.starts_with('0'), "{hint}");
+    let again = std::sync::Arc::new(Kept::default());
+    again.keep(&hints::key(&right), &hint);
+    let (verdict, with) = checked_keeping(&right, &again);
+    assert_eq!(verdict, Verdict::Proved);
+    assert!(
+        with < without,
+        "{with} queries with the hint, {without} without"
+    );
+    let wrong = framed(plus(3, 1));
+    let forged = std::sync::Arc::new(Kept::default());
+    forged.keep(&hints::key(&wrong), &hint);
+    let (verdict, _) = checked_keeping(&wrong, &forged);
+    assert!(!matches!(verdict, Verdict::Proved), "{verdict:?}");
 }

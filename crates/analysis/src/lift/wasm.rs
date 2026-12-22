@@ -1030,23 +1030,4 @@ impl super::Machine for Lifter<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use vlk_loader::loader::wasm::Reader;
-
-    #[test]
-    fn a_listing_line_exits_after_a_trap_branch_return_or_tail_call() {
-        let exits = |bytes: &[u8]| {
-            let mut reader = Reader::new(bytes, 0);
-            super::exits(&super::decode::operation(&mut reader).unwrap())
-        };
-        assert!(exits(&[0x00]));
-        assert!(exits(&[0x0c, 0x00]));
-        assert!(exits(&[0x0e, 0x01, 0x00, 0x01]));
-        assert!(exits(&[0x0f]));
-        assert!(exits(&[0x12, 0x00]));
-        assert!(exits(&[0x13, 0x00, 0x00]));
-        assert!(!exits(&[0x0d, 0x00]));
-        assert!(!exits(&[0x10, 0x00]));
-        assert!(!exits(&[0x11, 0x00, 0x00]));
-    }
-}
+mod tests;

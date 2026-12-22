@@ -110,7 +110,7 @@ int umod3x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x1001056c */
 int smod3x(int x) {
-    return x - (uint32_t)(x / 3) * 3;
+    return x % 3;
 }
 
 == 0x100105a8 pmod8x

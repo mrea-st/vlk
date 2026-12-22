@@ -485,11 +485,12 @@ impl<'shared> Globals<'shared> {
     }
 
     pub(super) fn object_declarations(&self, body: &str) -> String {
+        let mentions: rustc_hash::FxHashSet<&str> = super::function::code_names(body).collect();
         self.used
             .borrow()
             .objects
             .iter()
-            .filter(|(_, name)| super::function::code_mentions(body, name))
+            .filter(|(_, name)| mentions.contains(name.as_str()))
             .map(|(address, name)| {
                 if let Some(Some(header)) = self.base.headers.get(address) {
                     return format!("#include <{header}>\n\n");
@@ -510,10 +511,11 @@ impl<'shared> Globals<'shared> {
         let used = self.used.borrow();
         // Views that overlap form one group, and so do the parts of a named
         // datum with its start: the group's base.
+        let mentions: rustc_hash::FxHashSet<&str> = super::function::code_names(body).collect();
         let mentioned = || {
             used.views
                 .iter()
-                .filter(|(_, global)| super::function::code_mentions(body, &global.name))
+                .filter(|(_, global)| mentions.contains(global.name.as_str()))
         };
         let datum_of = |address: u64, view: View| {
             self.part_of(address, view)

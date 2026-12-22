@@ -612,6 +612,9 @@ struct Class {
     size: Option<u64>,
     seeded: bool,
     accessed: usize,
+    /// Whether the evidence of the nodes agrees with the element size, so that
+    /// the layout holds all of it. A node alone may have evidence of no layout.
+    agrees: bool,
 }
 
 struct Unifier<'a, 's> {
@@ -689,16 +692,22 @@ impl Unifier<'_, '_> {
         }
     }
 
-    /// The class of `nodes` with an element size, or None where their evidence conflicts.
-    fn class(&mut self, nodes: Vec<Node>, size: Option<u64>) -> Option<Class> {
-        let mut class = Class {
-            nodes,
+    /// The class of no nodes yet, with an element size.
+    fn empty(size: Option<u64>) -> Class {
+        Class {
+            nodes: Vec::new(),
             layout: Layout::default(),
             size,
             seeded: false,
             accessed: 0,
-        };
-        for node in class.nodes.clone() {
+            agrees: true,
+        }
+    }
+
+    /// `class` with `nodes` added, or None where their evidence conflicts.
+    fn extended(&mut self, mut class: Class, nodes: &[Node]) -> Option<Class> {
+        let size = class.size;
+        for &node in nodes {
             match self.evidence(node, size) {
                 Evidence::Nothing => {}
                 Evidence::Fixed => return None,
@@ -709,6 +718,7 @@ impl Unifier<'_, '_> {
                 }
             }
         }
+        class.nodes.extend(nodes);
         Some(class)
     }
 
@@ -724,13 +734,12 @@ impl Unifier<'_, '_> {
     /// The class of `node` by itself.
     fn alone(&mut self, node: Node) -> Class {
         let size = self.size_of(node);
-        self.class(vec![node], size).unwrap_or(Class {
-            nodes: vec![node],
-            layout: Layout::default(),
-            size,
-            seeded: false,
-            accessed: 0,
-        })
+        self.extended(Self::empty(size), &[node])
+            .unwrap_or_else(|| Class {
+                nodes: vec![node],
+                agrees: false,
+                ..Self::empty(size)
+            })
     }
     /// Joins the classes of `a` and `b` when their evidence agrees. Where `a` is an
     /// argument for the parameter `b`, a parameter read only at offset 0 may take the
@@ -774,8 +783,16 @@ impl Unifier<'_, '_> {
                 (one, other) => one.or(other),
             },
         };
-        let nodes: Vec<Node> = first.nodes.iter().chain(&second.nodes).copied().collect();
-        self.class(nodes, size)
+        // The nodes add their evidence in order, so with the same element size
+        // the second class goes on from what the first already found.
+        if first.size == size {
+            return first
+                .agrees
+                .then(|| self.extended(first.clone(), &second.nodes))
+                .flatten();
+        }
+        let class = self.extended(Self::empty(size), &first.nodes)?;
+        self.extended(class, &second.nodes)
     }
 
     /// Whether a node of `class` shows anything of what it points at.

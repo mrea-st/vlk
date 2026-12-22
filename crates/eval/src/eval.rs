@@ -3,7 +3,7 @@
 //! 32-bit instruction does.
 
 use rustc_hash::FxHashMap;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod cxx;
 pub mod emulation;
@@ -106,6 +106,9 @@ pub trait CallState {
     fn written(&self, address: u64) -> bool;
 }
 
+/// The size of the pages `Observer::touched` counts memory in.
+pub const TOUCHED_PAGE: u64 = 0x1000;
+
 /// Sees a run as it goes.
 pub trait Observer {
     /// Each call as the run makes it, with the address of the instruction
@@ -123,6 +126,12 @@ pub trait Observer {
     /// wrote, whose value the machine leaves undefined, once the run ends.
     fn undefined_read(&mut self, address: u64) {
         let _ = address;
+    }
+
+    /// The pages of memory, by number, that a run over data read or wrote,
+    /// once it ends.
+    fn touched(&mut self, pages: BTreeSet<u64>) {
+        let _ = pages;
     }
 }
 
@@ -187,6 +196,7 @@ struct Machine<'a> {
     block_indices_by_address: FxHashMap<u64, usize>,
     result_extensions: &'a vlk_ir::ir::ResultExtensions,
     undefined_read: std::cell::Cell<Option<u64>>,
+    touched: std::cell::RefCell<BTreeSet<u64>>,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -230,6 +240,7 @@ impl Machine<'_> {
         if let Some(address) = self.undefined_read.get() {
             observe.undefined_read(address);
         }
+        observe.touched(self.touched.take());
         match executed {
             Ok(Some(value)) => Outcome::Return {
                 value,
@@ -297,6 +308,7 @@ impl<'a> Machine<'a> {
             block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
             result_extensions: &ir.result_extensions,
             undefined_read: std::cell::Cell::new(None),
+            touched: std::cell::RefCell::default(),
         };
         // The caller extended the narrow integers the declaration takes.
         for (&register, extension) in &ir.entry_extensions {
@@ -437,6 +449,16 @@ impl Machine<'_> {
             })
     }
 
+    /// Notes the pages of an access, where a run over data is observed.
+    fn touch(&self, addr: u64, bytes: u8) {
+        if self.data.is_some() {
+            let last = self.byte_address(addr, u64::from(bytes).saturating_sub(1));
+            self.touched
+                .borrow_mut()
+                .extend([addr / TOUCHED_PAGE, last / TOUCHED_PAGE]);
+        }
+    }
+
     /// Which byte of a value of `bytes` bytes the one at `offset` from
     /// its address is, counted from the least significant.
     fn place(&self, offset: u64, bytes: u8) -> u64 {
@@ -479,6 +501,7 @@ impl Machine<'_> {
         {
             return 0;
         }
+        self.touch(addr, bytes);
         (0..u64::from(bytes)).fold(0, |value, offset| {
             let place = self.place(offset, bytes);
             let at = self.byte_address(addr, offset);
@@ -495,6 +518,7 @@ impl Machine<'_> {
 
     fn store(&mut self, addr: u64, value: u64, bytes: u8) {
         let addr = self.byte_address(addr, 0);
+        self.touch(addr, bytes);
         if let Some(data) = self.data
             && (0..u64::from(bytes)).any(|offset| data.read_only(self.byte_address(addr, offset)))
         {

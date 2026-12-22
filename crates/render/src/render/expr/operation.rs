@@ -153,7 +153,14 @@ pub(crate) fn float_operand(
             float_operand(then, precision, ctx, 1, false),
             float_operand(els, precision, ctx, 1, true)
         ),
-        _ => operand(expr, ctx, parent, right),
+        // Only a floating-point operation gives C a float; the bits of any
+        // other value, as of a vector operation, are read as one.
+        Expr::Apply { op, .. }
+            if op.result_precision().is_some() || *op == Operation::Undefined =>
+        {
+            operand(expr, ctx, parent, right)
+        }
+        _ => bits_to_float(print(expr, ctx, 64), precision),
     }
 }
 

@@ -228,8 +228,9 @@ pub struct Image {
     pub global_pointer: Option<u64>,
     /// ARM mapping symbols and function entry modes, keyed by physical address.
     pub arm_modes: BTreeMap<u64, ArmMode>,
-    /// Immutable code sections of fixed-address ARM executables, which also hold literal pools.
+    /// Code sections of ARM images that the program cannot write, which also hold literal pools.
     pub literal_sections: Vec<std::ops::Range<u64>>,
+    /// The addresses in them that the loader may write, or that hold a relocation not applied.
     pub literal_relocations: std::collections::BTreeSet<u64>,
     /// Read-only data of a linked image whose bytes neither relocations nor
     /// the dynamic loader change, such as `.rodata` or `__TEXT,__const`:
@@ -259,7 +260,7 @@ pub struct Image {
     pub debug_path: Option<std::path::PathBuf>,
     pub sections: Vec<Section>,
     pub load_segments: Vec<Section>,
-    pub functions: BTreeMap<u64, Function>,
+    pub functions: super::Functions,
     pub data_symbols: BTreeMap<u64, String>,
     /// The size of each named datum whose size is known.
     pub data_sizes: BTreeMap<u64, u64>,
@@ -344,8 +345,6 @@ pub struct Image {
     pub(crate) go_results: std::sync::OnceLock<FxHashMap<u64, usize>>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
     pub go_argument_sizes: std::sync::OnceLock<FxHashMap<u64, u32>>,
-    /// The C++ virtual tables, by address point. Built on first use.
-    pub vtables: std::sync::OnceLock<std::collections::BTreeSet<u64>>,
     pub classes: std::sync::OnceLock<Vec<classes::Class>>,
     /// The types, globals and tables of a WebAssembly module.
     pub wasm: Option<std::sync::Arc<super::wasm::Module>>,
@@ -506,7 +505,7 @@ impl Image {
                 read_only: false,
             }],
             bytes: code,
-            functions: BTreeMap::new(),
+            functions: Default::default(),
             data_symbols: BTreeMap::new(),
             data_sizes: BTreeMap::new(),
             objc_selectors: BTreeMap::new(),
@@ -541,7 +540,6 @@ impl Image {
             go: false,
             languages: Default::default(),
             uncompressed: Default::default(),
-            vtables: Default::default(),
             classes: Default::default(),
             wasm: None,
         }

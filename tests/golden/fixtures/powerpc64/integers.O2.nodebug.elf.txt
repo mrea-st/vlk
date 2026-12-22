@@ -51,7 +51,7 @@ uint32_t rotate_left(uint32_t a0, int32_t a1) {
 == 0x100102f0 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x100102f0 */
-int32_t popcount(uint32_t a0) {
+int32_t popcount(uint64_t a0) {
     return __builtin_popcount(a0);
 }
 

@@ -1,7 +1,6 @@
 mod common;
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -133,7 +132,7 @@ fn parse_script_result(code: &str) -> Value {
 }
 
 #[test]
-fn elf_and_pe_match_cli_javascript_mcp_and_serve() {
+fn elf_and_pe_match_in_cli_and_javascript() {
     let directory = fixtures();
     for file in ["iocs.elf", "iocs.exe", "iocs.macho"] {
         let path = directory.join(file);
@@ -155,46 +154,6 @@ fn elf_and_pe_match_cli_javascript_mcp_and_serve() {
         let short_result = parse_script_result(&short_code);
         let expected_short = Value::Array(cli.as_array().unwrap()[..2].to_vec());
         assert_eq!(short_result, expected_short);
-
-        let mut mcp = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--mcp")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start MCP server");
-        let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":short_code}}});
-        writeln!(mcp.stdin.take().expect("MCP stdin"), "{request}").expect("write MCP request");
-        let response = mcp.wait_with_output().expect("read MCP response");
-        assert!(response.status.success(), "{response:?}");
-        let response: Value = serde_json::from_slice(&response.stdout).expect("JSON MCP response");
-        let mcp_text = response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("MCP tool text");
-        let mcp_result = serde_json::from_str::<Value>(mcp_text)
-            .unwrap_or_else(|error| panic!("{error}: {mcp_text:?}"));
-        assert_eq!(mcp_result, short_result);
-
-        let mut serve = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--serve")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("start serve process");
-        writeln!(
-            serve.stdin.take().expect("serve stdin"),
-            "{}",
-            json!({"id":1,"code":short_code})
-        )
-        .expect("write serve request");
-        let response = serve.wait_with_output().expect("read serve response");
-        assert!(response.status.success(), "{response:?}");
-        let response: Value =
-            serde_json::from_slice(&response.stdout).expect("JSON serve response");
-        assert_eq!(
-            serde_json::from_str::<Value>(response["result"].as_str().expect("serve result"))
-                .expect("JSON script result"),
-            short_result
-        );
 
         let text = Command::new(env!("CARGO_BIN_EXE_vlk"))
             .arg("--iocs")

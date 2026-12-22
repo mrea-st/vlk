@@ -174,7 +174,7 @@ int find_first(int *p, int n, int v) {
             if (v5 == 0xffffffff) {
                 return -1;
             }
-            struct S1 *v6 = (struct S1 *)(uintptr_t)(v1 + (v4 << 2));
+            struct S1 *v6 = (struct S1 *)((uint32_t)v1 + ((uint64_t)v4 << 2));
             if (v6->f_4 == v) {
                 return v4 + 1;
             }

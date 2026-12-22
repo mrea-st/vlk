@@ -82,7 +82,7 @@ int64_t sdiv10(uint64_t a0) {
 == 0x113fa sdiv16
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x113fa */
-int32_t sdiv16(int32_t a0) {
+int32_t sdiv16(int64_t a0) {
     return (int32_t)(a0 + ((uint64_t)a0 << 1 >> 60)) >> 4;
 }
 

@@ -55,7 +55,6 @@ int fallthrough(int x) {
 
     result = 0;
     if ((uint32_t)x < 4) {
-        int32_t v2 = *(uint32_t *)((((uint64_t)x << 2) + 0x10148) & 0xffffffff);
         switch (x) {
         case 0:
             result = 1;

@@ -3637,6 +3637,39 @@ fn va_start_and_va_arg_print_as_the_macros_on_the_named_list() {
     assert!(text.contains("va_arg(varargs, unsigned int)"), "{text}");
 }
 
+/// The text of the second read is that of the first, which it does not use.
+#[test]
+fn two_arguments_of_one_type_read_in_a_row_are_both_printed() {
+    use vlk_ir::ir::va_list::{Arg, Layout};
+    let mut ir = variadic_ir(Arg {
+        layout: Layout::SysV,
+        float: false,
+        width: 4,
+        signed: true,
+    });
+    let first = ir.blocks[0].stmts[1].clone();
+    let Stmt::Machine { outputs, .. } = &mut ir.blocks[0].stmts[1] else {
+        unreachable!("the statement is a read");
+    };
+    let read = outputs[0];
+    let other = RegRef {
+        index: read.index + 1,
+        ..read
+    };
+    outputs[0] = other;
+    ir.blocks[0].stmts.insert(2, first);
+    let Some(Stmt::Ret { value, .. }) = ir.blocks[0].stmts.last_mut() else {
+        unreachable!("the last statement returns");
+    };
+    *value = Expr::bin(
+        BinOp::Sub,
+        Expr::reg(other.index, other.width),
+        Expr::reg(read.index, read.width),
+    );
+    let text = rendered(&ir);
+    assert_eq!(text.matches("va_arg(varargs, int)").count(), 2, "{text}");
+}
+
 /// A float that arrives as bits in an integer parameter is read through
 /// its bits wherever an operation takes it as a float, in either arm of a
 /// select too, never converted as a number.
@@ -3685,4 +3718,59 @@ fn an_integer_parameter_read_as_a_float_is_reinterpreted() {
         )),
         "{text}"
     );
+}
+
+/// A vector operation gives C the bits of its result as an integer, which a
+/// variable of a float type takes as bits, never converted as a number.
+#[test]
+fn a_vector_result_assigned_to_a_float_variable_is_reinterpreted() {
+    let variable = vlk_ir::ir::TEMP_BASE;
+    let lanes = Expr::apply(
+        Operation::Lanes(vlk_ir::ir::LaneOp::Sub, 32),
+        vec![Expr::Const(0x1f00_0000_1f00), Expr::reg(0, 64)],
+    );
+    let assign = |value: Expr| Stmt::Assign {
+        dest: RegRef {
+            index: variable,
+            width: 64,
+        },
+        value,
+        at: None,
+    };
+    let double = |value: Expr| Expr::Apply {
+        op: Operation::FloatAdd(Precision::Double),
+        args: vec![value, Expr::Const(1.0f64.to_bits())],
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            assign(lanes),
+            Stmt::Store {
+                addr: Expr::reg(1, 64),
+                value: double(Expr::reg(variable, 64)),
+                width: 8,
+                at: None,
+            },
+            Stmt::Ret {
+                value: double(Expr::reg(variable, 64)),
+                at: None,
+            },
+        ],
+    );
+    ir.params = [0, 1]
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::I64,
+        })
+        .into();
+    ir.ret_type = CType::Named("double".to_owned());
+    ir.value_types
+        .insert(variable, CType::Named("double".to_owned()));
+    let text = rendered(&ir);
+    let line = text
+        .lines()
+        .find(|line| line.contains("vlk_sub_lanes32(0x1f0000001f00"))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(line.contains(".bits = vlk_sub_lanes32("), "{text}");
 }

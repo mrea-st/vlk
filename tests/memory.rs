@@ -1,7 +1,7 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use serde_json::{Value, json};
 use vlk::script::Engine;
@@ -32,28 +32,8 @@ fn script(code: &str) -> Value {
     serde_json::from_str(&result.output).expect("a JSON script result")
 }
 
-fn mcp(code: &str) -> Value {
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the MCP server starts");
-    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code,"max_output_chars":20000}}});
-    let output = common::mcp_request(child, &request);
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).expect("a JSON response");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    serde_json::from_str(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("text content"),
-    )
-    .expect("a JSON result")
-}
-
 #[test]
-fn every_interface_searches_reads_and_detects_on_each_architecture() {
+fn cli_and_scripts_search_read_and_detect_on_each_architecture() {
     for arch in ARCHITECTURES {
         let path = common::root().join(format!("tests/data/byte_search/{arch}.elf"));
         let prefix = format!("const b=vlk.open({path:?}); ");
@@ -61,7 +41,6 @@ fn every_interface_searches_reads_and_detects_on_each_architecture() {
         let expected = cli(&path, &["--search", "48 8b ?? 24"]);
         assert_eq!(expected["matches"].as_array().unwrap().len(), 1, "{arch}");
         assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
-        assert_eq!(mcp(&format!("{prefix}{query}")), expected, "{arch}");
         let zeros = cli(
             &path,
             &[
@@ -88,11 +67,9 @@ fn every_interface_searches_reads_and_detects_on_each_architecture() {
         assert_eq!(expected["values"], json!(["0xfedcba9876543210"]), "{arch}");
         let query = "b.readMemory('large_integer','u64')";
         assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
-        assert_eq!(mcp(&format!("{prefix}{query}")), expected, "{arch}");
         let expected = cli(&path, &["--detect-constants"]);
         let query = "b.detectConstants()";
         assert_eq!(script(&format!("{prefix}{query}")), expected, "{arch}");
-        assert_eq!(mcp(&format!("{prefix}{query}")), expected, "{arch}");
         let matches = expected["matches"].as_array().unwrap();
         for name in [
             "aes_sbox",
@@ -177,7 +154,7 @@ fn text_integers_structs_arrays_and_global_names_are_visible() {
 }
 
 #[test]
-fn ranges_and_failures_are_consistent_and_mcp_recovers() {
+fn ranges_and_failures_are_consistent_in_scripts_and_the_cli() {
     let path = common::root().join("tests/data/byte_search/x86_64.elf");
     let binary = Binary::open(&path).unwrap();
     let address = binary.find_address("wildcard_bytes").unwrap();
@@ -200,7 +177,7 @@ fn ranges_and_failures_are_consistent_and_mcp_recovers() {
     assert_eq!(expected["matches"].as_array().unwrap().len(), 1);
     let prefix = format!("const b=vlk.open({path:?}); ");
     assert_eq!(
-        mcp(&format!(
+        script(&format!(
             "{prefix} b.search('48 8b ?? 24',{{start:{start:?},end:{end:?},section:{section:?}}})"
         )),
         expected
@@ -208,7 +185,7 @@ fn ranges_and_failures_are_consistent_and_mcp_recovers() {
     let code = format!(
         "{prefix} const errors=[]; for(const run of [()=>b.search('xx'),()=>b.search('256',{{encoding:'integer',width:1}}),()=>b.readMemory('0xffffffffffffffff','u64'),()=>b.readMemory('record','missing'),()=>b.readMemory('record','u64',{{count:100000}})]) {{try{{run()}}catch(e){{errors.push(e.message)}}}} ({{errors,ok:b.readMemory('large_integer','u64').values}})"
     );
-    let result = mcp(&code);
+    let result = script(&code);
     assert_eq!(result["errors"].as_array().unwrap().len(), 5);
     assert_eq!(result["ok"], json!(["0xfedcba9876543210"]));
     for args in [
@@ -345,5 +322,4 @@ fn pe_virtual_tails_are_zero_without_reading_the_next_file_region() {
         "const b=vlk.open({path:?}); ({{read:b.readMemory({tail:?},'u32',{{count:4}}),pattern:b.search('00 00 00 00',{{start:{start:?},end:{end:?}}})}})"
     );
     assert_eq!(script(&code), json!({"read":read,"pattern":pattern}));
-    assert_eq!(mcp(&code), json!({"read":read,"pattern":pattern}));
 }

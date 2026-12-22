@@ -4,8 +4,8 @@
    function faults where nothing is mapped, is recorded, and returns the
    values the interpreter gives a call of that ordinal.
 
-   The host header before this file supplies vlk_context and its register
-   access; the function's translation unit supplies vlk_entry, the callees
+   The host header before this file supplies vlk_context, its register
+   access and the addresses the host keeps for itself; the function's translation unit supplies vlk_entry, the callees
    and the keys of the result registers. */
 
 #include <dlfcn.h>
@@ -36,6 +36,13 @@ extern const uint64_t vlk_result_keys[4];
 #define VLK_CALLS 1024
 #define VLK_STRING 256
 #define VLK_OUTPUT (1 << 22)
+#define VLK_SPANS 4096
+/* The stack a run finds filled, and the one its faults are handled on. */
+#define VLK_FILLED (1 << 16)
+#define VLK_HANDLER (1 << 18)
+/* How often the driver starts again for a layout that leaves the binary's
+   addresses free. */
+#define VLK_STARTS 16
 
 struct vlk_range {
     uint64_t start, size, read_only;
@@ -44,6 +51,17 @@ struct vlk_range {
 
 static struct vlk_range *vlk_ranges;
 static uint64_t vlk_range_count;
+/* The functions and imports of the binary, where a call must fault. */
+static uint64_t *vlk_code;
+static uint64_t vlk_code_count;
+
+struct vlk_span {
+    uintptr_t start, end;
+};
+/* The binary's pages this program keeps free of anything else, and those
+   something of its own or of the system already holds. */
+static struct vlk_span vlk_reserved[VLK_SPANS], vlk_occupied[VLK_SPANS];
+static int vlk_reserved_count, vlk_occupied_count;
 static long vlk_page_size;
 static uintptr_t vlk_pages[VLK_PAGES];
 static int vlk_page_count;
@@ -137,6 +155,79 @@ static uint8_t vlk_initial(uint64_t address) {
         return range->bytes[address - range->start];
     }
     return (uint8_t)vlk_hash(vlk_seed, address);
+}
+
+/* Whether something is mapped at `address` that a read would not fault on. */
+static int vlk_readable(uintptr_t address) {
+    int ends[2];
+    if (pipe(ends) != 0) {
+        exit(2);
+    }
+    int readable = write(ends[1], (const void *)address, 1) == 1;
+    close(ends[0]);
+    close(ends[1]);
+    return readable;
+}
+
+static int vlk_in(const struct vlk_span *spans, int count, uintptr_t page) {
+    for (int i = 0; i < count; i++) {
+        if (spans[i].start <= page && page < spans[i].end) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void vlk_add(struct vlk_span *spans, int *count, uintptr_t start, uintptr_t end) {
+    if (*count > 0 && spans[*count - 1].end == start) {
+        spans[*count - 1].end = end;
+        return;
+    }
+    if (*count == VLK_SPANS) {
+        exit(2);
+    }
+    spans[(*count)++] = (struct vlk_span){start, end};
+}
+
+/* Takes the pages from `start` to `end` so that nothing else is mapped
+   there and every access faults, and notes those already taken. Pages the
+   system gives to no program are neither: an access to them faults too. */
+static void vlk_reserve(uintptr_t start, uintptr_t end) {
+    void *mapped = mmap((void *)start, end - start, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (mapped == (void *)start) {
+        vlk_add(vlk_reserved, &vlk_reserved_count, start, end);
+        return;
+    }
+    if (mapped != MAP_FAILED) {
+        munmap(mapped, end - start);
+    }
+    uintptr_t pages = (end - start) / vlk_page_size;
+    if (pages > 1) {
+        uintptr_t middle = start + pages / 2 * vlk_page_size;
+        vlk_reserve(start, middle);
+        vlk_reserve(middle, end);
+    } else if (!vlk_in(vlk_reserved, vlk_reserved_count, start) && vlk_readable(start)) {
+        vlk_add(vlk_occupied, &vlk_occupied_count, start, end);
+    }
+}
+
+static void vlk_reserve_binary(void) {
+    uintptr_t mask = ~(uintptr_t)(vlk_page_size - 1);
+    for (uint64_t i = 0; i < vlk_range_count; i++) {
+        uintptr_t start = vlk_ranges[i].start & mask;
+        uintptr_t end = (vlk_ranges[i].start + vlk_ranges[i].size + vlk_page_size - 1) & mask;
+        if (start < end) {
+            vlk_reserve(start, end);
+        }
+    }
+    uintptr_t last = 1;
+    for (uint64_t i = 0; i < vlk_code_count; i++) {
+        uintptr_t page = vlk_code[i] & mask;
+        if (page != last && !vlk_in(vlk_occupied, vlk_occupied_count, page)) {
+            vlk_reserve(page, page + vlk_page_size);
+        }
+        last = page;
+    }
 }
 
 static int vlk_mapped(uintptr_t page) {
@@ -279,9 +370,11 @@ static void vlk_fault(int sig, siginfo_t *info, void *opaque) {
         /* Only a write to read-only data faults on a page already mapped. */
         vlk_finish("trap", address);
     }
-    if (vlk_page_count < VLK_PAGES) {
+    int host = VLK_HOST_START <= page && page < VLK_HOST_END;
+    if (vlk_page_count < VLK_PAGES && !host) {
+        int fixed = vlk_in(vlk_reserved, vlk_reserved_count, page) ? MAP_FIXED : 0;
         void *mapped = mmap((void *)page, vlk_page_size, PROT_READ | PROT_WRITE,
-                            MAP_PRIVATE | MAP_ANON, -1, 0);
+                            MAP_PRIVATE | MAP_ANON | fixed, -1, 0);
         if (mapped == (void *)page) {
             vlk_pages[vlk_page_count++] = page;
             for (long i = 0; i < vlk_page_size; i++) {
@@ -348,7 +441,24 @@ static void vlk_read_image(const char *path) {
         }
         range->bytes = bytes;
     }
+    if (fread(&vlk_code_count, 8, 1, file) != 1) {
+        exit(2);
+    }
+    vlk_code = calloc(vlk_code_count + 1, sizeof *vlk_code);
+    if (fread(vlk_code, 8, vlk_code_count, file) != vlk_code_count) {
+        exit(2);
+    }
     fclose(file);
+}
+
+/* Leaves the same bytes below the caller's frame before every run: the
+   printed code reads them where it leaves something undefined, and they
+   would else be what the driver last did there. */
+static __attribute__((noinline)) void vlk_fill_stack(void) {
+    volatile uint64_t filled[VLK_FILLED / 8];
+    for (size_t i = 0; i < VLK_FILLED / 8; i++) {
+        filled[i] = 0xaaaaaaaaaaaaaaaaULL;
+    }
 }
 
 static void vlk_run(unsigned long long (*entry)(const unsigned long long *),
@@ -359,6 +469,7 @@ static void vlk_run(unsigned long long (*entry)(const unsigned long long *),
     vlk_hex(top);
     vlk_text("\n");
     struct itimerval timer = {{0, 0}, {0, 200000}};
+    vlk_fill_stack();
     setitimer(ITIMER_VIRTUAL, &timer, 0);
     uint64_t value = entry(arguments);
     struct itimerval stopped = {{0, 0}, {0, 0}};
@@ -370,10 +481,22 @@ static void vlk_run(unsigned long long (*entry)(const unsigned long long *),
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
+    if (argc != 2 && argc != 3) {
         return 2;
     }
+    vlk_page_size = getpagesize();
     vlk_read_image(argv[1]);
+    vlk_reserve_binary();
+    /* Where the system places a program and its heap differs from one start
+       to the next, unless the starter turned that off. */
+    int starts = argc == 3 ? atoi(argv[2]) : 1;
+    if (vlk_occupied_count > 0 && starts < VLK_STARTS) {
+        char next[16];
+        snprintf(next, sizeof next, "%d", starts + 1);
+        char *arguments[] = {argv[0], argv[1], next, 0};
+        execv(argv[0], arguments);
+        return 2;
+    }
     vlk_records = dup(1);
     int null = open("/dev/null", O_WRONLY);
     if (vlk_records < 0 || null < 0 || dup2(null, 1) < 0) {
@@ -385,12 +508,19 @@ int main(int argc, char **argv) {
         return 2;
     }
     vlk_program_base = program.dli_fbase;
-    vlk_page_size = getpagesize();
+    /* A fault handled on the run's own stack would leave its frame there. */
+    static char handler[VLK_HANDLER];
+    stack_t stack = {0};
+    stack.ss_sp = handler;
+    stack.ss_size = sizeof handler;
+    if (sigaltstack(&stack, 0) != 0) {
+        return 2;
+    }
     int faults[] = {SIGSEGV, SIGBUS};
     for (unsigned i = 0; i < 2; i++) {
         struct sigaction action = {0};
         action.sa_sigaction = vlk_fault;
-        action.sa_flags = SA_SIGINFO | SA_NODEFER;
+        action.sa_flags = SA_SIGINFO | SA_NODEFER | SA_ONSTACK;
         sigaddset(&action.sa_mask, SIGVTALRM);
         sigaction(faults[i], &action, 0);
     }
@@ -398,6 +528,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 4; i++) {
         struct sigaction action = {0};
         action.sa_handler = vlk_signal;
+        action.sa_flags = SA_ONSTACK;
         sigaction(stops[i], &action, 0);
     }
     uint64_t entry, count;
@@ -420,6 +551,12 @@ int main(int argc, char **argv) {
         vlk_overflow = 0;
         vlk_ordinal = 0;
         vlk_stop = 0;
+        for (int i = 0; i < vlk_occupied_count; i++) {
+            vlk_text("o");
+            vlk_hex(vlk_occupied[i].start);
+            vlk_hex(vlk_occupied[i].end);
+            vlk_text("\n");
+        }
         if (sigsetjmp(vlk_jump, 1) == 0) {
             vlk_run(vlk_entries[entry], arguments);
         } else {
@@ -431,7 +568,13 @@ int main(int argc, char **argv) {
         }
         vlk_written();
         while (vlk_page_count > 0) {
-            munmap((void *)vlk_pages[--vlk_page_count], vlk_page_size);
+            uintptr_t page = vlk_pages[--vlk_page_count];
+            if (vlk_in(vlk_reserved, vlk_reserved_count, page)) {
+                mmap((void *)page, vlk_page_size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1,
+                     0);
+            } else {
+                munmap((void *)page, vlk_page_size);
+            }
         }
         if (vlk_overflow) {
             vlk_length = 0;

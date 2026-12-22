@@ -15,7 +15,7 @@ uint64_t vlk_jump_target(uint64_t);
 -- decompile
 /* vlk pseudo-C: tail_target @ 0x11154 */
 int tail_target(int x) {
-    return x + ((uint64_t)x << 1) + 1;
+    return (uint32_t)x * 3 + 1;
 }
 
 == 0x11166 tail_direct

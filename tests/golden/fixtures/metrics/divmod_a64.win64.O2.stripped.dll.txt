@@ -95,29 +95,28 @@ int64_t sub_1800010c0(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
 int32_t sub_1800010d0(int32_t a0) {
-    return a0 - (uint32_t)(a0 / 3) * 3;
+    return a0 % 3;
 }
 
 == 0x1800010f0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010f0 @ 0x1800010f0 */
 uint32_t sub_1800010f0(uint32_t a0) {
-    return a0 - (0xaaaaaaab * (uint64_t)a0 >> 33) * 3;
+    return a0 % 3;
 }
 
 == 0x180001110 -
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
 uint32_t sub_180001110(uint32_t a0) {
-    uint64_t v2 = a0;
-    return a0 - ((0xcccccccd * v2 >> 35) + (0xcccccccd * v2 >> 35)) * 5;
+    return a0 % 10;
 }
 
 == 0x180001130 -
 -- decompile
 /* vlk pseudo-C: sub_180001130 @ 0x180001130 */
 int32_t sub_180001130(int32_t a0) {
-    return a0 - ((uint32_t)(a0 / 10) + a0 / 10) * 5;
+    return a0 % 10;
 }
 
 == 0x180001150 -

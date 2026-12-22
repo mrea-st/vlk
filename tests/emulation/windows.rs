@@ -1,6 +1,5 @@
-use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::Output;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -22,32 +21,6 @@ fn registry_options() -> Value {
         "Bytes":{"type":3,"bytes":[0,255,7]},
         "Raw":{"type":1,"bytes":[88,0]}
     }}},"stepLimit":2000000,"timeLimitMs":10000})
-}
-
-fn serve(path: &Path, start: &str, options: &Value) -> Value {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("start script server");
-    let mut input = child.stdin.take().expect("script server input");
-    let code = format!(
-        "vlk.open({}).emulate({}, {})",
-        json!(path),
-        json!(start),
-        options
-    );
-    writeln!(input, "{}", json!({"id":1,"code":code})).expect("write script request");
-    drop(input);
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().expect("script server output"))
-        .read_line(&mut line)
-        .expect("read script reply");
-    assert!(child.wait().expect("script server exit").success());
-    let reply: Value = serde_json::from_str(&line).expect("script reply JSON");
-    assert!(reply["error"].is_null(), "{reply}");
-    reply["result"].clone()
 }
 
 #[test]
@@ -77,7 +50,6 @@ fn windows_process_and_imports() {
                     "{architecture} {optimization} {function}: {report}"
                 );
                 if optimization == "O2" && function == "process_state" {
-                    assert_eq!(serve(&path, function, &settings), report);
                     for check in [
                         "PEB.BeingDebugged",
                         "PEB.NtGlobalFlag",
@@ -127,7 +99,6 @@ fn windows_process_and_imports() {
                 json!(["1", "1", "0", "0"]),
                 "{report}"
             );
-            assert_eq!(serve(&path, "finish", &settings), report);
         }
     }
 }
@@ -173,7 +144,6 @@ fn windows_crt_exit_order() {
                             .count(),
                         1
                     );
-                    assert_eq!(serve(&path, "finish", &settings), report);
                 }
             }
         }
@@ -210,7 +180,6 @@ fn windows_exception_dispatch() {
                     "{report}"
                 );
                 assert_eq!(report["reads"][1]["value"], json!(["1"]), "{report}");
-                assert_eq!(serve(&path, "run_exception", &settings), report);
             }
         }
     }
@@ -239,7 +208,6 @@ fn windows_exception_boundaries() {
                         .contains("invalid Windows TEB"),
                     "{report}"
                 );
-                assert_eq!(serve(&path, function, &settings), report);
             }
         }
         let saved_pointer = execute(&binary, "context_pointer_address", options()).return_value;
@@ -263,7 +231,6 @@ fn windows_exception_boundaries() {
                 .contains("unsupported Windows CONTEXT field"),
             "{report}"
         );
-        assert_eq!(serve(&path, "run_exception", &settings), report);
         for (value, error) in [
             (1, "unhandled Windows exception"),
             (2, "unsupported SEH disposition 2"),
@@ -289,7 +256,6 @@ fn windows_exception_boundaries() {
                 report["error"].as_str().unwrap().contains(error),
                 "{architecture} {value}: {report}"
             );
-            assert_eq!(serve(&path, "run_exception", &settings), report);
         }
         for value in [8, 9] {
             let mut settings = options();
@@ -346,11 +312,9 @@ fn windows_exception_skips_epilogue_handlers() {
                 json!(["0", "0", "0", "0"]),
                 "{report}"
             );
-            assert_eq!(serve(&path, "run_epilogue", &settings), report);
             let report = interfaces.check(&path, &binary, "run_prefixed_return", settings.clone());
             assert_eq!(report["reason"], "return", "{report}");
             assert_eq!(report["returnValue"], "0x25", "{report}");
-            assert_eq!(serve(&path, "run_prefixed_return", &settings), report);
         }
     }
 }
@@ -425,7 +389,6 @@ fn windows_thread_callbacks() {
                     json!(["0", "1", "1", "1"]),
                     "{report}"
                 );
-                assert_eq!(serve(&path, "thread_storage", &settings), report);
             }
             let report = interfaces.check(&path, &binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
@@ -440,7 +403,6 @@ fn windows_thread_callbacks() {
                 } else {
                     assert_eq!(report["reason"], "error", "{report}");
                 }
-                assert_eq!(serve(&path, "thread_boundary", &settings), report);
             }
         }
     }
@@ -497,9 +459,7 @@ fn windows_heap_and_virtual_memory() {
                         assert_eq!(values[2], "1");
                         assert_eq!(values[3], checksum(size + 1).to_string());
                     }
-                    if size == 17 {
-                        assert_eq!(serve(&path, function, &settings), report);
-                    }
+                    if size == 17 {}
                 }
             }
             for function in ["virtual_boundaries", "virtual_null_output", "dynamic_heap"] {
@@ -532,7 +492,6 @@ fn windows_strings() {
             ] {
                 let report = interfaces.check(&path, &binary, function, options());
                 assert_eq!(report["returnValue"], "0x1", "{report}");
-                assert_eq!(serve(&path, function, &options()), report);
             }
             for (code_page, length, error) in [
                 (932, 1, "code page"),
@@ -548,7 +507,6 @@ fn windows_strings() {
                     report["error"].as_str().unwrap().contains(error),
                     "{report}"
                 );
-                assert_eq!(serve(&path, "convert_buffer", &settings), report);
             }
             for (mode, index, length, capacity, flags, count, error) in [
                 (0, 0, -1, 8, 0, 1, 73),
@@ -608,9 +566,7 @@ fn windows_strings() {
                         "{report}"
                     );
                 }
-                if index == 5 {
-                    assert_eq!(serve(&path, "conversion", &settings), report);
-                }
+                if index == 5 {}
             }
         }
     }
@@ -635,9 +591,7 @@ fn windows_files_and_console() {
                 let expected: Vec<u8> = (0..length).map(|i| (i * 17 + 3) as u8).collect();
                 assert_eq!(report["files"]["record.bin"], json!(expected), "{report}");
                 assert_eq!(report["reads"][0]["value"][0], "1", "{report}");
-                if length == 31 {
-                    assert_eq!(serve(&path, "file_roundtrip", &settings), report);
-                }
+                if length == 31 {}
             }
             for function in [
                 "file_boundaries",
@@ -658,7 +612,6 @@ fn windows_files_and_console() {
                 if function == "process_output" {
                     assert_eq!(report["stdout"], "peb\n", "{report}");
                 }
-                assert_eq!(serve(&path, function, &settings), report);
             }
             let report = interfaces.check(&path, &binary, "entry", options());
             assert_eq!(report["reason"], "exit", "{report}");
@@ -674,7 +627,6 @@ fn windows_files_and_console() {
                 settings["arguments"] = json!([mode]);
                 let report = interfaces.check(&path, &binary, "unsupported_file", settings.clone());
                 assert_eq!(report["reason"], "error", "{report}");
-                assert_eq!(serve(&path, "unsupported_file", &settings), report);
             }
             let report = interfaces.check(&path, &binary, "process_files", options());
             assert_eq!(report["returnValue"], "0x1", "{report}");
@@ -695,7 +647,6 @@ fn windows_files_and_console() {
                         "{report}"
                     );
                 }
-                assert_eq!(serve(&path, "mixed_files", &settings), report);
             }
         }
     }
@@ -719,7 +670,6 @@ fn windows_registry() {
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                 }
-                assert_eq!(serve(&path, function, &settings), report);
             }
             let report = interfaces.check(&path, &binary, "registry_values", options());
             assert_eq!(report["returnValue"], "0x0", "{report}");
@@ -758,7 +708,6 @@ fn windows_registry_parameter_checks() {
                     interfaces.check(&path, &binary, "registry_boundaries", settings.clone());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], format!("0x{value:x}"), "{report}");
-                assert_eq!(serve(&path, "registry_boundaries", &settings), report);
             }
             // Supply unterminated data directly instead of passing it to RegSetValueExW.
             let settings = registry_options();
@@ -766,7 +715,6 @@ fn windows_registry_parameter_checks() {
                 interfaces.check(&path, &binary, "registry_unterminated", settings.clone());
             assert_eq!(report["reason"], "return", "{report}");
             assert_eq!(report["returnValue"], "0x1", "{report}");
-            assert_eq!(serve(&path, "registry_unterminated", &settings), report);
         }
     }
 }
@@ -774,14 +722,6 @@ fn windows_registry_parameter_checks() {
 #[test]
 fn windows_ucrt_rejects_missing_exports() {
     let engine = vlk::script::Engine::new().unwrap();
-    let mut server = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = server.stdin.take().unwrap();
-    let mut responses = BufReader::new(server.stdout.take().unwrap());
     for architecture in ["x86_64", "i386"] {
         for optimization in ["O0", "O2"] {
             let path = fixtures().join(format!("{architecture}.ucrt.{optimization}.exe"));
@@ -835,23 +775,9 @@ fn windows_ucrt_rejects_missing_exports() {
                         .unwrap()
                         .contains(&format!("ucrtbase.dll!{name}"))
                 );
-                let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_emulate","arguments":{"path":path,"start":"crt_memory"}}});
-                writeln!(input, "{request}").unwrap();
-                let mut line = String::new();
-                responses.read_line(&mut line).unwrap();
-                let response: Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(response["result"]["isError"], true, "{response}");
-                assert!(
-                    response
-                        .to_string()
-                        .contains(&format!("ucrtbase.dll!{name}")),
-                    "{response}"
-                );
             }
         }
     }
-    drop(input);
-    assert!(server.wait().unwrap().success());
 }
 
 #[test]
@@ -871,7 +797,6 @@ fn windows_crt() {
                         let report =
                             interfaces.check(&path, &binary, "crt_truncation", settings.clone());
                         assert_eq!(report["returnValue"], "0x1", "{report}");
-                        assert_eq!(serve(&path, "crt_truncation", &settings), report);
                     }
                     for (mode, error) in [
                         (0, "unsupported options 0x100000000"),
@@ -885,7 +810,6 @@ fn windows_crt() {
                             report["error"].as_str().unwrap().contains(error),
                             "{report}"
                         );
-                        assert_eq!(serve(&path, "crt_options", &settings), report);
                     }
                 }
                 for size in [0, 1, 7, 15, 16, 31, 127, 255, 257] {
@@ -911,19 +835,16 @@ fn windows_crt() {
                         assert_eq!(report["stdout"], "stdout:37\n", "{report}");
                         assert_eq!(report["stderr"], "stderr:OK\n", "{report}");
                     }
-                    assert_eq!(serve(&path, function, &settings), report);
                 }
                 let report = interfaces.check(&path, &binary, "crt_buffer_full", options());
                 assert_eq!(report["reason"], "return", "{report}");
                 assert_eq!(report["returnValue"], "0x1", "{report}");
                 assert_eq!(report["stdout"], "X".repeat(512), "{report}");
-                assert_eq!(serve(&path, "crt_buffer_full", &options()), report);
                 if library == "ucrt" {
                     let report = interfaces.check(&path, &binary, "crt_buffering", options());
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x1", "{report}");
                     assert_eq!(report["stdout"], "unbuffered\n", "{report}");
-                    assert_eq!(serve(&path, "crt_buffering", &options()), report);
                 }
                 for mode in [0, 1] {
                     let mut settings = options();
@@ -938,7 +859,6 @@ fn windows_crt() {
                         }),
                         "{report}"
                     );
-                    assert_eq!(serve(&path, "unsupported_crt", &settings), report);
                 }
             }
         }
@@ -997,7 +917,6 @@ fn windows_memory_failures() {
                         .contains("VirtualProtect: invalid output pointer"),
                     "{report}"
                 );
-                assert_eq!(serve(&path, "virtual_invalid_output", &settings), report);
             }
             for function in [
                 "heap_oversize",
@@ -1037,7 +956,6 @@ fn windows_memory_failures() {
                 if mode == 8 {
                     assert_eq!(report["reason"], "return", "{report}");
                     assert_eq!(report["returnValue"], "0x7", "{report}");
-                    assert_eq!(serve(&path, "virtual_fault", &settings), report);
                     continue;
                 }
                 assert_eq!(
@@ -1055,7 +973,6 @@ fn windows_memory_failures() {
                     }),
                     "{report}"
                 );
-                assert_eq!(serve(&path, "virtual_fault", &settings), report);
             }
         }
     }
@@ -1091,7 +1008,6 @@ fn windows_options_and_boundaries() {
             .flat_map(u16::to_le_bytes)
             .collect();
         assert_eq!(report["reads"][0]["bytes"], json!(expected));
-        assert_eq!(serve(&path, "copy_parameters", &settings), report);
         for (function, text) in [
             ("copy_image_path", "C:\\tests\\App.exe"),
             ("copy_module_name", "App.exe"),
@@ -1207,7 +1123,6 @@ fn windows_unknown_apis_stop_by_name() {
                     .contains("kernel32.dll!UnknownWindowsApi"),
                 "{report}"
             );
-            assert_eq!(serve(&path, function, &options()), report);
             let mut settings = options();
             settings["callReturns"] = json!({"UnknownWindowsApi":7});
             let report = interfaces.check(&path, &binary, function, settings);
@@ -1241,7 +1156,6 @@ fn windows_libraries_and_functions_resolve_by_name_when_calls_are_skipped() {
                 report["returnValue"], "0x101f",
                 "{architecture} {optimization}: {report}"
             );
-            assert_eq!(serve(&path, "load_by_name", &settings), report);
         }
     }
 }

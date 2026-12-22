@@ -50,6 +50,8 @@ pub(crate) struct Solver {
     counted: u64,
     /// Where replies are recalled from and kept.
     kept: Option<std::sync::Arc<dyn Replies>>,
+    /// The equations that proved the model last checked, as `hints` writes them.
+    pub(super) proof: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,6 +80,20 @@ impl Solver {
     pub(crate) fn keeping(mut self, kept: Option<std::sync::Arc<dyn Replies>>) -> Self {
         self.kept = kept;
         self
+    }
+
+    pub(super) fn keeps(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    pub(super) fn recalled_hint(&self, key: &Digest) -> Option<String> {
+        self.kept.as_ref()?.recall(key)
+    }
+
+    pub(super) fn keep_hint(&self, key: &Digest, hint: &str) {
+        if let Some(kept) = &self.kept {
+            kept.keep(key, hint);
+        }
     }
 
     /// A process that answers until `deadline` and exits soon after it,
@@ -124,6 +140,7 @@ impl Solver {
             held: None,
             counted: 0,
             kept: None,
+            proof: None,
         })
     }
 
@@ -713,7 +730,7 @@ fn horn_key((digest, rlimit): (Digest, u64)) -> Digest {
 }
 
 /// The key of a reply kept across runs: a digest of the parts of what was asked.
-fn kept_key(parts: &[&str]) -> Digest {
+pub(super) fn kept_key(parts: &[&str]) -> Digest {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     for part in parts {

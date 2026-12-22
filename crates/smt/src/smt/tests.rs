@@ -666,8 +666,9 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
                 );
             }
             // A module path of the analysis crate names the file it is defined
-            // in; the hook the passes report through and the callee facts they
-            // hand over are what the check is given, not code it runs.
+            // in; the hook the passes report through, the callee facts they hand
+            // over and the site of unreported rewrites are what the check is given,
+            // not code it runs.
             for (at, _) in line.match_indices("vlk_analysis::") {
                 let path: Vec<&str> = line[at + "vlk_analysis::".len()..]
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
@@ -677,7 +678,11 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
                     .collect();
                 if matches!(
                     path[..],
-                    ["passes", "VALIDATION" | "Validation" | "Callees", ..]
+                    [
+                        "passes",
+                        "VALIDATION" | "Validation" | "Callees" | "UNREPORTED",
+                        ..
+                    ]
                 ) {
                     continue;
                 }

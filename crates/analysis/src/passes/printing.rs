@@ -45,30 +45,51 @@ pub struct Variant {
     pub incoming: Option<Incoming>,
     /// The objects the frame holds.
     pub frame: super::frame_objects::Layout,
+    /// The rewrites that made `ir` from the function, for the checker.
+    pub steps: Vec<super::Step>,
 }
 
 #[must_use]
 pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
-    let mut folded = ir.clone();
-    super::copies::drop_self_copies(&mut folded);
-    super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
-    super::call_targets::inline_com_tables(&mut folded, inputs.format);
-    if let Some(facts) = &inputs.va_list {
-        super::va_list::recover(&mut folded, facts);
-    }
-    crate::analysis::variadic::drop_register_saves(&mut folded);
-    super::parameters::fold_saved_parameters(&mut folded);
-    let candidate = super::parameters::mutable_copy_candidate(&folded)
-        .or_else(|| super::parameters::integer_copy_candidate(&folded))
-        .or_else(|| super::copies::integer_expression_candidate(&folded))
-        .or_else(|| super::read_once::frame_load_candidate(&folded));
+    let (folded, folding) = super::steps(|| {
+        let mut folded = ir.clone();
+        super::copies::drop_self_copies(&mut folded);
+        super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
+        super::call_targets::inline_com_tables(&mut folded, inputs.format);
+        if let Some(facts) = &inputs.va_list {
+            super::va_list::recover(&mut folded, facts);
+        }
+        crate::analysis::variadic::drop_register_saves(&mut folded);
+        super::parameters::fold_saved_parameters(&mut folded);
+        folded
+    });
+    let attempts: [fn(&FunctionIr) -> Option<FunctionIr>; 4] = [
+        super::parameters::mutable_copy_candidate,
+        super::parameters::integer_copy_candidate,
+        super::copies::integer_expression_candidate,
+        super::read_once::frame_load_candidate,
+    ];
+    let candidate = attempts.into_iter().find_map(|attempt| {
+        let (candidate, made) = super::steps(|| attempt(&folded));
+        candidate.map(|candidate| {
+            let mut steps = folding.clone();
+            steps.extend(made);
+            variant(candidate, inputs, steps)
+        })
+    });
     Prepared {
-        baseline: variant(folded, inputs),
-        candidate: candidate.map(|candidate| variant(candidate, inputs)),
+        baseline: variant(folded, inputs, folding),
+        candidate,
     }
 }
 
-fn variant(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
+fn variant(ir: FunctionIr, inputs: &Inputs<'_>, mut steps: Vec<super::Step>) -> Variant {
+    let (variant, made) = super::steps(|| prepared(ir, inputs));
+    steps.extend(made);
+    Variant { steps, ..variant }
+}
+
+fn prepared(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
     // A saved parameter returned reads as the parameter now.
     crate::analysis::typing::apply_pointer_return(&mut ir);
     super::signature::standard_main(&mut ir, inputs.name, inputs.format == Some(Format::MachO));
@@ -104,5 +125,6 @@ fn variant(mut ir: FunctionIr, inputs: &Inputs<'_>) -> Variant {
         plan,
         incoming,
         frame,
+        steps: Vec::new(),
     }
 }

@@ -24,7 +24,6 @@ int d7(int x) {
     int32_t i_10; /* [sp-34] */
 
     if ((uint32_t)x < 10) {
-        int32_t v2 = *(uint32_t *)((((uint64_t)x << 2) + 0x10148) & 0xffffffff);
         switch (x) {
         case 0:
             for (i = 0; i <= 0; i++) {

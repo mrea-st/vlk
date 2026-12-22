@@ -1,11 +1,10 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use vlk::service::Binary;
 use vlk::service::OpenOptions;
 use vlk::unpack;
@@ -831,7 +830,7 @@ fn written_heap_code_is_included_in_the_rebuilt_elf() {
 }
 
 #[test]
-fn cli_script_mcp_and_serve_return_unpack_reports() {
+fn cli_and_scripts_return_unpack_reports() {
     let directory = directory("interfaces");
     let input = directory.join("program.elf");
     compile(
@@ -899,61 +898,11 @@ fn cli_script_mcp_and_serve_return_unpack_reports() {
             .is_ok()
     );
 
-    let script_path = directory.join("analysis.js");
-    fs::write(
-        &script_path,
-        format!("{opening}; console.log(JSON.stringify(b.unpacking))"),
-    )
-    .expect("writing script");
-    let command = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--run")
-        .arg(&script_path)
-        .output()
-        .expect("running JavaScript API");
-    assert!(command.status.success(), "{command:?}");
-    let script_report: Value = serde_json::from_slice(&command.stdout).expect("script JSON");
+    let outcome = vlk::script::Engine::new()
+        .expect("script engine")
+        .run(&script, None);
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    let script_report: Value = serde_json::from_str(&outcome.output).expect("script JSON");
     assert_eq!(script_report["status"], "unpacked");
     assert_eq!(script_report["stopReason"], "written code reached");
-
-    let mut server = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--serve")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("starting serve API");
-    let mut server_input = server.stdin.take().expect("serve stdin");
-    let mut server_output = BufReader::new(server.stdout.take().expect("serve stdout"));
-    writeln!(server_input, "{}", json!({"id": 1, "code": script})).expect("serve request");
-    server_input.flush().expect("flush serve request");
-    let mut line = String::new();
-    server_output.read_line(&mut line).expect("serve reply");
-    let serve_reply: Value = serde_json::from_str(&line).expect("serve JSON");
-    let serve_report: Value =
-        serde_json::from_str(serve_reply["result"].as_str().expect("serve report text"))
-            .expect("serve report JSON");
-    assert_eq!(serve_report["status"], "unpacked");
-    drop(server_input);
-    assert!(server.wait().expect("serve exit").success());
-
-    let mut mcp = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("starting MCP API");
-    writeln!(
-        mcp.stdin.take().expect("MCP stdin"),
-        "{}",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"vlk_run_script","arguments":{"code":script}}})
-    )
-    .expect("MCP request");
-    let response: Value =
-        serde_json::from_slice(&mcp.wait_with_output().expect("MCP reply").stdout)
-            .expect("MCP JSON");
-    let text = response["result"]["content"][0]["text"]
-        .as_str()
-        .expect("MCP report text");
-    let mcp_report: Value = serde_json::from_str(text).expect("MCP report JSON");
-    assert_eq!(mcp_report["status"], "unpacked");
-    assert_eq!(mcp_report["stopReason"], "written code reached");
 }

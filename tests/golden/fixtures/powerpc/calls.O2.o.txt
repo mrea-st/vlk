@@ -161,8 +161,8 @@ int32_t sum_varargs(int32_t a0, ...) {
     uint32_t v4 = a0;
     int32_t v5 = 0;
     do {
-        uint32_t v7 = va_arg(varargs, int);
-        v5 = v7 + v5;
+        int32_t v7 = va_arg(varargs, int);
+        v5 = (uint32_t)v7 + v5;
         --v4;
     } while (v4 != 0);
     va_end(varargs);

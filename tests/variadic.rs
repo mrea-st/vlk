@@ -1343,20 +1343,16 @@ const READS: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Not recovered yet: loops whose second read of a turn shares blocks with the
-/// first, and a single read next to the setup of a list that is a pointer.
+/// Not recovered yet.
 const UNRECOVERED: &[&str] = &[
-    "powerpc-O2-sum_pairs",
-    "powerpc-O2-sum_mixed",
-    "aapcs-O2-sum_pairs",
-    "aapcs-O2-sum_mixed",
-    "sysv-O2-sum_pairs",
-    "apple-O0-first_ll",
-    "apple-O0-first_d",
-    "apple-O0-first_i",
-    "apple-O2-first_ll",
-    "apple-O2-first_d",
-    "apple-O2-first_i",
+    // The loop counts its turns in the register it finds the arguments by.
+    "riscv64-O2-sum_pairs",
+    "riscv64-O2-sum_mixed",
+    // Vectorized: one load takes several arguments.
+    "elfv2-O2-sum_ll",
+    "elfv2-O2-sum_i",
+    "elfv2-O2-sum_pairs",
+    "elfv2-O2-keep_all",
 ];
 
 #[test]
@@ -1366,6 +1362,8 @@ fn single_and_wide_reads_recompile() {
         ("sysv", "x86_64-unknown-linux-gnu"),
         ("aapcs", "aarch64-unknown-linux-gnu"),
         ("apple", "arm64-apple-macos11"),
+        ("riscv64", "riscv64-unknown-linux-gnu"),
+        ("elfv2", "powerpc64le-unknown-linux-gnu"),
     ] {
         let directory = format!("variadic-read-tests-{name}");
         let Some(compiler) = cross_compiler(&directory, target) else {

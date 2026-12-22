@@ -87,7 +87,7 @@ impl Saved {
             needs_defaults,
             entry: image.entry,
             classes: image.classes.get().cloned(),
-            vtables: image.vtables.get().cloned(),
+            vtables: image.functions.virtual_tables().points.get().cloned(),
             functions: image.functions.clone(),
             arm_modes: image.arm_modes.clone(),
             fragments: image.fragments.clone(),
@@ -167,10 +167,10 @@ impl Saved {
         if let Some(classes) = self.classes.take() {
             let _ = image.classes.set(classes);
         }
+        image.functions = std::mem::take(&mut self.functions).into();
         if let Some(vtables) = self.vtables.take() {
-            let _ = image.vtables.set(vtables);
+            let _ = image.functions.virtual_tables().points.set(vtables);
         }
-        image.functions = std::mem::take(&mut self.functions);
         image.arm_modes = std::mem::take(&mut self.arm_modes);
         image.fragments = std::mem::take(&mut self.fragments);
         image.objc_selectors = std::mem::take(&mut self.objc_selectors);

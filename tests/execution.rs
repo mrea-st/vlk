@@ -184,14 +184,14 @@ fn calls_fault_into_the_recorder_and_return_the_interpreters_values() {
     let Some(host) = ready() else {
         return;
     };
-    let scratch = execution::scratch_dir("execution-driver");
+    let scratch = execution::scratch_dir("execution-recorder");
     let function = r#"#include <stdint.h>
 #include <stdio.h>
 long helper(long, double);
 int compare(const char *, const char *);
 long tail(long);
 /* end vlk prelude */
-#define helper (*(__typeof__(helper) *)(uintptr_t)0x1000)
+#define helper (*(__typeof__(helper) *)(uintptr_t)0x100200000)
 #define compare (*(__typeof__(compare) *)(uintptr_t)0x2000)
 #define tail (*(__typeof__(tail) *)(uintptr_t)0x3000)
 long vlk_function_0(long a, char *p, long (*through)(long)) {
@@ -210,7 +210,7 @@ unsigned long long vlk_entry_0(const unsigned long long *vlk_a) {
 "#;
     let callees = r#"#include <stdint.h>
 struct vlk_callee { uint64_t address; uint32_t strings; };
-const struct vlk_callee vlk_callees[] = {{0x1000, 0}, {0x2000, 3}, {0x3000, 0}, {0, 0}};
+const struct vlk_callee vlk_callees[] = {{0x100200000, 0}, {0x2000, 3}, {0x3000, 0}, {0, 0}};
 const unsigned vlk_callee_count = 3;
 const uint64_t vlk_result_keys[4] = {0x20000, 0x20002, 0x20012, 0x20014};
 unsigned long long vlk_entry_0(const unsigned long long *);
@@ -250,26 +250,43 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    // The image holds a string, and after it the byte 0x51.
-    let data = vlk::eval::Data::new(vec![vlk::eval::DataRange {
-        start: 0x2000_0000_0000,
-        bytes: b"xyz\0Q".to_vec(),
-        read_only: true,
-    }]);
+    // The image holds a string, and after it the byte 0x51. Its code lies
+    // where a system may place the program itself.
+    let data = vlk::eval::Data::new(vec![
+        vlk::eval::DataRange {
+            start: 0x1_0000_0000,
+            bytes: vec![0; 0x40_0000],
+            read_only: true,
+        },
+        vlk::eval::DataRange {
+            start: 0x2000_0000_0000,
+            bytes: b"xyz\0Q".to_vec(),
+            read_only: true,
+        },
+    ]);
     let image = scratch.join("image.bin");
-    oracle::write_image(&data, &image);
+    oracle::write_image(&data, &[0x1_0020_0000, 0x2000, 0x3000], &image);
     let region = oracle::REGION + 0x2000;
-    let (output, _) = oracle::run_program(
-        &scratch.join("program"),
-        &image,
-        &format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n"),
-    );
+    let request = format!("r 0 7 3 5 {region:x} 4000 0\nr 0 7 3 5 {region:x} 4000 1 2000\n");
+    let start = || oracle::run_program(&scratch.join("program"), &image, &request).0;
+    let output = start();
+    // Every start leaves the binary's addresses to it.
+    let calls = |output: &str| -> Vec<Vec<u64>> {
+        let runs = oracle::parse(output, 2).unwrap_or_else(|reason| panic!("{reason}\n{output}"));
+        assert!(runs.iter().all(|run| run.occupied.is_empty()), "{output}");
+        runs.iter()
+            .map(|run| run.calls.iter().map(|call| call.target).collect())
+            .collect()
+    };
+    for _ in 0..16 {
+        assert_eq!(calls(&start()), calls(&output));
+    }
     std::fs::remove_dir_all(&scratch).ok();
     let runs = oracle::parse(&output, 2).unwrap_or_else(|reason| panic!("{reason}\n{output}"));
     let run = &runs[0];
     let results = |ordinal: u64| vlk::eval::hash(7 ^ ordinal, 0x2_0000);
     let targets: Vec<u64> = run.calls.iter().map(|call| call.target).collect();
-    assert_eq!(targets, [0x1000, 0x2000, 0x4000, 0x3000], "{output}");
+    assert_eq!(targets, [0x1_0020_0000, 0x2000, 0x4000, 0x3000], "{output}");
     assert_eq!(run.calls[0].integers[0], 6, "{output}");
     assert_eq!(run.calls[0].floats[0], 2.5f64.to_bits(), "{output}");
     assert_eq!(run.calls[1].strings[&0], b"abc\0", "{output}");
@@ -286,9 +303,111 @@ unsigned long long (*const vlk_entries[])(const unsigned long long *) = {vlk_ent
     // A run told that a callee does not return ends at its call.
     let ended = &runs[1];
     let targets: Vec<u64> = ended.calls.iter().map(|call| call.target).collect();
-    assert_eq!(targets, [0x1000, 0x2000], "{output}");
+    assert_eq!(targets, [0x1_0020_0000, 0x2000], "{output}");
     assert_eq!(ended.end, ("trap".to_owned(), 0x2000), "{output}");
     assert!(ended.written.is_empty(), "{output}");
+}
+
+/// What a function leaves undefined, a local or a structure its callee was
+/// to fill, is the same in every run, whatever ran before it.
+#[test]
+fn undefined_values_are_the_same_in_every_run() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let scratch = execution::scratch_dir("execution-undefined");
+    let code = r#"#include <stdint.h>
+struct large { long words[6]; };
+struct large fill(long);
+#define fill (*(__typeof__(fill) *)(uintptr_t)0x1000)
+unsigned long long vlk_entry_0(const unsigned long long *a) {
+    struct large filled = fill((long)a[0]);
+    return (unsigned long long)filled.words[3];
+}
+unsigned long long vlk_entry_1(const unsigned long long *a) {
+    volatile long local[4];
+    return (unsigned long long)local[2] + a[0];
+}
+struct vlk_callee { uint64_t address; uint32_t strings; };
+const struct vlk_callee vlk_callees[] = {{0x1000, 0}, {0, 0}};
+const unsigned vlk_callee_count = 1;
+const uint64_t vlk_result_keys[4] = {0x20000, 0x20002, 0x20012, 0x20014};
+unsigned long long (*const vlk_entries[])(const unsigned long long *) = {
+    vlk_entry_0, vlk_entry_1, 0};
+"#;
+    std::fs::write(scratch.join("code.c"), code).expect("the functions");
+    let driver = include_str!("support/execution/oracle/driver.c");
+    std::fs::write(
+        scratch.join("driver.c"),
+        format!("{}\n{driver}", host.header),
+    )
+    .expect("the driver");
+    let mut flags = oracle::flags();
+    flags.extend(["-w", oracle::LEVEL, "-o", "program", "driver.c", "code.c"]);
+    if cfg!(target_os = "linux") {
+        flags.push("-ldl");
+    }
+    let built = std::process::Command::new(execution::compiler())
+        .current_dir(&scratch)
+        .args(&flags)
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let image = scratch.join("image.bin");
+    oracle::write_image(&vlk::eval::Data::default(), &[0x1000], &image);
+    let undefined = 0xaaaa_aaaa_aaaa_aaaa;
+    for _ in 0..4 {
+        let requests = "r 0 7 1 5 0\nr 1 7 1 5 0\nr 0 8 1 9 0\n";
+        let (output, _) = oracle::run_program(&scratch.join("program"), &image, requests);
+        let runs = oracle::parse(&output, 3).unwrap_or_else(|reason| panic!("{reason}\n{output}"));
+        let ends: Vec<_> = runs.iter().map(|run| run.end.clone()).collect();
+        assert_eq!(
+            ends,
+            [undefined, undefined + 5, undefined].map(|value| ("v".to_owned(), value)),
+            "{output}"
+        );
+    }
+    std::fs::remove_dir_all(&scratch).ok();
+}
+
+/// A run of the machine code reaches the addresses the host holds by the
+/// memory it reads or writes and by the calls it makes, and by nothing else.
+#[test]
+fn a_run_reaches_the_ranges_it_touches_or_calls() {
+    let call = |target| oracle::IrCall {
+        at: None,
+        target: Some(target),
+        integers: Vec::new(),
+        floats: Vec::new(),
+        stack: Vec::new(),
+        strings: BTreeMap::new(),
+    };
+    let run = oracle::IrRun {
+        outcome: vlk::eval::Outcome::Unknown("not run"),
+        calls: vec![call(0x9_0008)],
+        blocks: BTreeSet::new(),
+        undefined: None,
+        touched: [0x20].into(),
+    };
+    for (range, reached) in [
+        (0x2_0000..0x2_4000, true),
+        (0x2_0800..0x2_0900, true),
+        (0x1_c000..0x2_0000, false),
+        (0x2_1000..0x2_4000, false),
+        (0x9_0000..0x9_4000, true),
+        (0x9_4000..0x9_8000, false),
+    ] {
+        assert_eq!(
+            run.reaches(std::slice::from_ref(&range)),
+            reached,
+            "{range:x?}"
+        );
+    }
+    assert!(!run.reaches(&[]));
 }
 
 /// A callee's printed declaration gives the widths a call passes, whether
@@ -322,6 +441,43 @@ fn a_declaration_gives_each_parameters_width() {
         [Some(8), Some(32), None, None]
     );
     assert!(oracle::declaration(code, "m").is_none());
+}
+
+/// A callee that shares its name with a structure is bound at its calls
+/// alone, and a function that calls itself is declared before it is bound.
+#[test]
+fn callees_named_as_a_structure_or_the_function_itself_compile() {
+    let Some(host) = ready() else {
+        return;
+    };
+    let fixture = "l1_branch_x64.o";
+    let unit = oracle::prepare(
+        &common::fixtures_dir().join(fixture),
+        std::path::Path::new(fixture),
+        Some(&["0x0".to_owned()].into()),
+    );
+    let mut case = unit.cases[0].clone();
+    assert_eq!((case.params.len(), case.ret_type.as_str()), (1, "int32_t"));
+    let parameter = case.param_types[0].clone();
+    case.code = format!(
+        "#include <stdint.h>\nstruct probe {{ int32_t f_0; }};\nint32_t probe(struct probe *);\n\
+         /* end vlk prelude */\nint32_t vlk_function({parameter} a0) {{\n    \
+         struct probe local = {{ 0 }};\n    \
+         return a0 == 77 ? probe(&local) + itself(a0) : a0 >= 0 ? a0 != 0 : -1;\n}}\n"
+    );
+    case.callees = [
+        ("probe".to_owned(), 0x9000),
+        ("itself".to_owned(), case.address),
+    ]
+    .into();
+    let scratch = execution::scratch_dir("execution-names");
+    let checked = oracle::check_cases(&unit, &[case], &host, &scratch, 1);
+    std::fs::remove_dir_all(&scratch).ok();
+    assert!(
+        matches!(checked[0].verdict, oracle::Verdict::Agree { .. }),
+        "{:?}",
+        checked[0].verdict
+    );
 }
 
 /// Each run reaches the oracle as a frame of its length and its records:

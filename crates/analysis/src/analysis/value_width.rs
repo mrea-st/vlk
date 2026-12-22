@@ -63,7 +63,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
 
 /// Whether `expr` is one of the `addresses`, one chosen among them, or one
 /// moved by an offset.
-fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
+pub(super) fn address(expr: &Expr, addresses: &std::collections::BTreeSet<u64>) -> bool {
     match expr {
         Expr::Const(value) => addresses.contains(value),
         Expr::Select { then, els, .. } => address(then, addresses) || address(els, addresses),

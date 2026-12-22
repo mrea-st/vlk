@@ -1,7 +1,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
@@ -141,9 +141,7 @@ int main(void) {{
 }
 
 #[test]
-fn cli_javascript_and_mcp_expose_counts() {
-    use std::io::Write as _;
-
+fn cli_and_javascript_expose_counts() {
     let path = fixtures().join("x86_64_O0.o");
     let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
         .arg("--card")
@@ -164,20 +162,6 @@ fn cli_javascript_and_mcp_expose_counts() {
     assert!(output.error.is_none(), "{:?}", output.error);
     let javascript: Value = serde_json::from_str(&output.output).unwrap();
     assert_eq!(javascript, json!([expected, expected]));
-    let mut child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let request = json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":script}}});
-    writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(output.status.success());
-    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let mcp: Value =
-        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(mcp, javascript);
 }
 
 #[test]

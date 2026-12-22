@@ -1401,3 +1401,36 @@ fn a_copy_of_the_frame_pointer_wraps_at_32_bits() {
         ir.render()
     );
 }
+
+#[test]
+fn a_global_pointer_kept_in_the_frame_goes_only_where_nothing_else_names_the_slot() {
+    use super::drop_global_pointer_saves;
+    const TABLE: u64 = 0x1_0110;
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, vec![0; 8]);
+    image.global_pointer = Some(TABLE);
+    let value = |value| Stmt::Ret { value, at: None };
+    let passed = |offset| Stmt::Store {
+        addr: Expr::reg(4, 64),
+        value: slot(offset),
+        width: 4,
+        at: None,
+    };
+    for (name, stored, last, gone) in [
+        ("another slot passed on", TABLE, passed(0x24), true),
+        ("the slot passed on", TABLE, passed(0x20), false),
+        ("its last byte passed on", TABLE, passed(0x23), false),
+        ("the slot read", TABLE, value(kept()), false),
+        ("another value", 0x1_0114, passed(0x24), false),
+        ("a moved stack pointer", TABLE, frame(BinOp::Sub), false),
+    ] {
+        let mut ir =
+            FunctionIr::single_block(Isa::Mips32, vec![store(0x20, Expr::Const(stored), 4), last]);
+        drop_global_pointer_saves(&mut ir, &image);
+        assert_eq!(ir.blocks[0].stmts.len(), if gone { 1 } else { 2 }, "{name}");
+        assert_eq!(
+            ir.saved_slots,
+            if gone { vec![0x20] } else { vec![] },
+            "{name}"
+        );
+    }
+}

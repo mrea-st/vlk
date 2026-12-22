@@ -24,10 +24,16 @@ pub(crate) fn recover(ir: &mut FunctionIr) {
     let function = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
     let mut structures = parameter_structures(ir, &function);
     let declared = declared_slots(ir);
-    for (variable, ty) in declared_variables(ir, &declared) {
+    let variables = declared_variables(ir, &declared);
+    let declared_types: Vec<CType> = declared
+        .values()
+        .chain(variables.values())
+        .cloned()
+        .collect();
+    for (variable, ty) in variables {
         ir.value_types.insert(variable, ty);
     }
-    variable_structures(ir, &function, &mut structures, &declared);
+    variable_structures(ir, &function, &mut structures, &declared_types);
     ir.slot_types.extend(declared);
     slot_structures(ir, &function, &mut structures);
     ir.structures.extend(structures);
@@ -261,7 +267,7 @@ fn variable_structures(
     ir: &mut FunctionIr,
     function: &str,
     structures: &mut Vec<Structure>,
-    declared: &BTreeMap<i64, CType>,
+    declared: &[CType],
 ) {
     let stepped = stepped_variables(ir);
     let mut touches = memory_accesses(ir);
@@ -275,7 +281,7 @@ fn variable_structures(
             || ir
                 .value_types
                 .get(&variable)
-                .is_some_and(|ty| declared.values().any(|declared| declared == ty))
+                .is_some_and(|ty| declared.contains(ty))
             || structures
                 .iter()
                 .any(|structure| structure.elements.contains(&variable))
@@ -1108,12 +1114,60 @@ pub(crate) fn declare_slot_values(ir: &mut FunctionIr) {
     }
 }
 
-/// The variables holding the pointer a declared slot holds: those stored to it whole,
-/// those loaded from it whole, and their whole copies, each with the slot's type, where
-/// the variable has that one definition. One that two types reach has neither.
+/// The type of the member at `addr`, a register the debug information declares as
+/// a pointer to a structure plus the offset of one of the structure's members,
+/// where that member points at a structure the debug information defines. Members
+/// of a union, which share their offset, give none.
+/// `copies` gives the parameter a variable holds as its one definition.
+fn declared_member<'ir>(
+    ir: &'ir FunctionIr,
+    addr: &Expr,
+    copies: &FxHashMap<u16, u16>,
+) -> Option<&'ir CType> {
+    let (register, offset) = match addr {
+        Expr::Reg { index, .. } => (*index, 0),
+        Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Reg { index, .. }, Expr::Const(offset)) => {
+                (*index, i64::try_from(*offset).ok()?)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let register = copies.get(&register).copied().unwrap_or(register);
+    let structure = ir
+        .params
+        .iter()
+        .find(|param| param.index == register)
+        .map(|param| &param.ty)
+        .or_else(|| ir.value_types.get(&register))?
+        .pointee_struct()?;
+    let mut at = ir
+        .members
+        .iter()
+        .filter(|member| member.structure == structure && member.offset == offset);
+    let member = at.next()?;
+    if at.next().is_some() {
+        return None;
+    }
+    let target = member.ty.pointee_struct()?;
+    ir.definitions
+        .iter()
+        .any(|definition| definition.name == format!("struct {target}"))
+        .then_some(&member.ty)
+}
+
+/// The variables holding the pointer a declared slot or member holds: those stored to
+/// it whole, those loaded from it whole, and their whole copies, each with the slot's
+/// or the member's type, where the variable has that one definition. One that two
+/// types reach has neither.
 fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMap<u16, CType> {
     let mut found: FxHashMap<u16, Option<CType>> = FxHashMap::default();
-    if slots.is_empty() {
+    if slots.is_empty() && ir.members.is_empty() {
         return FxHashMap::default();
     }
     let frame = FrameSlots::of(ir);
@@ -1137,19 +1191,54 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
         }
     };
     let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    let copies: FxHashMap<u16, u16> = statements()
+        .filter_map(|stmt| match stmt {
+            Stmt::Assign {
+                dest,
+                value: Expr::Reg { index, .. },
+                ..
+            } if dest.index >= vlk_ir::ir::VARIABLE_BASE
+                && definitions.of(dest.index).len() == 1
+                && ir.params.iter().any(|param| param.index == *index) =>
+            {
+                Some((dest.index, *index))
+            }
+            _ => None,
+        })
+        .collect();
     for stmt in statements() {
         match stmt {
             Stmt::Assign { dest, value, .. } if dest.width == bits => {
-                if let Some(ty) = frame.loaded(value).and_then(|slot| slots.get(&slot)) {
+                let member = || match value {
+                    Expr::Load { addr, width, .. } if u32::from(*width) * 8 == u32::from(bits) => {
+                        declared_member(ir, addr, &copies)
+                    }
+                    _ => None,
+                };
+                if let Some(ty) = frame
+                    .loaded(value)
+                    .and_then(|slot| slots.get(&slot))
+                    .or_else(member)
+                {
                     take(&mut found, dest.index, ty);
                 }
             }
             Stmt::Store {
                 addr,
                 value: Expr::Reg { index, width },
+                width: stored,
                 ..
             } if *width == bits => {
-                if let Some(ty) = frame.places.get(addr).and_then(|slot| slots.get(slot)) {
+                if let Some(ty) = frame
+                    .places
+                    .get(addr)
+                    .and_then(|slot| slots.get(slot))
+                    .or_else(|| {
+                        (u32::from(*stored) * 8 == u32::from(bits))
+                            .then(|| declared_member(ir, addr, &copies))
+                            .flatten()
+                    })
+                {
                     take(&mut found, *index, ty);
                 }
             }
@@ -1168,8 +1257,14 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
                 && *width == bits
             {
                 for (from, to) in [(*index, dest.index), (dest.index, *index)] {
-                    if let Some(Some(ty)) = found.get(&from).cloned() {
-                        changed |= take(&mut found, to, &ty);
+                    match found.get(&from).cloned() {
+                        Some(Some(ty)) => changed |= take(&mut found, to, &ty),
+                        // A copy holds the same value, of either type.
+                        Some(None) if matches!(found.get(&to), Some(Some(_))) => {
+                            found.insert(to, None);
+                            changed = true;
+                        }
+                        _ => {}
                     }
                 }
             }

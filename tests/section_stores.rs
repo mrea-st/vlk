@@ -1,7 +1,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 
 use vlk::ir::Stmt;
@@ -27,26 +27,6 @@ fn interfaces(path: &Path, name: &str, expected: &str) {
         .run(&code, None);
     assert!(output.error.is_none(), "{:?}", output.error);
     assert_eq!(output.output.trim(), expected.trim());
-    let child = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .arg("--mcp")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the MCP server starts");
-    let request = serde_json::json!({"jsonrpc":"2.0", "id":1, "method":"tools/call",
-        "params":{"name":"vlk_run_script","arguments":{"code":code,"max_output_chars":20000,"timeout_ms":120_000}}});
-    let output = common::mcp_request(child, &request);
-    assert!(output.status.success());
-    let response: serde_json::Value =
-        serde_json::from_slice(&output.stdout).expect("JSON response");
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert_eq!(
-        response["result"]["content"][0]["text"]
-            .as_str()
-            .expect("text content")
-            .trim(),
-        expected.trim()
-    );
 }
 
 fn fixtures() -> &'static Path {

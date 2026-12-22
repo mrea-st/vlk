@@ -191,10 +191,8 @@ impl validate::Replies for Replies {
     fn keep(&self, key: &validate::Digest, reply: &str) {
         let key = hex(key);
         let mut replies = self.replies.lock().expect("kept replies");
-        if replies
-            .insert(key.clone(), (reply.to_owned(), true))
-            .is_none()
-        {
+        let before = replies.insert(key.clone(), (reply.to_owned(), true));
+        if before.is_none_or(|(before, _)| before != reply) {
             self.append(&key, reply);
         }
     }

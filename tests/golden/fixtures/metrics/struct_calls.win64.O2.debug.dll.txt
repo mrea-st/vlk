@@ -7,9 +7,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint8_t *f_0; uint32_t f_8; };
-struct S3 { uint64_t f_0; uint8_t gap_0x8[0x8]; uint32_t f_10; };
-
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
 static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
@@ -84,10 +81,10 @@ int state_fill(struct state *s, int flush) {
         return 0;
     }
     while (true) {
-        struct S1 *v1 = (struct S1 *)s->owner;
-        if (v1->f_8 == 0) break;
-        uint8_t *v2 = v1->f_0;
-        v1->f_0 = v2 + 0x1;
+        struct stream *v1 = s->owner;
+        if (v1->avail == 0) break;
+        uint8_t *v2 = (uint8_t *)v1->next;
+        v1->next = (unsigned char *)(v2 + 0x1);
         s->window[s->lookahead + s->position] = *v2;
         uint32_t *t1 = (uint32_t *)&s->owner->avail;
         *t1 -= 1;
@@ -138,6 +135,14 @@ int state_step(struct state *s, int flush) {
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x1800010e0 */
 struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct stream {
+    __attribute__((aligned(8))) unsigned char *next;
+    unsigned int avail;
+    uint8_t gap_0xc[0x4];
+    struct state *state;
+    int32_t total;
+    uint8_t gap_0x1c[0x4];
+};
 struct state {
     __attribute__((aligned(8))) struct stream *owner;
     unsigned char *window;
@@ -152,19 +157,11 @@ struct state {
     int32_t start;
     uint8_t gap_0x6c[0x4];
 };
-struct stream {
-    __attribute__((aligned(8))) unsigned char *next;
-    unsigned int avail;
-    uint8_t gap_0xc[0x4];
-    struct state *state;
-    int32_t total;
-    uint8_t gap_0x1c[0x4];
-};
 int stream_run(struct stream *strm, int flush) {
-    struct S3 *v1 = (struct S3 *)strm->state;
-    if (v1 != 0 && v1->f_0 == (uintptr_t)strm) {
+    struct state *v1 = strm->state;
+    if (v1 != 0 && v1->owner == strm) {
         int32_t v2 = state_step(v1, flush);
-        strm->total += v1->f_10;
+        strm->total += v1->pending;
         return v2;
     }
     return -2;

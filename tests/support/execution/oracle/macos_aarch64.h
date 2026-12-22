@@ -5,6 +5,12 @@
 
 typedef ucontext_t vlk_context;
 
+/* Where the system places a program, its libraries and what they allocate,
+   at an offset that differs from one start to the next: below it nothing
+   can be mapped, and above it what is free differs. */
+#define VLK_HOST_START 0x100000000ULL
+#define VLK_HOST_END 0x300000000ULL
+
 static uint64_t vlk_pc(vlk_context *context) { return context->uc_mcontext->__ss.__pc; }
 static uint64_t vlk_sp(vlk_context *context) { return context->uc_mcontext->__ss.__sp; }
 static uint64_t vlk_integer_argument(vlk_context *context, int index) {

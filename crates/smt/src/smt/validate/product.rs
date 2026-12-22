@@ -21,7 +21,9 @@ mod abstraction;
 mod candidates;
 mod dead_stores;
 mod facts;
+mod hints;
 mod horn;
+mod joined_stores;
 mod loops;
 mod poison;
 mod run;
@@ -35,6 +37,7 @@ mod tests;
 
 use candidates::{candidates, read};
 use horn::horn;
+use joined_stores::stores_split;
 use run::{Run, left_on_entry, run, start, starting};
 use solver::Stats;
 pub(super) use solver::{Reply, Solver, recalled};
@@ -420,6 +423,8 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
+    let split = stores_split(application);
+    let application = split.as_ref().unwrap_or(application);
     let ordered = stores_in_order(application);
     let application = ordered.as_ref().unwrap_or(application);
     let verdict = crate::smt::with_constant_reads(&application.constant_reads, || {
@@ -486,28 +491,114 @@ fn solved(
     verdict
 }
 
+/// The equations that proved the application in an earlier run are tried first, in the
+/// model they proved it in.
 fn check_models(
     application: &Application,
     solver: &mut Solver,
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
-    // A callee that may write any memory makes queries the solver decides quickly;
-    // keeping a private frame's bytes across calls is only for an application that
-    // model does not prove.
-    let framed = application.private_frame.is_some();
-    let coarse = Application {
-        private_frame: None,
-        ..application.clone()
-    };
-    let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, !framed);
-    if framed && matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. }) {
-        verdict = check_model(application, solver, rlimit, bounded_rlimit, true);
+    let key = solver.keeps().then(|| hints::key(application));
+    if let Some(key) = &key
+        && !solver.exact
+        && let Some(hint) = solver.recalled_hint(key)
+        && proved_by(&hint, application, solver, rlimit, bounded_rlimit).is_some()
+    {
+        return Verdict::Proved;
     }
-    // Keeping each side's private frame apart from the other's is for what the models
-    // sharing one memory leave.
+    let (verdict, model) = check_each_model(application, solver, rlimit, bounded_rlimit);
+    if let Some(key) = &key
+        && matches!(verdict, Verdict::Proved)
+        && let Some(proof) = solver.proof.take()
+        // One round that breaks no equation is all a hint could save.
+        && solver.stats.rounds > 1
+    {
+        solver.keep_hint(key, &format!("{} {proof}", model as u8));
+    }
+    verdict
+}
+
+/// How an application's memory is modelled, each for what those before it leave.
+#[derive(Clone, Copy)]
+enum Model {
+    /// A callee may write any memory, which makes queries the solver decides quickly.
+    Coarse,
+    /// A private frame's bytes are kept across calls.
+    Framed,
+    /// Each side's private frame is kept apart from the other's.
+    Separated,
+}
+
+impl Model {
+    fn of(self, application: &Application) -> Option<Application> {
+        match self {
+            Self::Coarse => Some(Application {
+                private_frame: None,
+                ..application.clone()
+            }),
+            Self::Framed => application
+                .private_frame
+                .is_some()
+                .then(|| application.clone()),
+            Self::Separated => slots::separated(application),
+        }
+    }
+}
+
+/// Whether the equations `hint` names prove the application.
+fn proved_by(
+    hint: &str,
+    application: &Application,
+    solver: &mut Solver,
+    rlimit: u64,
+    bounded_rlimit: u64,
+) -> Option<()> {
+    let (model, equations) = hint.split_once(' ')?;
+    let application = [Model::Coarse, Model::Framed, Model::Separated]
+        .into_iter()
+        .find(|&known| (known as u8).to_string() == model)?
+        .of(application)?;
+    let mut product = Product::new(&application).ok()?;
+    let blocks = product.runs.len();
+    let (mut hinted, found) = hints::read(equations, &product.candidates, blocks)?;
+    // Those not found may be of the candidates left out at first.
+    if !found && product.relate_every(&application) {
+        (hinted, _) = hints::read(equations, &product.candidates, blocks)?;
+    }
+    product.kept = hinted
+        .iter()
+        .zip(&product.broken)
+        .map(|(hinted, broken)| hinted.difference(broken).copied().collect())
+        .collect();
+    solver.stats.blocks = product.runs.len();
+    solver.stats.candidates = product.candidates.len();
+    solver.wholly = false;
+    product
+        .equations(&application, solver, &tenth(rlimit, bounded_rlimit), false)
+        .failed
+        .is_none()
+        .then_some(())
+}
+
+fn check_each_model(
+    application: &Application,
+    solver: &mut Solver,
+    rlimit: u64,
+    bounded_rlimit: u64,
+) -> (Verdict, Model) {
+    let framed = Model::Framed.of(application);
+    let mut model = Model::Coarse;
+    let coarse = model.of(application).expect("a model of any application");
+    let mut verdict = check_model(&coarse, solver, rlimit, bounded_rlimit, framed.is_none());
+    if let Some(framed) = framed
+        && matches!(verdict, Verdict::NotProved { .. } | Verdict::Unknown { .. })
+    {
+        model = Model::Framed;
+        verdict = check_model(&framed, solver, rlimit, bounded_rlimit, true);
+    }
     if !matches!(verdict, Verdict::Proved)
-        && let Some(separated) = slots::separated(application)
+        && let Some(separated) = Model::Separated.of(application)
     {
         let again = check_model(&separated, solver, rlimit, bounded_rlimit, true);
         // A callee whose arguments are not known may read any slot at or above its stack
@@ -515,15 +606,31 @@ fn check_models(
         if let Verdict::NotProved { what, .. } = &again
             && what.ends_with(slots::UNSEEN_STACK_READ)
         {
-            return Verdict::Unchecked(
-                "a callee of unknown arguments may read the frame as stack arguments",
-            );
+            let reason = "a callee of unknown arguments may read the frame as stack arguments";
+            return (Verdict::Unchecked(reason), Model::Separated);
         }
         if !matches!(again, Verdict::Unchecked(_)) || matches!(verdict, Verdict::Unchecked(_)) {
-            return again;
+            return (again, Model::Separated);
         }
     }
-    verdict
+    (verdict, model)
+}
+
+/// Each stronger strategy is for what the ones before leave undecided. Replies
+/// are kept, so a stage asks again only what was undecided.
+fn strategies(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 3] {
+    [
+        (Strategy::WordLevel, rlimit),
+        (Strategy::Integer, rlimit),
+        (Strategy::Bounded, bounded_rlimit),
+    ]
+}
+
+/// Most applications are proved with a tenth of the limits, and a query undecided
+/// with them mostly stays so with all; only an application left unproved gets the
+/// whole limits.
+fn tenth(rlimit: u64, bounded_rlimit: u64) -> [(Strategy, u64); 3] {
+    strategies(rlimit, bounded_rlimit).map(|(strategy, limit)| (strategy, limit / 10))
 }
 
 fn check_model(
@@ -533,38 +640,25 @@ fn check_model(
     bounded_rlimit: u64,
     clauses: bool,
 ) -> Verdict {
-    let (before, after) = (&application.before, &application.after);
-    if before.len() != after.len()
-        || before
-            .iter()
-            .zip(after)
-            .any(|(old, new)| old.start != new.start)
-    {
-        return Verdict::Unchecked("blocks were added, removed or reordered");
-    }
+    solver.proof = None;
     let mut product = match Product::new(application) {
         Ok(product) => product,
         Err(reason) => return Verdict::Unchecked(reason),
     };
-    solver.stats.blocks = before.len();
+    solver.stats.blocks = product.runs.len();
     solver.stats.candidates = product.candidates.len();
 
-    // Each stronger strategy is for what the ones before leave undecided. Replies
-    // are kept, so a stage asks again only what was undecided.
-    let strategies = [
-        (Strategy::WordLevel, rlimit),
-        (Strategy::Integer, rlimit),
-        (Strategy::Bounded, bounded_rlimit),
-    ];
-    // Most applications are proved with a tenth of the limits, and a query undecided
-    // with them mostly stays so with all; only an application left unproved gets the
-    // whole limits.
-    let tenth = strategies.map(|(strategy, limit)| (strategy, limit / 10));
+    let tenth = tenth(rlimit, bounded_rlimit);
+    let strategies = strategies(rlimit, bounded_rlimit);
     let quickly_proved = |product: &mut Product, solver: &mut Solver| {
         solver.wholly = false;
         let quick = product.equations(application, solver, &tenth, false);
         product.settle(quick.settled);
-        quick.failed.is_none()
+        let proved = quick.failed.is_none();
+        if proved {
+            solver.proof = Some(product.proof());
+        }
+        proved
     };
     product.leave_turned(application);
     if quickly_proved(&mut product, solver) {
@@ -580,17 +674,14 @@ fn check_model(
         return Verdict::Proved;
     }
     solver.wholly = true;
-    let mut quick = product.equations(application, solver, &strategies, false);
-    if quick.failed.is_none() {
-        return Verdict::Proved;
+    let mut first = product.equations(application, solver, &strategies, false);
+    product.settle(first.settled.take());
+    if first.failed.is_some() && first.undecided && !solver.expired() {
+        first = product.equations(application, solver, &strategies, true);
+        product.settle(first.settled.take());
     }
-    product.settle(quick.settled.take());
-    let first = if quick.undecided && !solver.expired() {
-        product.equations(application, solver, &strategies, true)
-    } else {
-        quick
-    };
     let Some(failed) = first.failed else {
+        solver.proof = Some(product.proof());
         return Verdict::Proved;
     };
     // An equation left out may be the one the state found breaks. Where that state came of a
@@ -699,7 +790,15 @@ impl Product {
     /// The product with the candidates of the registers read together, or of `every` pair
     /// of renamed registers.
     fn relating(application: &Application, every: bool) -> Result<Self, &'static str> {
-        let before = &application.before;
+        let (before, after) = (&application.before, &application.after);
+        if before.len() != after.len()
+            || before
+                .iter()
+                .zip(after)
+                .any(|(old, new)| old.start != new.start)
+        {
+            return Err("blocks were added, removed or reordered");
+        }
         let blocks = vlk_ir::ir::cfg::index(before);
         let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
         let (mut candidates, all) = candidates(application, every);
@@ -789,6 +888,10 @@ impl Product {
             runnable: samples::runnable(application),
             followed,
         })
+    }
+
+    fn proof(&self) -> String {
+        hints::written(&self.candidates, &self.settled)
     }
 
     fn settle(&mut self, settled: Option<Vec<BTreeSet<usize>>>) {

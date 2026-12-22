@@ -133,7 +133,11 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
     let [dest] = outputs.as_slice() else {
         return None;
     };
-    if arg.float || !ctx.read_once.contains(&dest.index) || !matches!(next, Node::Stmt(_)) {
+    if arg.float
+        || !ctx.read_once.contains(&dest.index)
+        || !matches!(next, Node::Stmt(next)
+            if vlk_ir::ir::visit::statement_reads_register(next, dest.index))
+    {
         return None;
     }
     let captured = super::calls::Captured::new(value(*arg, ctx));

@@ -614,6 +614,129 @@ fn quotient_arithmetic_and_range_masks_are_equivalent() {
 }
 
 #[test]
+fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let word = |expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let x = Expr::reg(0, 64);
+    for (divide, modulo) in [(BinOp::DivS, BinOp::ModS), (BinOp::DivU, BinOp::ModU)] {
+        for by in [3u64, 8, 0xffff_ffff] {
+            for (kind, dividend) in [("word", Expr::reg(0, 32)), ("masked", word(x.clone()))] {
+                let quotient = raw_bin(divide, dividend, Expr::Const(by));
+                let product = raw_bin(BinOp::Mul, word(quotient.clone()), Expr::Const(by));
+                let mut forms = vec![(
+                    "product",
+                    word(raw_bin(BinOp::Sub, x.clone(), product.clone())),
+                )];
+                forms.push((
+                    "beside",
+                    word(raw_bin(
+                        BinOp::Add,
+                        raw_bin(BinOp::Sub, x.clone(), product),
+                        Expr::reg(1, 64),
+                    )),
+                ));
+                let extended = Expr::SignExtend {
+                    value: Box::new(x.clone()),
+                    width: 4,
+                };
+                let twice = raw_bin(BinOp::Mul, quotient.clone(), Expr::Const(2));
+                if by & 1 == 0 {
+                    let halves = raw_bin(BinOp::Mul, twice, Expr::Const(by / 2));
+                    forms.push(("halves", word(raw_bin(BinOp::Sub, extended, halves))));
+                }
+                if by == 8 {
+                    let shifted = raw_bin(BinOp::Shl, quotient, Expr::Const(3));
+                    forms.push(("shift", word(raw_bin(BinOp::Sub, x.clone(), shifted))));
+                } else if by == 0xffff_ffff {
+                    forms.push(("negative", word(raw_bin(BinOp::Add, x.clone(), quotient))));
+                }
+                for (form, before) in forms {
+                    let after = vlk_analysis::passes::simplify::algebraic(before.clone());
+                    let name = format!("word remainder/{divide:?}/{by:#x}/{kind}/{form}");
+                    assert!(
+                        format!("{after:?}").contains(&format!("{modulo:?}")),
+                        "{name}: {after:?}"
+                    );
+                    super::tests::check_rewrite(&mut proofs, &name, &before, &after);
+                }
+            }
+        }
+    }
+    // The constant of a product whose high bits are a quotient, on either side.
+    let (value, magic) = (word(x), Expr::Const(0xcccc_cccd));
+    let tenth = raw_bin(BinOp::DivU, value.clone(), Expr::Const(10));
+    for product in [
+        raw_bin(BinOp::Mul, magic.clone(), value.clone()),
+        raw_bin(BinOp::Mul, value, magic),
+    ] {
+        let high = raw_bin(BinOp::Shr, product, Expr::Const(35));
+        assert_eq!(vlk_analysis::passes::simplify::algebraic(high), tenth);
+    }
+    // Another divisor, and the quotient of a narrower value, stay.
+    let kept = |bits, by| {
+        let quotient = raw_bin(BinOp::DivS, Expr::reg(0, bits), Expr::Const(5));
+        word(raw_bin(
+            BinOp::Sub,
+            Expr::reg(0, bits),
+            raw_bin(BinOp::Mul, quotient, Expr::Const(by)),
+        ))
+    };
+    for before in [kept(32, 3), kept(8, 5)] {
+        assert_eq!(
+            vlk_analysis::passes::simplify::algebraic(before.clone()),
+            before
+        );
+    }
+    proofs.check();
+}
+
+#[test]
+fn sums_of_multiples_of_one_term_are_equivalent() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let word = |expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let shl = |x: &Expr, by| raw_bin(BinOp::Shl, x.clone(), Expr::Const(by));
+    for bits in [8, 16, 32, 64] {
+        let x = Expr::reg(0, bits);
+        for op in [BinOp::Add, BinOp::Sub] {
+            for (a, b) in [(0, 2), (3, 0), (4, 1), (31, 2), (33, 32), (63, 63)] {
+                let whole = raw_bin(op, shl(&x, a), shl(&x, b));
+                // Wrapped to 32 bits at every step, and beside another term.
+                let words = word(raw_bin(op, word(shl(&x, a)), word(shl(&x, b))));
+                let beside = word(raw_bin(BinOp::Add, words.clone(), Expr::reg(1, 64)));
+                for (kind, before) in [("whole", whole), ("words", words), ("beside", beside)] {
+                    let after = vlk_analysis::passes::simplify::algebraic(before.clone());
+                    super::tests::check_rewrite(
+                        &mut proofs,
+                        &format!("sum of multiples/{bits}/{op:?}/{a}/{b}/{kind}"),
+                        &before,
+                        &after,
+                    );
+                }
+            }
+        }
+    }
+    // The bits a wrapped shift drops are no part of the multiple.
+    let x = Expr::reg(0, 32);
+    let before = raw_bin(BinOp::Add, word(shl(&x, 2)), x.clone());
+    assert_eq!(
+        vlk_analysis::passes::simplify::algebraic(before.clone()),
+        before
+    );
+    proofs.counterexample(
+        "wrapped shift as a multiple".to_owned(),
+        &super::term(&before),
+        &super::term(&raw_bin(BinOp::Mul, x, Expr::Const(5))),
+    );
+    proofs.check();
+}
+
+#[test]
 fn full_width_multiply_back_remainders_are_equivalent() {
     if !Proofs::available() {
         return;

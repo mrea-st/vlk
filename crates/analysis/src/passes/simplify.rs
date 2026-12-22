@@ -3,6 +3,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt};
 
+const WORD: u64 = 0xffff_ffff;
+
 pub fn simplify(ir: &mut FunctionIr) {
     crate::passes::checked("passes::simplify::simplify", ir, simplify_unchecked)
 }
@@ -246,12 +248,17 @@ fn rejoin(expr: &mut Expr, words: &FxHashMap<u16, (Half, Expr)>) {
 /// constant words where the function also stores the 64-bit value, then
 /// loads of the two words of one value. The printed
 /// C reads memory in its host's byte order, so on a big-endian target, where
-/// the high word comes first, only words on the stack join: the printed C
-/// keeps the frame in variables, while elsewhere a wide access among narrow
-/// ones to the same bytes would read them differently.
+/// the high word comes first, only words on the stack and of a result
+/// returned in memory join: the printed C keeps those in variables, while
+/// elsewhere a wide access among narrow ones to the same bytes would read
+/// them differently.
 pub fn join_words(ir: &mut FunctionIr) -> bool {
     crate::passes::checked("passes::simplify::join_words", ir, |ir| {
-        let layout = Layout::new(ir, vlk_arch::arch::stack_pointer(ir.isa));
+        let result = result_addresses(ir);
+        let layout = Layout {
+            result: &result,
+            ..Layout::new(ir, vlk_arch::arch::stack_pointer(ir.isa))
+        };
         let loads = word_loads(ir, layout);
         let mut wide = FxHashSet::default();
         let mut joined = false;
@@ -282,17 +289,66 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Layout {
+pub(crate) struct Layout<'a> {
     big: bool,
     stack: u16,
+    /// The registers that hold the address of the result.
+    result: &'a [u16],
 }
 
-impl Layout {
+/// The register a declared result returned in memory takes its address in,
+/// and those set once, to that address.
+fn result_addresses(ir: &FunctionIr) -> Vec<u16> {
+    use vlk_types::types::{AbiLocation, Passing};
+    let Some(Ok(binding)) = ir
+        .declared_signature
+        .as_ref()
+        .map(|signature| &signature.abi)
+    else {
+        return Vec::new();
+    };
+    let Some(Passing::Indirect {
+        pointer: AbiLocation::Register(address),
+        ..
+    }) = binding.result.as_ref().map(|result| &result.passing)
+    else {
+        return Vec::new();
+    };
+    let written = |register: u16| {
+        ir.blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .filter(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
+            .count()
+    };
+    let mut found: Vec<u16> = ir
+        .blocks
+        .first()
+        .into_iter()
+        .flat_map(|block| &block.stmts)
+        .take_while(|stmt| !vlk_ir::ir::visit::statement_writes_register(stmt, *address))
+        .filter_map(|stmt| match stmt {
+            Stmt::Assign {
+                dest,
+                value: Expr::Reg { index, .. },
+                ..
+            } if index == address && written(dest.index) == 1 => Some(dest.index),
+            _ => None,
+        })
+        .collect();
+    if written(*address) == 0 {
+        found.push(*address);
+    }
+    found
+}
+
+impl Layout<'_> {
     /// The layout of `ir`, whose stack pointer is the register `stack`.
     pub(crate) fn new(ir: &FunctionIr, stack: u16) -> Self {
         Self {
             big: ir.big_endian,
             stack,
+            result: &[],
         }
     }
 
@@ -306,8 +362,9 @@ impl Layout {
         if !self.big {
             return (next_offset.wrapping_sub(offset) == 4).then_some(low);
         }
-        let stack = matches!(base, Expr::Reg { index, .. } if *index == self.stack);
-        (stack && offset.wrapping_sub(next_offset) == 4).then_some(high)
+        let kept = matches!(base, Expr::Reg { index, .. }
+            if *index == self.stack || self.result.contains(index));
+        (kept && offset.wrapping_sub(next_offset) == 4).then_some(high)
     }
 }
 
@@ -351,7 +408,7 @@ fn join_stores(
     block: &mut vlk_ir::ir::Block,
     wide: &FxHashSet<Expr>,
     word_loads: &FxHashSet<Expr>,
-    layout: Layout,
+    layout: Layout<'_>,
 ) -> bool {
     let mut words = FxHashMap::default();
     let mut previous: Option<(Word, Expr)> = None;
@@ -423,7 +480,7 @@ fn word_stores(ir: &FunctionIr) -> FxHashSet<Expr> {
 
 /// A load of words that the function stores one at a time stays one load
 /// per word, the shape of those stores.
-fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>, layout: Layout) {
+fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>, layout: Layout<'_>) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         join_loads(child, word_stores, layout);
     }
@@ -441,7 +498,7 @@ fn join_loads(expr: &mut Expr, word_stores: &FxHashSet<Expr>, layout: Layout) {
 
 /// The addresses of the low and high word that `expr` loads as one 64-bit
 /// value, and of the value.
-fn loaded_words(expr: &Expr, layout: Layout) -> Option<(&Expr, &Expr, &Expr)> {
+fn loaded_words<'a>(expr: &'a Expr, layout: Layout<'_>) -> Option<(&'a Expr, &'a Expr, &'a Expr)> {
     let Some((
         Expr::Load {
             addr: low,
@@ -464,8 +521,8 @@ fn loaded_words(expr: &Expr, layout: Layout) -> Option<(&Expr, &Expr, &Expr)> {
 
 /// The addresses that the function loads single words from, apart from the
 /// loads of the two words of one value.
-fn word_loads(ir: &FunctionIr, layout: Layout) -> FxHashSet<Expr> {
-    fn visit(expr: &Expr, loads: &mut FxHashSet<Expr>, layout: Layout) {
+fn word_loads(ir: &FunctionIr, layout: Layout<'_>) -> FxHashSet<Expr> {
+    fn visit(expr: &Expr, loads: &mut FxHashSet<Expr>, layout: Layout<'_>) {
         if let Some((low, high, _)) = loaded_words(expr, layout) {
             visit(low, loads, layout);
             visit(high, loads, layout);
@@ -532,22 +589,24 @@ fn simplify_stmt(stmt: &mut Stmt, constants: &mut FxHashMap<u16, u64>) {
             *value = simplify_expr(value.clone(), constants);
             let kept = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
             // A partial register write merges the bits it keeps of the
-            // register; none of them lies in the stored bytes.
+            // register, and a pair of words the upper one shifted up; none of
+            // them lies in the stored bytes.
             if let Expr::Bin {
                 op: BinOp::Or,
                 lhs,
                 rhs,
             } = value
             {
-                let register_bits = |part: &Expr| {
+                let unstored = |part: &Expr| {
                     matches!(part,
                     Expr::Bin { op: BinOp::And, lhs, rhs }
                         if matches!(lhs.as_ref(), Expr::Reg { .. })
                             && matches!(rhs.as_ref(), Expr::Const(_)))
+                        || matches!(part, Expr::Bin { op: BinOp::Shl, .. })
                 };
                 if let Some(low) = outside_mask(lhs, rhs, kept)
-                    .filter(|_| register_bits(lhs))
-                    .or_else(|| outside_mask(rhs, lhs, kept).filter(|_| register_bits(rhs)))
+                    .filter(|_| unstored(lhs))
+                    .or_else(|| outside_mask(rhs, lhs, kept).filter(|_| unstored(rhs)))
                     .cloned()
                 {
                     *value = low;
@@ -1103,50 +1162,180 @@ fn fits32(expr: &Expr) -> bool {
     crate::ssa::ranges::of(expr).hi <= 0xffff_ffff
 }
 
-fn scaled_register(expr: &Expr) -> Option<(&Expr, u64)> {
-    match expr {
-        Expr::Reg { .. } => Some((expr, 1)),
-        Expr::Bin { op, lhs, rhs } => {
-            let (value, factor) = match (op, lhs.as_ref(), rhs.as_ref()) {
-                (BinOp::Mul, value, Expr::Const(factor))
-                | (BinOp::Mul, Expr::Const(factor), value) => (value, *factor),
-                (BinOp::Shl, value, Expr::Const(amount)) => (value, 1u64 << (amount & 63)),
-                _ => return None,
-            };
-            let Some((register, scale)) = scaled_register(value) else {
-                return None;
-            };
-            Some((register, scale.wrapping_mul(factor)))
+/// What gives the low 32 bits of `expr`, under masks to them and extensions
+/// from them.
+fn low_word(mut expr: &Expr) -> &Expr {
+    loop {
+        expr = match expr {
+            Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } if **rhs == Expr::Const(WORD) => lhs,
+            Expr::SignExtend { value, width: 4.. } => value,
+            _ => return expr,
         }
-        _ => None,
     }
+}
+
+/// Whether `a` and `b` have the same low 32 bits, as a register and its low
+/// half do.
+fn same_word(a: &Expr, b: &Expr) -> bool {
+    match (low_word(a), low_word(b)) {
+        (
+            Expr::Reg {
+                index: a,
+                width: 32..,
+            },
+            Expr::Reg {
+                index: b,
+                width: 32..,
+            },
+        ) => a == b,
+        (a, b) => a == b,
+    }
+}
+
+/// The term `expr` is a constant multiple of, and the constant; where only
+/// the low 32 bits count, `word`, through masks to them and extensions.
+fn multiple(expr: &Expr, word: bool) -> (&Expr, u64) {
+    if word {
+        let low = low_word(expr);
+        if !std::ptr::eq(low, expr) {
+            return multiple(low, word);
+        }
+    }
+    let Expr::Bin { op, lhs, rhs } = expr else {
+        return (expr, 1);
+    };
+    let (value, factor) = match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Mul, value, Expr::Const(factor)) | (BinOp::Mul, Expr::Const(factor), value) => {
+            (value, *factor)
+        }
+        (BinOp::Shl, value, Expr::Const(amount)) => (value, 1u64 << (amount & 63)),
+        _ => return (expr, 1),
+    };
+    let (term, scale) = multiple(value, word);
+    (term, scale.wrapping_mul(factor))
+}
+
+/// The sum or difference of two multiples of one term as its multiple.
+fn combined(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
+    let ((term, a), (other, b)) = (multiple(lhs, word), multiple(rhs, word));
+    // Each read of memory stays, as it may be volatile.
+    if term != other || vlk_ir::ir::visit::reads_memory(term) {
+        return None;
+    }
+    let scale = match op {
+        BinOp::Add => a.wrapping_add(b),
+        BinOp::Sub => a.wrapping_sub(b),
+        _ => return None,
+    };
+    // No multiple stands for a division that would go.
+    if scale == 0 && vlk_ir::ir::visit::faults(term) {
+        return None;
+    }
+    Some(Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale)))
+}
+
+/// `x - (x / d) * d` as `x % d`, where only the low 32 bits count: the
+/// product and the difference wrap alike, and so does the quotient of the
+/// least value by minus one, which leaves zero.
+fn word_remainder(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
+    let (quotient, scale) = multiple(rhs, true);
+    let scale = if op == BinOp::Add {
+        scale.wrapping_neg()
+    } else {
+        scale
+    };
+    let Expr::Bin {
+        op: divides @ (BinOp::DivS | BinOp::DivU),
+        lhs: dividend,
+        rhs: divisor,
+    } = quotient
+    else {
+        return None;
+    };
+    let Expr::Const(by) = divisor.as_ref() else {
+        return None;
+    };
+    // Each read of memory stays, as it may be volatile.
+    if (by ^ scale) & WORD != 0
+        || by & WORD == 0
+        || vlk_ir::ir::semantics::operand_width(dividend, divisor) < 32
+        || !same_word(dividend, lhs)
+        || vlk_ir::ir::visit::reads_memory(lhs)
+    {
+        return None;
+    }
+    let remainder = if *divides == BinOp::DivS {
+        BinOp::ModS
+    } else {
+        BinOp::ModU
+    };
+    Some(Expr::bin(
+        remainder,
+        dividend.as_ref().clone(),
+        divisor.as_ref().clone(),
+    ))
+}
+
+/// The sums and differences in `expr`, of which only the low 32 bits count,
+/// with those of multiples of one term combined and those that leave a
+/// remainder as it.
+fn combined_words(expr: &Expr) -> Option<Expr> {
+    let Expr::Bin {
+        op: op @ (BinOp::Add | BinOp::Sub),
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return None;
+    };
+    if let Some(whole) = combined(*op, lhs, rhs, true).or_else(|| word_remainder(*op, lhs, rhs)) {
+        return Some(whole);
+    }
+    let (left, right) = (combined_words(lhs), combined_words(rhs));
+    if left.is_none() && right.is_none() {
+        return None;
+    }
+    Some(Expr::bin(
+        *op,
+        left.unwrap_or_else(|| lhs.as_ref().clone()),
+        right.unwrap_or_else(|| rhs.as_ref().clone()),
+    ))
 }
 
 pub fn algebraic(expr: Expr) -> Expr {
     if let Expr::Bin {
-        op: BinOp::Add | BinOp::Sub,
+        op: op @ (BinOp::Add | BinOp::Sub),
         lhs,
         rhs,
     } = &expr
-        && let (Some((left, a)), Some((right, b))) = (scaled_register(lhs), scaled_register(rhs))
-        && left == right
+        && let Some(product) = combined(*op, lhs, rhs, false)
     {
-        let scale = if matches!(&expr, Expr::Bin { op: BinOp::Add, .. }) {
-            a.wrapping_add(b)
-        } else {
-            a.wrapping_sub(b)
-        };
-        return Expr::bin(BinOp::Mul, left.clone(), Expr::Const(scale));
+        return product;
+    }
+    if let Expr::Bin {
+        op: BinOp::And,
+        lhs,
+        rhs,
+    } = &expr
+        && **rhs == Expr::Const(WORD)
+        && let Some(sum) = combined_words(lhs)
+    {
+        return algebraic(Expr::bin(BinOp::And, sum, Expr::Const(WORD)));
     }
     if let Expr::Bin {
         op: BinOp::Mul | BinOp::Shl,
         lhs,
         ..
     } = &expr
-        && matches!(lhs.as_ref(), Expr::Bin { .. })
-        && let Some((register, scale)) = scaled_register(&expr)
+        && !std::ptr::eq(multiple(lhs, false).0, lhs.as_ref())
+        && let (term, scale) = multiple(&expr, false)
+        && !std::ptr::eq(term, &raw const expr)
     {
-        return Expr::bin(BinOp::Mul, register.clone(), Expr::Const(scale));
+        return Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale));
     }
     // The undefined value may be taken as any value, as zero: masked to its
     // low bits or shifted it stays undefined, and bits put in beside it, as
@@ -1189,19 +1378,19 @@ pub fn algebraic(expr: Expr) -> Expr {
         && let (
             Expr::Bin {
                 op: BinOp::Mul,
-                lhs: value,
-                rhs: magic,
+                lhs: a,
+                rhs: b,
             },
             Expr::Const(shift),
         ) = (lhs.as_ref(), rhs.as_ref())
-        && let Expr::Const(magic) = magic.as_ref()
+        && let (value, Expr::Const(magic)) | (Expr::Const(magic), value) = (a.as_ref(), b.as_ref())
         && fits32(value)
         // The 64-bit product of a 32-bit value and magic cannot wrap.
         && *magic <= 0xffff_ffff
         && *shift < 64
         && let Some(divisor) = super::division::divisor::magic_divisor(*magic, *shift, 32)
     {
-        return Expr::bin(BinOp::DivU, value.as_ref().clone(), Expr::Const(divisor));
+        return Expr::bin(BinOp::DivU, value.clone(), Expr::Const(divisor));
     }
     // `q + (q << k)` is `q * (2^k + 1)`, for a quotient whose remainder
     // this leads to.

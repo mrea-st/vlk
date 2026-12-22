@@ -17,7 +17,6 @@ int32_t d7(uint32_t a0) {
     if (a0 >= 10) {
         v2 = -1;
     } else {
-        uint32_t v1 = 0x38440 + *(uint32_t *)(uintptr_t)((a0 << 2) + 0x10148);
         switch (a0) {
         case 0:
             v2 = g;

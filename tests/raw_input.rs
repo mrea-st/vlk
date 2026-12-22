@@ -202,7 +202,7 @@ fn mcp(requests: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn cli_scripts_and_mcp_accept_each_mapping_and_the_documented_examples() {
+fn cli_scripts_and_the_emulation_tool_accept_each_mapping() {
     for (arch, fixture) in cases() {
         let (_, path, options) = extract_function(arch, fixture, "interfaces");
         let raw = options.raw.as_ref().unwrap();
@@ -226,29 +226,20 @@ fn cli_scripts_and_mcp_accept_each_mapping_and_the_documented_examples() {
             json!(path),
             json!(raw)
         );
-        let script = path.with_extension("js");
-        fs::write(&script, &code).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--run")
-            .arg(&script)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{arch:?}: {output:?}");
+        let outcome = vlk::script::Engine::new().unwrap().run(&code, None);
+        assert!(outcome.error.is_none(), "{arch:?}: {:?}", outcome.error);
+        assert!(
+            outcome.output.contains("sub_7000("),
+            "{arch:?}: {}",
+            outcome.output
+        );
+        // The emulation tool passes the mapping on to the input it opens.
         let responses = mcp(&[
-            json!({"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":"vlk_run_script", "arguments":{"code":code}}}),
             json!({"jsonrpc":"2.0", "id":2, "method":"tools/call", "params":{"name":"vlk_emulate", "arguments":{"path":path,"raw":raw,"start":"0x7000","options":{"arguments":[1,2,3]}}}}),
         ]);
         assert_eq!(responses[0]["result"]["isError"], false, "{responses:?}");
-        assert_eq!(
-            responses[0]["result"]["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .trim(),
-            String::from_utf8(output.stdout).unwrap().trim()
-        );
-        assert_eq!(responses[1]["result"]["isError"], false, "{responses:?}");
         let report: Value = serde_json::from_str(
-            responses[1]["result"]["content"][0]["text"]
+            responses[0]["result"]["content"][0]["text"]
                 .as_str()
                 .unwrap(),
         )

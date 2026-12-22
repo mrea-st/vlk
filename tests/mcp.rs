@@ -86,7 +86,7 @@ fn script_calls_have_separate_globals() {
 }
 
 #[test]
-fn go_runtime_pointer_returns_match_cli_javascript_and_mcp() {
+fn go_runtime_pointer_returns_match_in_cli_and_javascript() {
     for fixture in [
         "go_probe",
         "go_stripped",
@@ -118,15 +118,6 @@ fn go_runtime_pointer_returns_match_cli_javascript_and_mcp() {
             String::from_utf8(cli.stdout).unwrap().trim(),
             outcome.output.trim()
         );
-        // The first decompilation shares structures over the whole binary, which
-        // may take longer than a script's default time.
-        let responses = exchange(&[tool(
-            1,
-            "vlk_run_script",
-            json!({"code": code, "timeout_ms": 120_000}),
-        )]);
-        assert_eq!(responses[0]["result"]["isError"], false, "{}", responses[0]);
-        assert_eq!(text(&responses[0]), outcome.output);
     }
 }
 
@@ -192,59 +183,7 @@ fn cli_api_matches_mcp() {
 }
 
 #[test]
-fn com_library_types_are_data_over_stdio() {
-    for (fixture, width, convention) in [
-        ("crt_windows.i686.exe", 4, "stdcall"),
-        ("type_library_windows.win64.exe", 8, "win64"),
-    ] {
-        let path = common::fixtures_dir().join(fixture);
-        let responses = exchange(&[script(
-            1,
-            &format!("vlk.open({path:?}).libraryType('struct IUnknownVtbl')"),
-        )]);
-        assert_eq!(responses[0]["result"]["isError"], false);
-        let record: Value = serde_json::from_str(text(&responses[0])).unwrap();
-        assert_eq!(record["size"], 3 * width);
-        assert_eq!(record["fields"][0]["name"], "QueryInterface");
-        assert_eq!(
-            record["fields"][0]["function"]["callingConvention"],
-            convention
-        );
-        assert_eq!(record["fields"][1]["offset"], width);
-    }
-}
-
-#[test]
-fn com_calls_and_guid_names_are_available_over_stdio() {
-    for arch in ["x86_64", "i686"] {
-        let path = common::fixtures_dir().join(format!("com_{arch}.dll"));
-        let responses = exchange(&[script(
-            1,
-            &format!(
-                "const b = vlk.open({path:?}); ({{code:b.getFunction('com_read').decompile(), signature:b.getFunction('com_read').signature(), references:b.getFunction('com_file_dialog_class').references()}})"
-            ),
-        )]);
-        assert_eq!(responses[0]["result"]["isError"], false);
-        let result: Value = serde_json::from_str(text(&responses[0])).unwrap();
-        assert!(result["code"].as_str().unwrap().contains("->lpVtbl->Read("));
-        assert_eq!(result["signature"]["params"].as_array().unwrap().len(), 4);
-        let guid = result["references"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find_map(|reference| reference.get("guid").filter(|guid| !guid.is_null()))
-            .unwrap();
-        assert!(
-            guid["names"]
-                .as_array()
-                .unwrap()
-                .contains(&Value::String("CLSID_FileOpenDialog".into()))
-        );
-    }
-}
-
-#[test]
-fn scalar_word_results_match_cli_javascript_and_mcp() {
+fn scalar_word_results_are_64_bit_and_match_in_the_cli() {
     for (target, mode) in [
         ("i386-linux-gnu", ""),
         ("armv7a-linux-gnueabihf", "-mthumb"),
@@ -304,22 +243,6 @@ fn scalar_word_results_match_cli_javascript_and_mcp() {
             String::from_utf8(cli.stdout).unwrap().trim(),
             expected.trim()
         );
-        let code = format!("vlk.open({image:?}).getFunction('g').decompile()");
-        let script_path = scratch.join("decompile.js");
-        std::fs::write(&script_path, format!("console.log({code});")).unwrap();
-        let javascript = Command::new(env!("CARGO_BIN_EXE_vlk"))
-            .arg("--run")
-            .arg(script_path)
-            .output()
-            .unwrap();
-        assert!(javascript.status.success(), "{javascript:?}");
-        assert_eq!(
-            String::from_utf8(javascript.stdout).unwrap().trim(),
-            expected.trim()
-        );
-        let responses = exchange(&[script(0, &code)]);
-        assert_eq!(responses[0]["result"]["isError"], false);
-        assert_eq!(text(&responses[0]), expected);
     }
 }
 
@@ -355,9 +278,6 @@ fn calling_convention_data_matches_cli_and_javascript() {
         let javascript: Value = serde_json::from_str(&output.output).unwrap();
         assert_eq!(javascript["signature"], cli["signature"]);
         assert_eq!(javascript["summary"], cli);
-        let replies = exchange(&[script(1, &code)]);
-        let mcp: Value = serde_json::from_str(text(&replies[0])).unwrap();
-        assert_eq!(mcp, javascript);
     }
 }
 
@@ -406,36 +326,6 @@ fn discovery_and_fresh_scripts_work_over_stdio() {
         binary.decompile(addr, None, None).unwrap()
     );
     assert_eq!(text(&responses[5]), "undefined");
-}
-
-#[test]
-fn batch_decompilation_example_matches_individual_functions_over_stdio() {
-    let path = common::fixtures_dir().join("arm64.o");
-    let code = format!(
-        r#"
-const b = vlk.open({path:?});
-const functions = b.functions().slice(0, 5);
-for (const result of b.decompile(functions)) {{
-  if (result.error !== null) throw new Error(result.error);
-  const single = b.getFunction(result.addr).decompile();
-  if (result.code !== single) throw new Error("function output");
-  console.log(result.code);
-}}
-"#
-    );
-    let responses = exchange(&[script(0, &code)]);
-    assert_eq!(responses.len(), 1);
-    assert_eq!(responses[0]["result"]["isError"], false);
-    let mut binary = vlk::service::Binary::open(&path).unwrap();
-    let addresses: Vec<_> = binary.image().functions.keys().copied().take(5).collect();
-    let mut expected = String::new();
-    for address in addresses {
-        if !expected.is_empty() {
-            expected.push('\n');
-        }
-        expected.push_str(&binary.decompile(address, None, None).unwrap());
-    }
-    assert_eq!(text(&responses[0]), vlk::render::combine(&expected));
 }
 
 #[test]
@@ -571,7 +461,7 @@ fn classes_tool_matches_the_script_api() {
 }
 
 #[test]
-fn structure_layout_data_agrees_across_cli_javascript_and_mcp() {
+fn structure_layout_data_agrees_in_cli_and_javascript() {
     for fixture in [
         "metrics/struct_arrays.x86_64.O2.stripped.elf",
         "metrics/struct_arrays.aarch64.O2.stripped.elf",
@@ -615,12 +505,6 @@ fn structure_layout_data_agrees_across_cli_javascript_and_mcp() {
             assert!(outcome.error.is_none(), "{:?}", outcome.error);
             assert_eq!(
                 serde_json::from_str::<Value>(&outcome.output).unwrap(),
-                *layouts
-            );
-            let responses = exchange(&[script(1, &code)]);
-            assert_eq!(responses[0]["result"]["isError"], false);
-            assert_eq!(
-                serde_json::from_str::<Value>(text(&responses[0])).unwrap(),
                 *layouts
             );
             checked += 1;

@@ -74,14 +74,14 @@ long long ldiv16x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod3x @ 0x1800010b0 */
 int umod3x(unsigned int x) {
-    return x - (0xaaaaaaab * (uint64_t)x >> 33) * 3;
+    return x % 3;
 }
 
 == 0x1800010d0 smod3x
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x1800010d0 */
 int smod3x(int x) {
-    return x - (uint32_t)(x / 3) * 3;
+    return x % 3;
 }
 
 == 0x1800010f0 pmod8x

@@ -538,7 +538,7 @@ fn is_code(image: &Image, word: Option<u64>) -> bool {
 /// the offset to the object's top and the type information.
 fn vtables(program: &Program) -> &BTreeSet<u64> {
     let image = &program.image;
-    image.vtables.get_or_init(|| {
+    image.functions.virtual_tables().points.get_or_init(|| {
         let w = pointer_bytes(image);
         let mut found: BTreeSet<u64> = image
             .data_symbols
@@ -573,8 +573,18 @@ fn vtables(program: &Program) -> &BTreeSet<u64> {
 }
 
 /// The functions slot `slot` holds in the C++ tables long enough to have
-/// it.
-fn slot_functions(program: &Program, slot: u64) -> Vec<u64> {
+/// it, the smallest first.
+fn slot_functions(program: &Program, slot: u64) -> std::sync::Arc<[u64]> {
+    let tables = program.image.functions.virtual_tables();
+    let mut known = tables.slots.lock().expect("slot functions lock");
+    std::sync::Arc::clone(
+        known
+            .entry(slot)
+            .or_insert_with(|| find_slot_functions(program, slot).into()),
+    )
+}
+
+fn find_slot_functions(program: &Program, slot: u64) -> Vec<u64> {
     let image = &program.image;
     let w = pointer_bytes(image);
     let mut found: Vec<u64> = vtables(program)
@@ -590,6 +600,11 @@ fn slot_functions(program: &Program, slot: u64) -> Vec<u64> {
         .collect();
     found.sort_unstable();
     found.dedup();
+    found.sort_by_key(|function| {
+        image.functions[function]
+            .size
+            .unwrap_or(super::UNKNOWN_SIZE)
+    });
     found
 }
 
@@ -1088,7 +1103,8 @@ fn decide(
                 return None;
             }
             let slot = offset / w;
-            let mut candidates = slot_functions(program, slot);
+            let functions = slot_functions(program, slot);
+            let mut candidates: Vec<u64>;
             // The handler a pure virtual slot holds does not return.
             let returns = |candidate: &u64| !super::summary(program, *candidate).noreturn;
             if let Some(Value::Sym(Base::Entry(register), 0)) = loaded.get(&table)
@@ -1115,28 +1131,30 @@ fn decide(
             {
                 let targets =
                     vlk_loader::loader::classes::virtual_targets(image.classes(), name, slot);
-                candidates.retain(|candidate| targets.contains(candidate) && returns(candidate));
+                candidates = functions
+                    .iter()
+                    .copied()
+                    .filter(|candidate| targets.contains(candidate))
+                    .collect();
+                candidates.sort_unstable();
+                candidates.retain(returns);
             } else {
                 // A call with more candidates than that names none, so the
                 // rest need not be summarized once one too many returns.
                 // Which ones return does not depend on the order they are
                 // asked in: those summarized already go first, then the
                 // smallest, whose summaries tend to reach the fewest functions.
-                let mut order = candidates;
-                order.sort_by_key(|candidate| {
-                    (
-                        super::summary::known(program, *candidate).is_none(),
-                        image.functions[candidate]
-                            .size
-                            .unwrap_or(super::UNKNOWN_SIZE),
-                        *candidate,
-                    )
+                let mut unknown = Vec::new();
+                let known = functions.iter().copied().filter(|candidate| {
+                    let known = super::summary::known(program, *candidate).is_some();
+                    if !known {
+                        unknown.push(*candidate);
+                    }
+                    known
                 });
-                candidates = order
-                    .into_iter()
-                    .filter(returns)
-                    .take(MAX_CANDIDATES + 1)
-                    .collect();
+                candidates = known.filter(returns).take(MAX_CANDIDATES + 1).collect();
+                let left = MAX_CANDIDATES + 1 - candidates.len();
+                candidates.extend(unknown.into_iter().filter(returns).take(left));
                 if candidates.len() > MAX_CANDIDATES {
                     candidates.clear();
                 }

@@ -95,7 +95,7 @@ int32_t umod3x(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x100103f0 */
 int32_t smod3x(int32_t a0) {
-    return a0 - (uint32_t)(a0 / 3) * 3;
+    return a0 % 3;
 }
 
 == 0x10010410 pmod8x
@@ -115,9 +115,12 @@ int32_t pmod8s(int32_t a0) {
 == 0x1001042c pmod16l
 -- decompile
 /* vlk pseudo-C: pmod16l @ 0x1001042c */
-int32_t pmod16l(int32_t a0, uint32_t a1) {
-    uint32_t v1 = ((a0 >> 31) & 0xffffffff) >> 28;
-    return ((uint32_t)a0 + (a1 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + a0 + (a1 >= (a1 + v1 & 0xfffffff0));
+uint64_t pmod16l(uint64_t a0) {
+    uint32_t v6 = a0;
+    uint32_t v7 = a0 >> 32;
+    uint32_t v1 = (((int32_t)v7 >> 31) & 0xffffffff) >> 28;
+    uint32_t v5 = v6 + v1 & 0xfffffff0;
+    return v6 - v5 | (uint64_t)((v7 + (v6 > (v1 ^ 0xffffffff)) ^ 0xffffffff) + v7 + (v6 >= v5)) << 32;
 }
 
 == 0x1001044c pdiv16l

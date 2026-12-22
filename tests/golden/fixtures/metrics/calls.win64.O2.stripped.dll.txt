@@ -83,7 +83,7 @@ int64_t sub_180001020(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 int32_t sub_180001040(uint32_t a0, int32_t a1) {
-    uint32_t v2 = (0xaaaaaaab * (uint64_t)a0 >> 33) * 3;
+    uint32_t v2 = a0 / 3 * 3;
     uint32_t v3 = a0 - v2;
     if (v3 + v2 != v2 && v3 == 1) {
         return sub_180001010((uint32_t)a1);

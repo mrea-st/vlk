@@ -850,3 +850,71 @@ fn key_of(function: &FunctionIr, index: usize) -> ApplicationKey {
 fn key(index: usize) -> ApplicationKey {
     ApplicationKey { function: 0, index }
 }
+
+#[test]
+fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
+    use vlk_analysis::passes::Step;
+    let _serial = SERIAL.lock().expect("serial validation tests");
+    let function = |value: u64| {
+        let mut ir = FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![
+                assign(1, 64, Expr::Const(value)),
+                Stmt::Ret {
+                    at: None,
+                    value: Expr::reg(1, 64),
+                },
+            ],
+        );
+        ir.addr = 0x40;
+        ir
+    };
+    let step = |site, before, after| Step {
+        site,
+        before: function(before),
+        after: function(after),
+    };
+    begin("test");
+    let mut analyzed = function(0);
+    analyzed.blocks[0]
+        .stmts
+        .insert(0, assign(2, 64, Expr::reg(2, 64)));
+    vlk_analysis::passes::pipeline(0x40, || {
+        vlk_analysis::passes::copies::drop_self_copies(&mut analyzed);
+    });
+    // The third step does not start where the second ended: something between them
+    // rewrote the function without reporting it.
+    vlk_analysis::passes::printed(
+        0x40,
+        &[
+            step("passes::copies::drop_self_copies", 0, 1),
+            step("passes::signature::standard_main", 1, 2),
+            step("passes::read_once::fold_values_read_once", 3, 4),
+        ],
+    );
+    let recorded = take();
+    let at = |index| ApplicationKey {
+        function: 0x40,
+        index,
+    };
+    assert_eq!(
+        recorded.fingerprints.keys().copied().collect::<Vec<_>>(),
+        (0..5).map(at).collect::<Vec<_>>()
+    );
+    // The pipeline's own application removed a statement, which only the whole check
+    // takes.
+    assert_eq!(
+        recorded.unchecked,
+        BTreeSet::from([at(0), at(2), at(3)]),
+        "{:?}",
+        recorded.skipped
+    );
+    assert!(recorded.skipped.contains_key(&(
+        "passes::signature::standard_main",
+        "the parameters' relation to the entry state is not stated".to_owned()
+    )));
+    assert!(recorded.skipped.contains_key(&(
+        vlk_analysis::passes::UNREPORTED,
+        "rewritten to print outside a reported pass".to_owned()
+    )));
+}

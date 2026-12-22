@@ -12,7 +12,7 @@ uint64_t tail_one();
 -- decompile
 /* vlk pseudo-C: tail_one @ 0x11130 */
 int tail_one(int x) {
-    return x + ((uint64_t)x << 1) + 1;
+    return (uint32_t)x * 3 + 1;
 }
 
 == 0x11142 tail_two
