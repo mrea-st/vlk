@@ -65,7 +65,7 @@ fn rebase_addresses(ir: &mut FunctionIr, entries: Vec<Option<Origins>>, sp: u16)
 /// variable is set again, once their uses are rewritten: such an address goes
 /// nowhere, and kept, it would count as one taken.
 fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
-    use vlk_ir::ir::cfg::{live_in, live_outs, opaque};
+    use vlk_ir::ir::cfg::{live_out, opaque};
     if ir
         .blocks
         .iter()
@@ -80,7 +80,7 @@ fn drop_unread_frame_addresses(ir: &mut FunctionIr, sp: u16) {
         .flat_map(|block| &block.stmts)
         .flat_map(vlk_ir::ir::visit::statement_reads)
         .collect();
-    let live_out = live_outs(ir, &live_in(ir));
+    let live_out = live_out(ir);
     for (block, mut live) in ir.blocks.iter_mut().zip(live_out) {
         if opaque(block) {
             continue;

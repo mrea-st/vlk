@@ -1,11 +1,12 @@
 use crate::passes::frame::reads_outside_frame;
-use vlk_ir::ir::cfg::{live_in, live_outs, opaque};
+use vlk_ir::ir::cfg::{live_out, opaque};
 use vlk_ir::ir::visit::children;
 use vlk_ir::ir::visit::count_register;
 use vlk_ir::ir::visit::expr_reads;
 use vlk_ir::ir::visit::expr_width;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::visit::statement_reads;
+use vlk_ir::ir::visit::statement_reads_register;
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Cond, Expr, FunctionIr, Stmt, VARIABLE_BASE};
 
@@ -26,8 +27,7 @@ pub fn inline_local_copies(ir: &mut FunctionIr) {
 }
 
 fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
-    let live_in = live_in(ir);
-    let live_out = live_outs(ir, &live_in);
+    let live_out = live_out(ir);
     let params = parameter_registers(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let private_frame = super::memory::fixed_private_frame(ir, sp);
@@ -79,7 +79,7 @@ fn inline_local_copies_unchecked(ir: &mut FunctionIr) {
                             | Stmt::Machine { .. }
                     )
                     && !super::memory::memory_ordering_barrier(stmt)
-                    && !statement_reads(stmt).contains(&dest)
+                    && !statement_reads_register(stmt, dest)
                 {
                     clobbered = true;
                     break;
@@ -332,8 +332,7 @@ fn copy_propagate_with(
     // A register live on leaving the block, such as one a tail call through
     // an indirect jump reads or the block itself reads again on the next
     // pass of a loop, is kept too.
-    let live_in = live_in(ir);
-    let live_out = live_outs(ir, &live_in);
+    let live_out = live_out(ir);
     let params = parameter_registers(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let private_frame = super::memory::fixed_private_frame(ir, sp);

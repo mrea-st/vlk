@@ -1,6 +1,6 @@
 use crate::passes::frame::reads_outside_frame;
-use vlk_ir::ir::cfg::{cyclic_blocks, live_in, live_outs, opaque};
-use vlk_ir::ir::visit::statement_registers;
+use vlk_ir::ir::cfg::{cyclic_blocks, live_out, opaque};
+use vlk_ir::ir::visit::{collect_statement_reads, for_each_write};
 use vlk_ir::ir::{FunctionIr, Stmt};
 
 /// Dead-store elimination over the control flow graph: removes a definition
@@ -10,7 +10,7 @@ pub fn dce_flow(ir: &mut FunctionIr) {
 }
 
 fn dce_flow_unchecked(ir: &mut FunctionIr) {
-    let live_out = live_outs(ir, &live_in(ir));
+    let live_out = live_out(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     for (index, mut live) in live_out.into_iter().enumerate() {
         if opaque(&ir.blocks[index]) {
@@ -19,18 +19,13 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
         let mut keep: Vec<bool> = vec![true; ir.blocks[index].stmts.len()];
         let reversed_statements = ir.blocks[index].stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {
-            let (writes, reads) = statement_registers(stmt);
-            let pure = match stmt {
-                Stmt::Assign { value, .. } => !reads_outside_frame(value, sp),
-                _ => true,
-            };
-            if let Stmt::Assign { dest, value, .. } = stmt {
-                let mut own = rustc_hash::FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(value, &mut own);
-                if pure && !live.contains(&dest.index) && !own.contains(&dest.index) {
-                    keep[position] = false;
-                    continue;
-                }
+            if let Stmt::Assign { dest, value, .. } = stmt
+                && !live.contains(&dest.index)
+                && vlk_ir::ir::visit::count_register(value, dest.index) == 0
+                && !reads_outside_frame(value, sp)
+            {
+                keep[position] = false;
+                continue;
             }
             // Reading the floating-point status register changes nothing.
             if let Stmt::Machine {
@@ -43,10 +38,10 @@ fn dce_flow_unchecked(ir: &mut FunctionIr) {
                 keep[position] = false;
                 continue;
             }
-            for written in &writes {
-                live.remove(written);
-            }
-            live.extend(reads);
+            for_each_write(stmt, |written| {
+                live.remove(&written);
+            });
+            collect_statement_reads(stmt, &mut live);
             // A callee is entered with the stack pointer.
             if matches!(stmt, Stmt::Call { .. }) {
                 live.insert(sp);
@@ -126,8 +121,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
     let cyclic = cyclic_blocks(ir);
     // A register live on leaving the block, such as one a tail call through
     // an indirect jump reads, is kept too.
-    let live_in = live_in(ir);
-    let live_out = live_outs(ir, &live_in);
+    let live_out = live_out(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         if opaque(block) {
@@ -140,15 +134,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
                 || live.contains(&register)
                 || reads.elsewhere(index, register)
         };
-        // A removed statement can strand the one feeding it, so sweep until
-        // nothing changes.
-        loop {
-            let before = block.stmts.len();
-            drop_dead_assignments(block, &outer, sp);
-            if block.stmts.len() == before {
-                break;
-            }
-        }
+        drop_dead_assignments(block, &outer, sp);
     }
 }
 
@@ -157,42 +143,28 @@ fn drop_dead_assignments(
     outer_reads: &impl Fn(u16) -> bool,
     sp: u16,
 ) {
-    let registers: Vec<_> = block
-        .stmts
-        .iter()
-        .map(|stmt| {
-            let (writes, mut reads) = statement_registers(stmt);
-            // A callee is entered with the stack pointer.
-            if matches!(stmt, Stmt::Call { .. }) {
-                reads.insert(sp);
-            }
-            (writes, reads)
-        })
-        .collect();
+    // The registers a kept later statement reads before one writes them.
+    let mut live = rustc_hash::FxHashSet::default();
     let mut keep: Vec<bool> = vec![true; block.stmts.len()];
-    for (index, stmt) in block.stmts.iter().enumerate() {
-        let Stmt::Assign { dest, value, .. } = stmt else {
-            continue;
-        };
+    for (index, stmt) in block.stmts.iter().enumerate().rev() {
         // A read of memory outside the frame may be volatile, so it stays;
         // dead arithmetic, even a division, is removed.
-        if reads_outside_frame(value, sp) {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && !live.contains(&dest.index)
+            && !outer_reads(dest.index)
+            && !reads_outside_frame(value, sp)
+        {
+            keep[index] = false;
             continue;
         }
-        if outer_reads(dest.index) {
-            continue;
+        for_each_write(stmt, |written| {
+            live.remove(&written);
+        });
+        collect_statement_reads(stmt, &mut live);
+        // A callee is entered with the stack pointer.
+        if matches!(stmt, Stmt::Call { .. }) {
+            live.insert(sp);
         }
-        let mut dead = true;
-        for (writes, reads) in &registers[index + 1..] {
-            if reads.contains(&dest.index) {
-                dead = false;
-                break;
-            }
-            if writes.contains(&dest.index) {
-                break;
-            }
-        }
-        keep[index] = !dead;
     }
     let kept: Vec<Stmt> = block
         .stmts

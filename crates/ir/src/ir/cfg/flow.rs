@@ -64,13 +64,13 @@ pub fn visit_forward<S: Clone>(
 }
 
 /// What holds on entry to each block, to a fixed point: `enter` gives it
-/// from the block and what holds where the block leaves, which `join`
+/// from the block, in place of what holds where the block leaves, which `join`
 /// gathers from what holds on entry to each successor, starting at `bottom`.
 pub fn backward<S: Clone + PartialEq>(
     successors: &[Vec<usize>],
     bottom: &S,
     mut join: impl FnMut(&mut S, &S),
-    mut enter: impl FnMut(usize, &S) -> S,
+    mut enter: impl FnMut(usize, &mut S),
 ) -> Vec<S> {
     let mut entry = vec![bottom.clone(); successors.len()];
     let mut leaving = bottom.clone();
@@ -81,9 +81,9 @@ pub fn backward<S: Clone + PartialEq>(
             for &next in &successors[index] {
                 join(&mut leaving, &entry[next]);
             }
-            let entered = enter(index, &leaving);
-            if entered != entry[index] {
-                entry[index] = entered;
+            enter(index, &mut leaving);
+            if leaving != entry[index] {
+                entry[index].clone_from(&leaving);
                 changed = true;
             }
         }

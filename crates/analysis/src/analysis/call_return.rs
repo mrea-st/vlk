@@ -100,7 +100,7 @@ fn returning_call<'a>(
     let only = definitions.next()?;
     let read_elsewhere = stmts().any(|stmt| {
         !matches!(stmt, Stmt::Ret { .. })
-            && vlk_ir::ir::visit::statement_reads(stmt).contains(&register)
+            && vlk_ir::ir::visit::statement_reads_register(stmt, register)
     });
     (definitions.next().is_none() && !read_elsewhere && matches!(only, Stmt::Call { .. }))
         .then_some(only)

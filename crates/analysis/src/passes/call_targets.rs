@@ -248,7 +248,7 @@ fn inline_target_loads_at(ir: &mut FunctionIr, indirect: &FxHashSet<(usize, usiz
     if indirect.is_empty() {
         return;
     }
-    let live_out = vlk_ir::ir::cfg::live_outs(ir, &vlk_ir::ir::cfg::live_in(ir));
+    let live_out = vlk_ir::ir::cfg::live_out(ir);
     for (block_index, block) in ir.blocks.iter_mut().enumerate() {
         for position in (1..block.stmts.len()).rev() {
             if !indirect.contains(&(block_index, position)) {

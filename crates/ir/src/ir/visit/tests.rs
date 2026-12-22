@@ -115,6 +115,13 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
             each.insert(register);
         });
         assert_eq!(each, reads, "{stmt:?}");
+        for register in 0..=u16::MAX {
+            assert_eq!(
+                statement_reads_register(stmt, register),
+                reads.contains(&register),
+                "{stmt:?} {register}"
+            );
+        }
         let joined: FxHashSet<u16> = writes.into_iter().chain(reads).collect();
         assert_eq!(statements_registers([stmt]), joined, "{stmt:?}");
         all.extend(joined);

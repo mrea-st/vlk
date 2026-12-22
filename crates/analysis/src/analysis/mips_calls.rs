@@ -61,7 +61,7 @@ pub(super) fn keep_registers_read_after_calls(blocks: &mut [vlk_ir::ir::Block]) 
             &successors,
             &Registers::default(),
             |leaving, entry| *leaving = leaving.union(*entry),
-            |index, leaving| reading[index].union(leaving.difference(writing[index])),
+            |index, live| *live = reading[index].union(live.difference(writing[index])),
         );
         let mut found = false;
         for (index, block) in blocks.iter_mut().enumerate() {

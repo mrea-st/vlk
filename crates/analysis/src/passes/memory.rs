@@ -569,8 +569,7 @@ pub fn fuse_load_op_store(ir: &mut FunctionIr) {
 }
 
 fn fuse_load_op_store_unchecked(ir: &mut FunctionIr) {
-    let live_in = vlk_ir::ir::cfg::live_in(ir);
-    let live_out = vlk_ir::ir::cfg::live_outs(ir, &live_in);
+    let live_out = vlk_ir::ir::cfg::live_out(ir);
     let sp = stack_pointer(ir.isa);
     let private_frame = fixed_private_frame(ir, sp);
     for (block, live_out) in ir.blocks.iter_mut().zip(&live_out) {
@@ -951,7 +950,7 @@ fn forward_spilled_variables_unchecked(ir: &mut FunctionIr) {
             if stmts
                 .stmts
                 .iter()
-                .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&sp))
+                .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, sp))
             {
                 return;
             }

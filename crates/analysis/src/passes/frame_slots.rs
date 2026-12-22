@@ -389,7 +389,7 @@ fn substitute_frame_pointer(ir: &mut FunctionIr, frames: &[Option<i64>]) -> bool
                 && matches!(block.stmts.last(), Some(Stmt::Ret { .. }))
                 && block.stmts[position + 1..]
                     .iter()
-                    .all(|later| !vlk_ir::ir::visit::statement_reads(later).contains(&fp));
+                    .all(|later| !vlk_ir::ir::visit::statement_reads_register(later, fp));
             if !restores {
                 return false;
             }

@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::cfg::{all_successors, live_in, live_outs, opaque};
+use vlk_ir::ir::cfg::{all_successors, live_in_and_out, opaque};
 
 use crate::passes::copies::{
     comparison_preserved, left_by_call, substitute_register_in_expression, truncated,
@@ -73,8 +73,7 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
 fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
-    let live_in = live_in(ir);
-    let live_out = live_outs(ir, &live_in);
+    let (live_in, live_out) = live_in_and_out(ir);
     let successors = all_successors(ir);
     let chained = chained(ir, &successors);
     let predecessors = vlk_ir::ir::cfg::predecessor_counts(ir);

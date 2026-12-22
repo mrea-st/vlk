@@ -156,9 +156,7 @@ impl Outputs {
         }) {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
-        let incoming = vlk_ir::ir::cfg::live_in(ir);
-        let live_outs = vlk_ir::ir::cfg::live_outs(ir, &incoming);
-        for (block, mut live) in ir.blocks.iter().zip(live_outs) {
+        for (block, mut live) in ir.blocks.iter().zip(vlk_ir::ir::cfg::live_out(ir)) {
             for stmt in block.stmts.iter().rev() {
                 if matches!(stmt, Stmt::Call { .. }) {
                     let used = outputs.live.entry(key(stmt)).or_default();
@@ -169,9 +167,10 @@ impl Outputs {
                             .map(|output| output.dest.index),
                     );
                 }
-                let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-                live.retain(|register| writes.binary_search(register).is_err());
-                live.extend(reads);
+                vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                    live.remove(&register);
+                });
+                vlk_ir::ir::visit::collect_statement_reads(stmt, &mut live);
             }
         }
         // Go keeps no value in a register over a call, so the furthest

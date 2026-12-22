@@ -1053,7 +1053,7 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         };
         let read_later = stmts[at + 1..=position]
             .iter()
-            .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&register));
+            .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register));
         if read_later {
             continue;
         }

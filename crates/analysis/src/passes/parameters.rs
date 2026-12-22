@@ -45,8 +45,7 @@ fn drop_unused_parameter_outputs(ir: &mut FunctionIr) {
     if !ir.landing_pads.is_empty() || ir.blocks.iter().any(vlk_ir::ir::cfg::opaque) {
         return;
     }
-    let live_in = vlk_ir::ir::cfg::live_in(ir);
-    let exits = vlk_ir::ir::cfg::live_outs(ir, &live_in);
+    let exits = vlk_ir::ir::cfg::live_out(ir);
     for (block, mut live) in ir.blocks.iter_mut().zip(exits) {
         for stmt in block.stmts.iter_mut().rev() {
             let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);

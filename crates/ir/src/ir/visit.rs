@@ -416,6 +416,14 @@ pub fn for_each_read(stmt: &Stmt, mut read: impl FnMut(u16)) {
     }
 }
 
+/// Whether `stmt` reads `register`: what [`statement_reads`] holds, asked of
+/// one register without building the set.
+pub fn statement_reads_register(stmt: &Stmt, register: u16) -> bool {
+    let mut found = false;
+    for_each_read(stmt, |read| found |= read == register);
+    found
+}
+
 /// The registers the expressions of `stmt` read, without what a call reads
 /// unnamed.
 fn for_each_operand_read(stmt: &Stmt, read: &mut impl FnMut(u16)) {

@@ -87,7 +87,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
                 .all(|child| constant_loads(child, constant, sp)),
         }
     }
-    let live_out = vlk_ir::ir::cfg::live_outs(ir, &vlk_ir::ir::cfg::live_in(ir));
+    let live_out = vlk_ir::ir::cfg::live_out(ir);
     for (index, mut live) in live_out.into_iter().enumerate() {
         let mut keep = vec![true; ir.blocks[index].stmts.len()];
         for (position, stmt) in ir.blocks[index].stmts.iter().enumerate().rev() {

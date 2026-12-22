@@ -576,7 +576,7 @@ fn live_call_outputs(ir: &FunctionIr) -> LiveCallOutputs {
     if !cfg::closed(&ir.blocks, &ir.landing_pads, cfg::Closure::Function) {
         return None;
     }
-    let outgoing = cfg::live_outs(ir, &cfg::live_in(ir));
+    let outgoing = cfg::live_out(ir);
     for ((block, body), mut live) in ir.blocks.iter().enumerate().zip(outgoing) {
         let reversed_statements = body.stmts.iter().enumerate().rev();
         for (position, stmt) in reversed_statements {

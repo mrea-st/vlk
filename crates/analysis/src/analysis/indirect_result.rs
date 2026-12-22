@@ -1,5 +1,3 @@
-use rustc_hash::FxHashSet;
-
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_program::program::Program;
 
@@ -51,13 +49,14 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
     if ir.isa != vlk_base::target::Isa::AArch64 {
         return;
     }
-    let reads = |expr: &vlk_ir::ir::Expr| {
-        let mut read = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(expr, &mut read);
-        read.contains(&INDIRECT)
-    };
     let before = |stmt: &Stmt, after: bool| match stmt {
-        _ if stmt.operands().into_iter().any(reads) => true,
+        _ if stmt
+            .operands()
+            .into_iter()
+            .any(|expr| vlk_ir::ir::visit::count_register(expr, INDIRECT) > 0) =>
+        {
+            true
+        }
         Stmt::Call {
             target: Some(target),
             args: Some(_),
@@ -66,8 +65,8 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
             after && !stmt.call_clobbers().contains(&INDIRECT)
         }
         _ => {
-            let (writes, read) = vlk_ir::ir::visit::statement_registers(stmt);
-            read.contains(&INDIRECT) || (after && !writes.contains(&INDIRECT))
+            vlk_ir::ir::visit::statement_reads_register(stmt, INDIRECT)
+                || (after && !vlk_ir::ir::visit::statement_writes_register(stmt, INDIRECT))
         }
     };
     let successors = vlk_ir::ir::cfg::all_successors(ir);
@@ -76,12 +75,12 @@ pub(super) fn drop_unread_indirect_result(ir: &mut FunctionIr, program: &Program
         &successors,
         &false,
         |leaving, entry| *leaving |= *entry,
-        |index, leaving| {
-            ir.blocks[index]
+        |index, live| {
+            *live = ir.blocks[index]
                 .stmts
                 .iter()
                 .rev()
-                .fold(out(index, *leaving), |after, stmt| before(stmt, after))
+                .fold(out(index, *live), |after, stmt| before(stmt, after));
         },
     );
     let outs: Vec<bool> = (0..ir.blocks.len())

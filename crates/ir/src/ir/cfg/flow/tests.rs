@@ -77,7 +77,7 @@ fn backward_reaches_the_least_fixed_point_around_a_loop() {
         &successors,
         &0u8,
         |leaving, entry| *leaving |= *entry,
-        |index, leaving| reads[index] | (leaving & !writes[index]),
+        |index, live| *live = reads[index] | (*live & !writes[index]),
     );
     assert_eq!(entry, vec![0b100, 0b101, 0b001]);
 }

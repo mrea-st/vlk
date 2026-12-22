@@ -129,7 +129,7 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
                         valid = true;
                         continue;
                     }
-                    if vlk_ir::ir::visit::statement_reads(stmt).contains(&dest.index) {
+                    if vlk_ir::ir::visit::statement_reads_register(stmt, dest.index) {
                         let mut replacement = stmt.clone();
                         if !valid
                             || !crate::passes::read_once::substitute(&mut replacement, dest, &load)

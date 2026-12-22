@@ -3,7 +3,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_ir::ir::cfg::{live_in, live_outs, opaque};
+use vlk_ir::ir::cfg::{live_in_and_out, opaque};
 use vlk_ir::ir::visit::statement_registers;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, VARIABLE_BASE};
 
@@ -255,8 +255,7 @@ fn interference(
     ir: &FunctionIr,
     same_value: &impl Fn(&Stmt) -> Option<(u16, u16)>,
 ) -> (Interference, Vec<(u16, u16)>, FxHashSet<u16>) {
-    let live_in = live_in(ir);
-    let live_out = live_outs(ir, &live_in);
+    let (live_in, live_out) = live_in_and_out(ir);
     let mut interferes: Interference = FxHashMap::default();
     let mut copies = Vec::new();
     for (index, mut live) in live_out.into_iter().enumerate() {

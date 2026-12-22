@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
 
 use vlk_ir::ir::def_use::{Definitions, Reads};
-use vlk_ir::ir::visit::{statement_reads, statement_registers};
+use vlk_ir::ir::visit::{statement_reads, statement_reads_register, statement_registers};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 
 /// Removes stores to frame slots that nothing reads. Does nothing when any
@@ -424,7 +424,7 @@ fn elide_callee_saves_unchecked(ir: &mut FunctionIr) {
         let round_trip_reads = round_trip
             .iter()
             .filter(|(block, position)| {
-                statement_reads(&ir.blocks[*block].stmts[*position]).contains(&register)
+                statement_reads_register(&ir.blocks[*block].stmts[*position], register)
             })
             .count();
         let read_elsewhere = reads.count(register) > round_trip_reads;
@@ -771,9 +771,9 @@ fn fold_frame_address_registers_unchecked(ir: &mut FunctionIr) {
         let mut blocks = ir.blocks.clone();
         let mut substituted = true;
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if vlk_ir::ir::visit::statement_reads(stmt).contains(&register) {
+            if vlk_ir::ir::visit::statement_reads_register(stmt, register) {
                 substituted &= crate::passes::read_once::substitute(stmt, dest, &value)
-                    && !vlk_ir::ir::visit::statement_reads(stmt).contains(&register);
+                    && !vlk_ir::ir::visit::statement_reads_register(stmt, register);
             }
         }
         if !substituted {
