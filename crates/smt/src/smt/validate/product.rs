@@ -33,7 +33,7 @@ mod store_order;
 #[cfg(test)]
 mod tests;
 
-use candidates::{candidates, unread};
+use candidates::{candidates, read};
 use horn::horn;
 use run::{Run, left_on_entry, run, start, starting};
 use solver::Stats;
@@ -627,9 +627,9 @@ struct Product {
     /// The registers each block enters holding what a call left, on the
     /// original side.
     left: Vec<BTreeSet<u16>>,
-    /// The candidates each block starts without: those a concrete run breaks on
-    /// entering it, and, until the quick inference without them fails, those it need not keep.
-    dropped: Vec<BTreeSet<usize>>,
+    /// The candidates each block starts with: not those a concrete run breaks on
+    /// entering it, nor, until the quick inference without them fails, those it need not keep.
+    kept: Vec<BTreeSet<usize>>,
     broken: Vec<BTreeSet<usize>>,
     /// Whether concrete runs follow both sides, and the candidates they follow.
     runnable: bool,
@@ -642,9 +642,13 @@ struct Product {
 const SAMPLED: usize = 16;
 const SAMPLES: u64 = 3;
 
-/// Each block's run states each candidate on entry and on each way out, a kilobyte or
-/// two apiece: this many is about half a gigabyte.
+/// Each block's run states each candidate it keeps on entry and on each way out, a
+/// kilobyte or two apiece: this many is about half a gigabyte.
 const SIZE: usize = 300_000;
+
+/// The most candidates times blocks whose candidates are sorted into those each block
+/// keeps and samples follow.
+const LOOKED_AT: usize = 30_000_000;
 
 struct Equations {
     failed: Option<Verdict>,
@@ -660,8 +664,10 @@ impl Product {
         let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
         let mut candidates = candidates(application);
         candidates.extend(masked.iter().map(|&register| poison::candidate(register)));
-        if candidates.len().saturating_mul(before.len()) > SIZE {
-            return Err("more candidate equations and blocks than the check takes");
+        let too_many = "more candidate equations and blocks than the check takes";
+        // Even the candidates a block does without are looked at for each block.
+        if candidates.len().saturating_mul(before.len()) > LOOKED_AT {
+            return Err(too_many);
         }
         let mut registers: Vec<u16> = candidates
             .iter()
@@ -681,13 +687,15 @@ impl Product {
             .collect();
         registers.extend(masked.iter().map(|&register| poison::of(register)));
         let left = left_on_entry(before, &application.unset_on_entry);
+        // The blocks' edges, which the candidates each keeps follow from.
+        let none = vec![BTreeSet::new(); before.len()];
         let runs = (0..before.len())
             .map(|index| {
                 run(
                     application,
                     index,
                     &blocks,
-                    &candidates,
+                    (&candidates, &none),
                     &registers,
                     &Shared::default(),
                     &left[index],
@@ -711,13 +719,13 @@ impl Product {
             .collect();
         let broken = samples::broken(application, &candidates);
         let followed = samples::followed(&candidates);
-        let mut dropped = broken.clone();
-        for (dropped, unread) in
-            dropped
-                .iter_mut()
-                .zip(unread(application, &successors, &candidates))
-        {
-            dropped.extend(unread);
+        let kept: Vec<BTreeSet<usize>> = read(application, &successors, &candidates)
+            .into_iter()
+            .zip(&broken)
+            .map(|(read, broken)| read.difference(broken).copied().collect())
+            .collect();
+        if kept.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
+            return Err(too_many);
         }
         let entered_again = runs
             .iter()
@@ -732,7 +740,7 @@ impl Product {
             reached,
             entered_again,
             left,
-            dropped,
+            kept,
             broken,
             runnable: samples::runnable(application),
             followed,
@@ -742,9 +750,20 @@ impl Product {
     /// Starts the blocks with the candidates they need not keep, and tells whether any were
     /// left out.
     fn keep_unread(&mut self) -> bool {
-        let trimmed = self.dropped != self.broken;
-        self.dropped.clone_from(&self.broken);
-        trimmed
+        let all: Vec<BTreeSet<usize>> = self
+            .broken
+            .iter()
+            .map(|broken| {
+                (0..self.candidates.len())
+                    .filter(|candidate| !broken.contains(candidate))
+                    .collect()
+            })
+            .collect();
+        if all == self.kept || all.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
+            return false;
+        }
+        self.kept = all;
+        true
     }
 
     /// The part of an undecided group of candidates is asked with the first strategy only,
@@ -757,15 +776,7 @@ impl Product {
         thorough: bool,
     ) -> Equations {
         let before = &application.before;
-        let mut invariants: Vec<BTreeSet<usize>> = self
-            .dropped
-            .iter()
-            .map(|dropped| {
-                (0..self.candidates.len())
-                    .filter(|candidate| !dropped.contains(candidate))
-                    .collect()
-            })
-            .collect();
+        let mut invariants = self.kept.clone();
         // An invariant the solver leaves undecided on an edge is dropped
         // without a counterexample, so an obligation that fails later proves
         // nothing about the rewrite.
@@ -1204,7 +1215,7 @@ impl Product {
             application,
             index,
             &self.blocks,
-            &self.candidates,
+            (&self.candidates, &self.kept),
             &self.registers,
             shared,
             &self.left[index],

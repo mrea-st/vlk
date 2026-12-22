@@ -4272,12 +4272,12 @@ fn a_register_a_memory_candidate_reads_keeps_its_equation() {
     let without = vec![(r(2), r(2)), (r(4), r(4))];
     let with = vec![(r(2), r(2)), (r(4), r(4)), (loaded.clone(), loaded)];
     assert_eq!(
-        unread(&application, &successors, &without),
-        vec![BTreeSet::from([1]), BTreeSet::from([0, 1])]
+        read(&application, &successors, &without),
+        vec![BTreeSet::from([0]), BTreeSet::new()]
     );
     assert_eq!(
-        unread(&application, &successors, &with),
-        vec![BTreeSet::from([1]), BTreeSet::from([1])]
+        read(&application, &successors, &with),
+        vec![BTreeSet::from([0, 2]), BTreeSet::from([0, 2])]
     );
 }
 
@@ -7795,4 +7795,37 @@ fn a_split_variable_is_related_only_to_the_registers_live_with_it() {
     if crate::smt::z3_available("product validation") {
         assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
     }
+}
+
+#[test]
+fn a_long_function_with_a_split_variable_is_checked_block_by_block() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    const BLOCKS: u16 = 400;
+    let function = |name: &dyn Fn(u16) -> u16, step: &dyn Fn(u16) -> i64| -> Vec<Block> {
+        let mut blocks = vec![block(0, vec![assign(name(0), r(0)), br(1)])];
+        for at in 1..BLOCKS {
+            blocks.push(block(
+                u64::from(at),
+                vec![
+                    assign(name(at), plus(name(at - 1), step(at))),
+                    br(u64::from(at) + 1),
+                ],
+            ));
+        }
+        blocks.push(block(u64::from(BLOCKS), vec![ret(r(name(BLOCKS - 1)))]));
+        blocks
+    };
+    let split = application(function(&|_| 1, &|_| 1), function(&|at| 100 + at, &|_| 1));
+    let candidates = candidates(&split).len();
+    assert!(candidates * split.before.len() > 300_000, "{candidates}");
+    assert_eq!(check(&split, 50_000_000, 1_000_000_000), Verdict::Proved);
+    // One step changed halfway.
+    let wrong = application(
+        function(&|_| 1, &|_| 1),
+        function(&|at| 100 + at, &|at| if at == BLOCKS / 2 { 2 } else { 1 }),
+    );
+    let verdict = check(&wrong, 50_000_000, 1_000_000_000);
+    assert!(matches!(verdict, Verdict::NotProved { .. }), "{verdict:?}");
 }

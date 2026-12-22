@@ -336,11 +336,13 @@ fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)]) -> String {
     format!("(and true {})", outside.join(" "))
 }
 
+/// Runs both sides of block `index`, stating on entry the candidates it keeps and on each
+/// way out those the block it leads to keeps.
 pub(super) fn run(
     application: &Application,
     index: usize,
     blocks: &rustc_hash::FxHashMap<u64, usize>,
-    candidates: &[Candidate],
+    (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
     registers: &[u16],
     shared: &Shared,
     left: &BTreeSet<u16>,
@@ -371,10 +373,13 @@ pub(super) fn run(
     }
     let assumed = {
         let (mut before, mut after) = (before.clone(), after.clone());
-        candidates
-            .iter()
-            .map(|candidate| instantiate(&mut script, &mut before, &mut after, candidate))
-            .collect()
+        stated(
+            &mut script,
+            &mut before,
+            &mut after,
+            candidates,
+            &kept[index],
+        )
     };
     // Both sides enter with one stack pointer; one that only constants move
     // starts each block that far from it, which on a 32-bit architecture
@@ -1140,10 +1145,13 @@ pub(super) fn run(
     let edges = edges
         .into_iter()
         .map(|(target, path, mut before, mut after)| {
-            let holds = candidates
-                .iter()
-                .map(|candidate| instantiate(&mut script, &mut before, &mut after, candidate))
-                .collect();
+            let holds = stated(
+                &mut script,
+                &mut before,
+                &mut after,
+                candidates,
+                &kept[target],
+            );
             let mut exit: Vec<String> = Vec::with_capacity(2 * registers.len() + 1);
             for side in [&mut before, &mut after] {
                 for &register in registers {
@@ -1167,6 +1175,28 @@ pub(super) fn run(
         edges,
         obligations,
     })
+}
+
+/// Each candidate in these states, by its number: empty for one not in `kept`, which a
+/// block it does not start does not state.
+fn stated(
+    script: &mut Script,
+    before: &mut Side,
+    after: &mut Side,
+    candidates: &[Candidate],
+    kept: &BTreeSet<usize>,
+) -> Vec<String> {
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(number, candidate)| {
+            if kept.contains(&number) {
+                instantiate(script, before, after, candidate)
+            } else {
+                String::new()
+            }
+        })
+        .collect()
 }
 
 /// An undefined value both stretches make alike gets one value on both sides: the

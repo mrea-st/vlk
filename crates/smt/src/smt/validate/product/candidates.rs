@@ -1115,14 +1115,15 @@ fn live(blocks: &[Block], successors: &[Vec<usize>]) -> Vec<BTreeSet<u16>> {
     }
 }
 
-/// The candidates each block mostly does without: those that read no memory and only
-/// registers neither side reads from that block on before assigning them, which matter
-/// only where they relate kept candidates through a register. A register a call
+/// The candidates each block needs, leaving out those it mostly does without: those that
+/// read no memory and only registers neither side reads from that block on before
+/// assigning them, which matter only where they relate kept candidates through a
+/// register. A register a call
 /// reads counts as read, and so do the stack pointer and the undefined-bit masks,
 /// which every block's facts and comparisons may read. A register's equation with
 /// itself stays where a candidate that reads memory reads the register, as it makes
 /// the two sides' addresses one term.
-pub(super) fn unread(
+pub(super) fn read(
     application: &Application,
     successors: &[Vec<usize>],
     candidates: &[Candidate],
@@ -1157,7 +1158,7 @@ pub(super) fn unread(
                 .iter()
                 .enumerate()
                 .filter(|(_, (a, b))| {
-                    !reads(a, &old[block]) && !reads(b, &new[block]) && !addresses(a, b)
+                    reads(a, &old[block]) || reads(b, &new[block]) || addresses(a, b)
                 })
                 .map(|(candidate, _)| candidate)
                 .collect()
