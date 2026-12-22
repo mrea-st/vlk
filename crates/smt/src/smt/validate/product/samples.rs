@@ -45,8 +45,7 @@ const ENTRIES: u64 = 2;
 
 /// The candidates, besides those `broken`, that runs taking every way out of each block
 /// break. Such a state keeps what the blocks before it compute but not what the branches
-/// taken say, so a candidate broken here may hold in every run of the function; those that
-/// read a register such a branch compares are left alone.
+/// taken say, so a candidate broken here may hold in every run of the function.
 pub(super) fn turned(
     application: &Application,
     candidates: &[Candidate],
@@ -64,25 +63,19 @@ pub(super) fn turned(
     let index = vlk_ir::ir::cfg::index(&application.before);
     let successors = vlk_ir::ir::cfg::block_successors(&application.before);
     let extended = &application.result_extensions;
-    let compared: Vec<[BTreeSet<u16>; 2]> = application
-        .before
-        .iter()
-        .zip(&application.after)
-        .map(|(old, new)| [old, new].map(compared))
-        .collect();
     for seed in 0..RUNS {
         let Some(start) = starting(application, seed) else {
             break;
         };
         let mut entries = vec![0; blocks];
-        let mut pending = vec![(0, [start.clone(), start], <[BTreeSet<u16>; 2]>::default())];
-        while let Some((block, states, turned)) = pending.pop() {
+        let mut pending = vec![(0, [start.clone(), start])];
+        while let Some((block, states)) = pending.pop() {
             let [old, new] = &states;
             if entries[block] >= ENTRIES || !meets_facts(application, block, old, new) {
                 continue;
             }
             entries[block] += 1;
-            watch.enter(block, seed, [old, new], &turned);
+            watch.enter(block, seed, old, new);
             let key = [seed, block as u64, entries[block]];
             let both = [&application.before[block], &application.after[block]];
             let leaving = |way: Option<usize>| {
@@ -94,15 +87,6 @@ pub(super) fn turned(
                 let b = run(&mut new, both[1], &index, key, extended, find, way)?;
                 Some(([a, b].map(|exit| exit.unwrap_or(block + 1)), [old, new]))
             };
-            let taken = if successors[block].len() > 1 {
-                leaving(None).map(|(exits, _)| exits)
-            } else {
-                None
-            };
-            let mut after = turned;
-            for (side, stmts) in after.iter_mut().zip(both) {
-                carry(&stmts.stmts, side);
-            }
             for &next in &successors[block] {
                 if entries[next] >= ENTRIES {
                     continue;
@@ -113,13 +97,7 @@ pub(super) fn turned(
                 if exits != [next; 2] {
                     continue;
                 }
-                let mut turned = after.clone();
-                if taken.is_some_and(|taken| taken != [next; 2]) {
-                    for (side, compared) in turned.iter_mut().zip(&compared[block]) {
-                        side.extend(compared);
-                    }
-                }
-                pending.push((next, states, turned));
+                pending.push((next, states));
             }
         }
     }
@@ -134,49 +112,6 @@ pub(super) fn turned(
                 .collect()
         })
         .collect()
-}
-
-/// The registers the branches of `block` compare, and those their values come from in it.
-fn compared(block: &Block) -> BTreeSet<u16> {
-    let mut read = BTreeSet::new();
-    for stmt in block.stmts.iter().rev() {
-        match stmt {
-            Stmt::Brif { lhs, rhs, .. } => {
-                crate::smt::validate::registers_read(lhs, &mut read);
-                crate::smt::validate::registers_read(rhs, &mut read);
-            }
-            Stmt::Switch { index, .. } => {
-                crate::smt::validate::registers_read(index, &mut read);
-            }
-            Stmt::Assign { dest, value, .. } if read.contains(&dest.index) => {
-                crate::smt::validate::registers_read(value, &mut read);
-            }
-            _ => {}
-        }
-    }
-    read
-}
-
-/// Moves `held` past `stmts`: a register set from one among them joins them, and one set
-/// from others leaves them.
-fn carry(stmts: &[Stmt], held: &mut BTreeSet<u16>) {
-    for stmt in stmts {
-        if let Stmt::Assign { dest, value, .. } = stmt {
-            let mut read = BTreeSet::new();
-            crate::smt::validate::registers_read(value, &mut read);
-            if read.is_disjoint(held) {
-                held.remove(&dest.index);
-            } else {
-                held.insert(dest.index);
-            }
-        }
-        for register in stmt.call_clobbers() {
-            held.remove(&register);
-        }
-        for output in stmt.call_outputs() {
-            held.remove(&output.dest.index);
-        }
-    }
 }
 
 /// The candidates a run follows: not those of the masks of undefined bits.
@@ -443,29 +378,15 @@ impl<'a> Watch<'a> {
 
     /// Takes out of those kept at `block` the candidates that run `seed` breaks on entering
     /// it with `old` and `new`. One that reads no memory and only registers that hold what
-    /// they held when the run last entered the block holds as it did then. One that reads a
-    /// register among those `turned` of its side is not judged.
-    fn enter(
-        &mut self,
-        block: usize,
-        seed: u64,
-        [old, new]: [&State; 2],
-        turned: &[BTreeSet<u16>; 2],
-    ) {
+    /// they held when the run last entered the block holds as it did then.
+    fn enter(&mut self, block: usize, seed: u64, old: &State, new: &State) {
         let values =
             [old, new].map(|side| self.registers.iter().map(|&at| side.register(at)).collect());
         let last = self.entered[block].take().filter(|(run, _)| *run == seed);
         let mut none = || chosen(&[seed, 3]);
         let (candidates, reads) = (self.candidates, &self.reads);
-        let turned = turned.each_ref().map(|side| {
-            let place = |register| self.registers.binary_search(register).ok();
-            side.iter().filter_map(place).collect::<BTreeSet<usize>>()
-        });
         self.kept[block].retain(|&number| {
             let (places, loads) = &reads[number];
-            if (0..2).any(|side| places[side].iter().any(|at| turned[side].contains(at))) {
-                return true;
-            }
             if let Some((_, last)) = &last
                 && !loads
                 && (0..2).all(|side| {
@@ -502,7 +423,7 @@ fn sample(application: &Application, watch: &mut Watch, seed: u64, start: State)
         if !meets_facts(application, block, &old, &new) {
             return;
         }
-        watch.enter(block, seed, [&old, &new], &Default::default());
+        watch.enter(block, seed, &old, &new);
         let visit = visits.entry(block).or_default();
         *visit += 1;
         let key = [seed, block as u64, *visit];

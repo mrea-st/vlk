@@ -7314,8 +7314,7 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
         return;
     }
     // Runs from the entry return at once, as the loop is entered for one value of r5
-    // only: with those the runs past that branch break put back, the candidates its blocks
-    // break are left to the queries.
+    // only: the candidates its blocks break are left to the queries.
     let blocks = |step: Expr| {
         vec![
             block(
@@ -7373,7 +7372,6 @@ fn a_model_run_on_from_its_edge_drops_what_the_queries_would_and_asks_fewer() {
     let inferred = |runnable: bool| {
         let mut product = Product::new(&application).expect("a product");
         product.runnable = runnable;
-        assert!(product.keep_unbroken());
         let mut solver = Solver::start().expect("z3");
         let equations = product.equations(
             &application,
@@ -8076,16 +8074,6 @@ fn a_difference_only_past_a_branch_no_run_takes_is_refused() {
     assert_eq!(verdict, Verdict::Proved);
     let (.., verdict) = checked(same, Expr::Const(VALUE + 1));
     assert!(not_proved(&verdict), "{verdict:?}");
-}
-
-#[test]
-fn a_run_that_turns_a_branch_judges_no_equation_of_what_it_compares() {
-    let blocks = entered_for_one_value(5, plus(2, 1), r(6));
-    let candidates = [(r(1), Expr::Const(5)), (r(6), Expr::Const(5)), (r(1), r(1))];
-    let application = application(blocks.clone(), blocks);
-    let broken = vec![BTreeSet::new(); 4];
-    let turned = samples::turned(&application, &candidates, &broken);
-    assert_eq!(turned[1], BTreeSet::from([1]));
 }
 
 #[test]

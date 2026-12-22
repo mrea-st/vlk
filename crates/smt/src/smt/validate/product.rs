@@ -560,6 +560,7 @@ fn check_model(
         product.settle(quick.settled);
         quick.failed.is_none()
     };
+    product.leave_turned(application);
     if quickly_proved(&mut product, solver) {
         return Verdict::Proved;
     }
@@ -734,11 +735,6 @@ impl Product {
         if read.iter().map(BTreeSet::len).sum::<usize>() > SIZE {
             return Err(too_many);
         }
-        let kept = read
-            .iter()
-            .zip(samples::turned(application, &candidates, &broken))
-            .map(|(read, turned)| read.difference(&turned).copied().collect())
-            .collect();
         let entered_again = runs
             .iter()
             .enumerate()
@@ -752,7 +748,7 @@ impl Product {
             reached,
             entered_again,
             left,
-            kept,
+            kept: read.clone(),
             read,
             settled: vec![BTreeSet::new(); broken.len()],
             broken,
@@ -764,6 +760,14 @@ impl Product {
     fn settle(&mut self, settled: Option<Vec<BTreeSet<usize>>>) {
         if let Some(settled) = settled {
             self.settled = settled;
+        }
+    }
+
+    /// Starts the blocks without the candidates `samples::turned` finds.
+    fn leave_turned(&mut self, application: &Application) {
+        let turned = samples::turned(application, &self.candidates, &self.broken);
+        for (kept, turned) in self.kept.iter_mut().zip(&turned) {
+            kept.retain(|candidate| !turned.contains(candidate));
         }
     }
 
