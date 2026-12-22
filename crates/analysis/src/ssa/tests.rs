@@ -1,4 +1,4 @@
-use super::{build, entry_demands, lower, verify};
+use super::{build, entry_demands, lower, unobserved_on_entry, verify};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Operation, RegRef, Stmt};
@@ -445,6 +445,32 @@ fn assert_undemanded_bits_unobserved(
             observed(run(ir, seed, &inputs)),
             observed(run(ir, seed, &changed)),
             "{name}: seed {seed:#x}, demand {demand:x?}"
+        );
+    }
+}
+
+/// Asked of one register, where its liveness may answer, or of all, the
+/// unobserved registers are those with no demanded bit.
+fn assert_unobserved_matches_demands(name: &str, ir: &FunctionIr, returns: &[u64]) {
+    let demand = entry_demands(ir, returns);
+    let expected = |candidates: &rustc_hash::FxHashSet<u16>| {
+        demand.as_ref().map(|demand| {
+            candidates
+                .iter()
+                .copied()
+                .filter(|register| demand.get(register).is_none_or(|bits| *bits == 0))
+                .collect::<rustc_hash::FxHashSet<u16>>()
+        })
+    };
+    let every: rustc_hash::FxHashSet<u16> = (0..64).collect();
+    let singles = every
+        .iter()
+        .map(|register| [*register].into_iter().collect());
+    for candidates in singles.chain([every.clone()]) {
+        assert_eq!(
+            unobserved_on_entry(ir, returns, candidates.clone()),
+            expected(&candidates),
+            "{name}: {candidates:?}"
         );
     }
 }
@@ -901,6 +927,7 @@ fn entry_demands_cover_every_bit_the_function_reads() {
     }
     for (name, ir, returns, expected) in rows {
         let demand = entry_demands(&ir, &returns);
+        assert_unobserved_matches_demands(&name, &ir, &returns);
         let Some(expected) = expected else {
             assert!(demand.is_none(), "{name}: {demand:x?}");
             continue;
@@ -1889,6 +1916,15 @@ fn entry_demands_count_the_reads_of_landing_pads() {
     ir.landing_pads = vec![(0x10, vec![(0x0, 0xc)])];
     let demands = entry_demands(&ir, &[u64::MAX]).expect("demands");
     assert_eq!(demands.get(&19), Some(&u64::MAX));
+    assert_unobserved_matches_demands("a landing pad", &ir, &[u64::MAX]);
+    // Without the edge to it, the pad's block starts from the entry values too.
+    ir.landing_pads = Vec::new();
+    assert_eq!(
+        entry_demands(&ir, &[u64::MAX]).expect("demands").get(&19),
+        Some(&u64::MAX)
+    );
+    assert_unobserved_matches_demands("an unreached block", &ir, &[u64::MAX]);
     ir.landing_pads = vec![(0x30, vec![(0x0, 0xc)])];
     assert_eq!(entry_demands(&ir, &[u64::MAX]), None);
+    assert_unobserved_matches_demands("a pad outside the blocks", &ir, &[u64::MAX]);
 }

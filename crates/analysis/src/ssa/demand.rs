@@ -288,22 +288,22 @@ fn private_store_demands(ir: &FunctionIr) -> Option<FxHashMap<(usize, usize), u6
     )
 }
 
-/// The entry-register bits observed by effects and the requested result pieces.
-/// An empty result mask list keeps every returned bit observable.
-pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, u64>> {
+/// Whether every statement and edge of the function is modeled, and it returns
+/// as many values as `returns` has masks, if it has any.
+fn demands_known(ir: &FunctionIr, returns: &[u64]) -> bool {
     if ir.blocks.is_empty() {
-        return None;
+        return false;
     }
     let starts: FxHashSet<_> = ir.blocks.iter().map(|block| block.start).collect();
     if ir.landing_pads.iter().any(|(pad, _)| !starts.contains(pad)) {
-        return None;
+        return false;
     }
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         match stmt {
             Stmt::Unsupported { .. }
             | Stmt::BrIndirect { .. }
             | Stmt::BrifFlags { .. }
-            | Stmt::Br { target: None, .. } => return None,
+            | Stmt::Br { target: None, .. } => return false,
             Stmt::Br {
                 target: Some(target),
                 ..
@@ -311,14 +311,14 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
             | Stmt::Brif { target, .. }
                 if !starts.contains(target) =>
             {
-                return None;
+                return false;
             }
             Stmt::Switch { cases, default, .. }
                 if default.is_none()
                     || cases.iter().any(|(_, target)| !starts.contains(target))
                     || default.is_some_and(|target| !starts.contains(&target)) =>
             {
-                return None;
+                return false;
             }
             Stmt::Ret { value, .. } if !returns.is_empty() => {
                 let count = match value {
@@ -329,11 +329,20 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
                     _ => 1,
                 };
                 if count != returns.len() {
-                    return None;
+                    return false;
                 }
             }
             _ => {}
         }
+    }
+    true
+}
+
+/// The entry-register bits observed by effects and the requested result pieces.
+/// An empty result mask list keeps every returned bit observable.
+pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, u64>> {
+    if !demands_known(ir, returns) {
+        return None;
     }
     let stores = private_store_demands(ir).unwrap_or_default();
     let Some(ssa) = build(ir) else {
@@ -346,6 +355,31 @@ pub fn entry_demands(ir: &FunctionIr, returns: &[u64]) -> Option<FxHashMap<u16, 
             .map(|(register, value)| (*register, demand.get(value).copied().unwrap_or(0)))
             .collect(),
     )
+}
+
+/// The registers of `candidates` no bit of whose entry value is observed;
+/// None where [`entry_demands`] knows nothing.
+pub fn unobserved_on_entry(
+    ir: &FunctionIr,
+    returns: &[u64],
+    mut candidates: FxHashSet<u16>,
+) -> Option<FxHashSet<u16>> {
+    if !demands_known(ir, returns) || !super::distinct_outputs(ir) {
+        return None;
+    }
+    // Only a register live where the code starts can be read as it entered,
+    // so most functions need no SSA form to tell.
+    let reached = vlk_ir::ir::cfg::reach(&vlk_ir::ir::cfg::all_successors(ir));
+    let read = vlk_ir::ir::cfg::live_in(ir)
+        .into_iter()
+        .zip(reached)
+        .enumerate()
+        .any(|(block, (live, reached))| (block == 0 || !reached) && !live.is_disjoint(&candidates));
+    if read {
+        let demanded = entry_demands(ir, returns)?;
+        candidates.retain(|register| demanded.get(register).copied().unwrap_or(0) == 0);
+    }
+    Some(candidates)
 }
 
 /// A partial write keeps the register's other bits: `v = (r & ~m) | x`.

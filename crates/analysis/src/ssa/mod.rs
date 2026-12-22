@@ -7,8 +7,8 @@ pub mod split;
 mod variadic;
 
 pub(crate) use demand::demanded_bits;
-pub use demand::entry_demands;
 pub use demand::narrow_partial_writes;
+pub use demand::{entry_demands, unobserved_on_entry};
 pub use split::split_render_variables;
 pub use split::split_variables;
 
@@ -145,6 +145,18 @@ pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension>
     extended
 }
 
+/// Whether no call returns two results in one register or to one place.
+fn distinct_outputs(ir: &FunctionIr) -> bool {
+    ir.blocks.iter().flat_map(|block| &block.stmts).all(|stmt| {
+        let outputs = stmt.call_outputs();
+        outputs.iter().enumerate().all(|(position, output)| {
+            outputs[..position].iter().all(|other| {
+                other.dest.index != output.dest.index && other.register != output.register
+            })
+        })
+    })
+}
+
 /// Puts the function into SSA form, or None when it has more definitions
 /// than value indices.
 ///
@@ -153,15 +165,8 @@ pub fn extended_values(ssa: &Ssa) -> FxHashMap<u16, vlk_types::types::Extension>
 /// Panics if a renamed definition has no register stack to unwind.
 #[must_use]
 pub fn build(ir: &FunctionIr) -> Option<Ssa> {
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let mut destinations = FxHashSet::default();
-        let mut output_registers = FxHashSet::default();
-        for output in stmt.call_outputs() {
-            if !destinations.insert(output.dest.index) || !output_registers.insert(output.register)
-            {
-                return None;
-            }
-        }
+    if !distinct_outputs(ir) {
+        return None;
     }
     let count = ir.blocks.len();
     let successors = vlk_ir::ir::cfg::all_successors(ir);
@@ -652,7 +657,7 @@ fn take_results_directly_unchecked(ir: &mut FunctionIr) {
                         .any(|stmt| written(stmt).contains(&dest.index))
                     && !block.stmts[position + 1..next]
                         .iter()
-                        .any(|stmt| vlk_ir::ir::visit::statement_reads(stmt).contains(&dest.index)))
+                        .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, dest.index)))
                 {
                     next += 1;
                     continue;
