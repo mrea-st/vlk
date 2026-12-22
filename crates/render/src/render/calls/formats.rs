@@ -65,8 +65,9 @@ fn statement(
         && let Some((words, skipped)) =
             vlk_analysis::analysis::variadic::argument_words(*convention, text, usize::from(*named))
     {
-        // Each argument printed is one word while none was skipped.
-        if skipped.is_empty() && words < args.len() {
+        // Each argument printed is one word while none was skipped. A text that asks
+        // for nothing need not be a format.
+        if words > usize::from(*named) && skipped.is_empty() && words < args.len() {
             args.truncate(words);
             trimmed = true;
         }
@@ -168,7 +169,7 @@ mod tests {
         // A 64-bit value skips a word, so the words are not the arguments.
         nodes.push(set(70, 0x300));
         nodes.push(Node::Stmt(call(four())));
-        // A constant format with nothing more to read.
+        // A constant text that may be no format.
         let mut constant = four();
         constant[0] = Expr::Const(0x100);
         nodes.push(Node::Stmt(call(constant)));
@@ -176,15 +177,15 @@ mod tests {
         let Node::If { then, els, .. } = &nodes[0] else {
             panic!("{nodes:?}");
         };
-        assert_eq!(arguments(&then[1]), 1);
+        assert_eq!(arguments(&then[1]), 4);
         assert_eq!(arguments(&els[1]), 3);
         assert_eq!(arguments(&nodes[1]), 4);
         assert_eq!(arguments(&nodes[3]), 4);
-        assert_eq!(arguments(&nodes[4]), 1);
-        assert_eq!(changed.len(), 3);
+        assert_eq!(arguments(&nodes[4]), 4);
+        assert_eq!(changed.len(), 1);
         // A function with no such callee is left as it is.
         ir.callee_named_arguments.clear();
-        let mut nodes = vec![set(70, 0x100), Node::Stmt(call(four()))];
+        let mut nodes = vec![set(70, 0x200), Node::Stmt(call(four()))];
         assert!(trim(&mut nodes, &ir, &strings).is_empty());
         assert_eq!(arguments(&nodes[1]), 4);
     }

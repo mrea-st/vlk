@@ -349,12 +349,9 @@ pub(super) fn scalar_output<'a>(call: &'a Stmt, ctx: &Ctx<'_>) -> Option<&'a Cal
     }
 }
 
-/// The parameters and result the debug information declares for the
-/// pointer `call` goes through.
-fn pointer_function<'a>(
-    call: &Stmt,
-    ctx: &'a Ctx<'_>,
-) -> Option<(&'a [vlk_types::types::CType], &'a vlk_types::types::CType)> {
+/// The function type the debug information declares for the pointer `call`
+/// goes through.
+fn pointer_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {
     let Stmt::Call {
         through: Some(_),
         at: Some(at),
@@ -363,7 +360,15 @@ fn pointer_function<'a>(
     else {
         return None;
     };
-    match ctx.ir.pointer_calls.get(at)? {
+    ctx.ir.pointer_calls.get(at)
+}
+
+/// The parameters and result of that type.
+fn pointer_function<'a>(
+    call: &Stmt,
+    ctx: &'a Ctx<'_>,
+) -> Option<(&'a [vlk_types::types::CType], &'a vlk_types::types::CType)> {
+    match pointer_type(call, ctx)? {
         vlk_types::types::CType::Function { params, ret, .. } => Some((params, ret)),
         _ => None,
     }

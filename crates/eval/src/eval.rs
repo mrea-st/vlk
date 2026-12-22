@@ -327,6 +327,7 @@ impl<'a> Machine<'a> {
                 && !machine.registers.contains_key(&param.index)
             {
                 let value = crate::eval::trials::pair_input(
+                    ir.convention,
                     register,
                     setup.registers,
                     setup.seed,

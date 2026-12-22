@@ -614,6 +614,42 @@ fn quotient_arithmetic_and_range_masks_are_equivalent() {
 }
 
 #[test]
+fn a_value_less_its_quotient_times_the_divisor_is_its_remainder() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let x = Expr::reg(0, 64);
+    let less = |divide, dividend: Expr, by, factor| {
+        let quotient = raw_bin(divide, dividend, Expr::Const(by));
+        let product = raw_bin(BinOp::Mul, quotient, Expr::Const(factor));
+        raw_bin(BinOp::Sub, x.clone(), product)
+    };
+    for (divide, modulo) in [(BinOp::DivS, BinOp::ModS), (BinOp::DivU, BinOp::ModU)] {
+        for by in [8u64, 1 << 40] {
+            let before = less(divide, x.clone(), by, by);
+            let after = vlk_analysis::passes::simplify::algebraic(before.clone());
+            assert_eq!(after, raw_bin(modulo, x.clone(), Expr::Const(by)));
+            let name = format!("remainder/{divide:?}/{by:#x}");
+            super::tests::check_rewrite(&mut proofs, &name, &before, &after);
+        }
+        let three = vlk_analysis::passes::simplify::algebraic(less(divide, x.clone(), 3, 3));
+        assert_eq!(three, raw_bin(modulo, x.clone(), Expr::Const(3)));
+        // Another divisor, and the quotient of the low half, stay.
+        for before in [
+            less(divide, x.clone(), 5, 3),
+            less(divide, Expr::reg(0, 32), 3, 3),
+        ] {
+            assert_eq!(
+                vlk_analysis::passes::simplify::algebraic(before.clone()),
+                before
+            );
+        }
+    }
+    proofs.check();
+}
+
+#[test]
 fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
     if !Proofs::available() {
         return;

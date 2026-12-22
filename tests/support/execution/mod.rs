@@ -667,7 +667,13 @@ pub fn function_candidates(
                         return region_start(image.isa) + 0x2000 + 0x2000 * (position as u64 % 6);
                     }
                     if let Some(register) = trials::register_pair(&ir, param) {
-                        return trials::pair_input(register, &registers, trial, ir.big_endian);
+                        return trials::pair_input(
+                            ir.convention,
+                            register,
+                            &registers,
+                            trial,
+                            ir.big_endian,
+                        );
                     }
                     registers
                         .iter()

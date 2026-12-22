@@ -1121,7 +1121,7 @@ fn recovered_parameters_changed_by_promotions_keep_prototypes() {
             ],
         );
         let mut functions = vec![callee, caller];
-        crate::service::batch::share_parameters(&mut functions, &|_| false);
+        crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
         assert_eq!(
             functions[1].callee_parameters.get(&0x1000),
             Some(&vec![ty.clone()])
@@ -1170,7 +1170,7 @@ fn calls_take_the_integer_type_their_definition_returns() {
         ],
     );
     let mut functions = vec![callee, caller];
-    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
     assert_eq!(
         functions[1].callee_returns.get(&0x1000),
         Some(&CType::int(1, true))
@@ -1202,7 +1202,7 @@ fn calls_take_the_integer_type_returned_by_a_definition_whose_parameters_need_no
         ],
     );
     let mut functions = vec![callee, caller];
-    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
     assert_eq!(
         functions[1].callee_returns.get(&0x1000),
         Some(&CType::int(1, false))
@@ -1256,7 +1256,7 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
         )
     };
     let mut functions = vec![callee(true), caller()];
-    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
     assert_eq!(
         functions[1].callee_parameters.get(&0x1000),
         Some(&vec![bytes.clone()])
@@ -1264,6 +1264,6 @@ fn pointer_parameters_the_debug_information_types_are_shared() {
     // A recovered pointer type is the definition's own guess; calls keep
     // passing what they hold.
     let mut functions = vec![callee(false), caller()];
-    crate::service::batch::share_parameters(&mut functions, &|_| false);
+    crate::service::batch::share_parameters(&mut functions, &|_| false, &|_| false);
     assert_eq!(functions[1].callee_parameters.get(&0x1000), None);
 }

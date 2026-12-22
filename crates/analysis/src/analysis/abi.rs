@@ -177,6 +177,7 @@ fn aapcs32_values(
         .collect::<Result<Vec<_>, _>>()?;
     let placed = pairs32::allocate(
         vlk_base::target::Isa::Arm32,
+        vlk_types::types::Convention::Aapcs32,
         float_abi,
         &arguments,
         hidden,
@@ -255,7 +256,9 @@ fn aapcs32(
                         piece(0, 4, Word::Core(register)),
                         piece(4, 4, Word::Core(register + 1)),
                     ],
-                    Location::Register(register) => vec![piece(0, size, Word::Core(register))],
+                    Location::Register(register) | Location::Leading(register) => {
+                        vec![piece(0, size, Word::Core(register))]
+                    }
                     Location::Float(first) if pair => vec![piece(0, 8, Word::Double(first / 2))],
                     Location::Float(first) => vec![piece(0, size, Word::Single(first))],
                     Location::Stack(offset) => vec![piece(0, size, Word::Stack(offset))],

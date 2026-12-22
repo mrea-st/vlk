@@ -4,7 +4,7 @@
 //! and so must the bytes a callee reaches through such an address. Taken as given:
 //! a callee reaches as many bytes through an argument as its declaration says.
 
-use vlk_ir::ir::memory::{FrameAddresses, frame_addresses};
+use vlk_ir::ir::memory::{FrameAddresses, unwound_frame_addresses};
 use vlk_ir::ir::{Expr, FrameObjects, FunctionIr, Stmt};
 
 use super::expressions;
@@ -24,7 +24,7 @@ pub enum Outcome {
 pub fn check(ir: &FunctionIr) -> Outcome {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-    let Some(entries) = frame_addresses(&ir.blocks, sp, narrow) else {
+    let Some(entries) = unwound_frame_addresses(&ir.blocks, sp, narrow, &ir.landing_pads) else {
         return Outcome::Unchecked("the frame addresses are not followed");
     };
     let objects = &ir.frame_objects;

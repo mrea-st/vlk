@@ -1,6 +1,6 @@
-use super::{Register, Site, count, sites_of};
+use super::{Register, Site, count, positions, results_of, sites_of};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
-use vlk_types::types::{CallKind, Convention};
+use vlk_types::types::{CallKind, Convention, Precision};
 
 const IMPORT: u64 = 0x9000;
 const OTHER: u64 = 0x8000;
@@ -96,6 +96,7 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         .collect();
     sites_of(
         &blocks,
+        vlk_base::target::Isa::AArch64,
         Convention::Aapcs64,
         &std::iter::once(IMPORT).collect(),
     )
@@ -262,4 +263,143 @@ fn floating_point_arguments_count_apart() {
     let integers = count(sites.iter().map(|site| site.integers.as_slice()));
     let floats = count(sites.iter().map(|site| site.floats.as_slice()));
     assert_eq!((integers, floats), (Some(1), Some(2)));
+}
+
+#[test]
+fn floating_point_arguments_take_the_positions_no_integer_does() {
+    let site = |integers: &[usize], floats: &[usize]| Site {
+        target: IMPORT,
+        integers: registers(4, integers),
+        floats: registers(4, floats),
+    };
+    fn registers(count: usize, set: &[usize]) -> Vec<Register> {
+        (0..count)
+            .map(|position| {
+                if set.contains(&position) {
+                    Register::Set
+                } else {
+                    Register::Held
+                }
+            })
+            .collect()
+    }
+    // f(double, int, double).
+    let mixed = || site(&[1], &[0, 2]);
+    assert_eq!(positions(&[mixed()], Convention::Win64), Some(0b101));
+    // The second floating-point register, whatever the position of its argument.
+    assert_eq!(
+        positions(&[site(&[1], &[0, 1])], Convention::Elfv2),
+        Some(0b101)
+    );
+    // f(x, y + 1, 3.0) with x in place already, beside a call that sets all three.
+    for convention in [Convention::Win64, Convention::Elfv2] {
+        let sites = [site(&[], &[1, 2]), site(&[], &[0, 1, 2])];
+        assert_eq!(positions(&sites, convention), Some(0b111));
+    }
+    // A variadic call passes a float in both registers of its position.
+    assert_eq!(positions(&[site(&[0, 1], &[1])], Convention::Win64), None);
+    assert_eq!(
+        positions(&[mixed(), site(&[0], &[1])], Convention::Win64),
+        None
+    );
+    assert_eq!(
+        positions(&[mixed(), site(&[], &[])], Convention::Win64),
+        Some(0b101)
+    );
+}
+
+#[test]
+fn a_float_used_right_after_the_call_is_its_result() {
+    use vlk_ir::ir::Operation;
+    let slot = Convention::Aapcs64.float_arguments()[0];
+    let sum = |register| {
+        let one = Expr::Const(1f64.to_bits());
+        let args = vec![Expr::reg(register, 64), one];
+        assign(
+            slot,
+            Expr::apply(Operation::FloatAdd(Precision::Double), args),
+        )
+    };
+    let results = |stmts| {
+        let block = Block {
+            start: 0x1000,
+            stmts,
+        };
+        results_of(&[block], slot, &std::iter::once(IMPORT).collect())
+    };
+    let found = vec![(IMPORT, Precision::Double)];
+    assert_eq!(results(vec![call(IMPORT), sum(slot), ret()]), found);
+    // Written first, or left by another call.
+    let written = vec![call(IMPORT), assign(slot, Expr::Const(0)), sum(slot), ret()];
+    assert_eq!(results(written), []);
+    assert_eq!(
+        results(vec![call(IMPORT), call(OTHER), sum(slot), ret()]),
+        []
+    );
+    assert_eq!(results(vec![call(IMPORT), sum(slot + 2), ret()]), []);
+}
+
+#[test]
+fn a_float_write_that_clears_the_rest_of_its_register_shows_an_argument() {
+    // ldr d0, [x19]
+    let slot = Convention::Aapcs64.float_arguments()[0];
+    let part = |index, value| Stmt::Assign {
+        at: Some(0x4000),
+        dest: RegRef { index, width: 64 },
+        value,
+    };
+    let sites = sites(vec![vec![
+        part(slot, load(19)),
+        part(slot + 1, Expr::Const(0)),
+        call(IMPORT),
+        ret(),
+    ]]);
+    assert_eq!(sites[0].floats[0], Register::Set);
+}
+
+#[test]
+fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
+    let keep = || Stmt::Store {
+        at: None,
+        addr: Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(8)),
+        value: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::Const(0xffff_ffff)),
+        width: 4,
+    };
+    // fill(p, 1), whose 1 is kept for the next call.
+    let kept = vec![vec![
+        assign(0, load(SP)),
+        assign(1, Expr::Const(1)),
+        keep(),
+        call(IMPORT),
+        ret(),
+    ]];
+    let shown = integers(kept.clone());
+    assert_eq!(shown[..2], [Register::Set, Register::Kept]);
+    let both = vec![vec![
+        assign(0, load(SP)),
+        assign(1, load(SP)),
+        call(IMPORT),
+        ret(),
+    ]];
+    let one = vec![vec![assign(0, load(SP)), call(IMPORT), ret()]];
+    assert_eq!(counted(vec![kept.clone(), both]), Some(2));
+    // A variable set before a call that takes one argument.
+    assert_eq!(counted(vec![kept.clone(), one]), Some(1));
+    assert_eq!(counted(vec![kept]), Some(1));
+    // A store through another register is a use of the value.
+    let through = Stmt::Store {
+        at: None,
+        addr: Expr::reg(19, 64),
+        value: Expr::reg(1, 32),
+        width: 4,
+    };
+    assert_eq!(
+        integers(vec![vec![
+            assign(1, Expr::Const(1)),
+            through,
+            call(IMPORT),
+            ret(),
+        ]])[1],
+        Register::Held
+    );
 }

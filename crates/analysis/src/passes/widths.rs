@@ -243,6 +243,29 @@ pub fn specialize_widths(
     registers_used_only_at_32_bits
 }
 
+/// Reads a variable of a 32-bit target that never holds more than a word as
+/// that word, without the mask that cuts it to one.
+pub fn read_words(ir: &mut FunctionIr) {
+    if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
+        return;
+    }
+    let mut words: rustc_hash::FxHashSet<u16> = crate::analysis::value_width::value_bits(ir)
+        .into_iter()
+        .filter(|(variable, bits)| *variable >= vlk_ir::ir::VARIABLE_BASE && *bits <= 32)
+        .map(|(variable, _)| variable)
+        .collect();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if !matches!(stmt, Stmt::Assign { .. } | Stmt::Call { .. }) {
+            vlk_ir::ir::visit::for_each_write(stmt, |variable| {
+                words.remove(&variable);
+            });
+        }
+    }
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        map_stmt(stmt, &mut |expr| rewrite_read_masks(expr, &words));
+    }
+}
+
 /// Whether `value` always is the sign extension of its low 32 bits, given
 /// the variables in `words` are.
 fn extended_word(value: &Expr, words: &rustc_hash::FxHashSet<u16>) -> bool {

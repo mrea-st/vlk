@@ -46,7 +46,7 @@ pub fn sp_offset(addr: &Expr, sp: u16) -> Option<i64> {
 /// and at least to the end of the aligned slot holding each stack argument
 /// read where it lies, at the offset `past_sp` gives from the stack pointer at
 /// the call; a callee of Go's assembly ABI writes the arguments and results its
-/// function table gives. All of this is from where the call was made, which
+/// function table gives, wherever its caller read them. All of this is from where the call was made, which
 /// lies the call's `stack_depth` below where the stack pointer stands; the
 /// bytes returned are from where it stands.
 pub fn call_reach(
@@ -97,8 +97,10 @@ pub fn call_reach(
     if convention.go_assembly() {
         reach = reach.max(start.checked_add(i64::from((*argument_bytes)?))?);
     }
+    // Past the bytes the function table gives, a word read off the frame is a value passed.
     let words = args
         .iter()
+        .filter(|_| !convention.go_assembly())
         .skip(convention.register_arguments())
         .flat_map(argument_words);
     for (addr, width) in words {
@@ -551,6 +553,19 @@ impl FrameAddresses {
 /// outside the function holds a frame address on entry. `narrow` is whether
 /// addresses are 32 bits wide.
 pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<FrameAddresses>> {
+    unwound_frame_addresses(blocks, sp, narrow, &[])
+}
+
+/// [`frame_addresses`], with a call's unwinding into one of `landing_pads` among the
+/// edges. A landing pad is entered with the stack pointer where it was at the call, less
+/// the arguments pushed for it, and the registers the convention keeps; the others may
+/// hold a frame address where one held one or the frame escaped.
+pub fn unwound_frame_addresses(
+    blocks: &[Block],
+    sp: u16,
+    narrow: bool,
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
+) -> Option<Vec<FrameAddresses>> {
     let start = FrameAddresses {
         bases: FrameBases::from([(sp, 0)]),
         others: BTreeSet::new(),
@@ -562,8 +577,27 @@ pub fn frame_addresses(blocks: &[Block], sp: u16, narrow: bool) -> Option<Vec<Fr
         start,
         |state, _, stmt| state.step(stmt, sp),
         |known, other| (known.bases.get(&sp) == other.bases.get(&sp)).then(|| known.join(other)),
-        &[],
-        |state: &FrameAddresses, _| state.clone(),
+        landing_pads,
+        |state: &FrameAddresses, call| {
+            let mut state = state.clone();
+            if let Stmt::Call {
+                pushed_args,
+                convention,
+                ..
+            } = call
+            {
+                for register in convention.clobbered() {
+                    if *register != sp && (state.bases.remove(register).is_some() || state.escaped)
+                    {
+                        state.others.insert(*register);
+                    }
+                }
+                if let Some(at) = state.bases.get_mut(&sp) {
+                    *at = at.wrapping_add_unsigned(*pushed_args);
+                }
+            }
+            state
+        },
     )?;
     entries.into_iter().collect()
 }

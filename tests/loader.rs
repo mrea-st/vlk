@@ -699,3 +699,72 @@ fn object_constants_that_no_relocation_writes_are_read() {
     let code = binary.decompile(address, None, None).unwrap();
     assert!(code.contains("3.25e0"), "{code}");
 }
+
+/// The code of an object starts low, where numbers are the addresses of functions
+/// too: one stays a number, while a function whose address is taken keeps its name,
+/// with a relocation or, in the same section, without. Skipped for a target the
+/// compiler does not have.
+#[test]
+fn numbers_in_an_object_are_not_named_after_the_functions_at_them() {
+    let scratch = common::root().join("target/object-numbers");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("numbers.c");
+    std::fs::write(
+        &source,
+        "int take(int); int hand(int (*)(int));\n\
+         #define AT_256 __attribute__((aligned(256), noinline))\n\
+         AT_256 int first(int x) { return take(x) + 1; }\n\
+         AT_256 int shown(int x) { return take(x) + 2; }\n\
+         AT_256 static int hidden(int x) { return take(x) + 3; }\n\
+         #define AT_8192(name) __attribute__((aligned(8192), noinline)) int name(int x) { return take(x) + 4; }\n\
+         AT_8192(a) AT_8192(b) AT_8192(c) AT_8192(d) AT_8192(e) AT_8192(f) AT_8192(g) AT_8192(h)\n\
+         AT_256 int far(int x) { return take(x) + 5; }\n\
+         int number(void) { return take(256); }\n\
+         int built(void) { return take(65792); }\n\
+         int large(void) { return take(65536); }\n\
+         int named(void) { return hand(shown); }\n\
+         int local(int x) { return hand(hidden) + hidden(x); }\n",
+    )
+    .unwrap();
+    for target in [
+        "x86_64-linux-gnu",
+        "i386-linux-gnu",
+        "aarch64-linux-gnu",
+        "arm64-apple-macos",
+        "armv7-linux-gnueabihf",
+        "thumbv7m-none-eabi",
+        "riscv64-linux-gnu",
+        "mipsel-linux-gnu",
+        "powerpc-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        for (level, pic) in [("-O0", "-fno-pic"), ("-O2", "-fno-pic"), ("-O2", "-fPIC")] {
+            let object = scratch.join(format!("{target}{level}{pic}.o"));
+            let compiled = std::process::Command::new("clang")
+                .arg(format!("--target={target}"))
+                .args([level, pic, "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output()
+                .is_ok_and(|output| output.status.success());
+            if !compiled {
+                vlk_base::skip_test(format!("object numbers: no compiler for {target} {pic}"));
+                continue;
+            }
+            let mut binary = Binary::open(&object).unwrap();
+            let prefix = if target.contains("apple") { "_" } else { "" };
+            for (name, text) in [
+                ("number", "take(0x100"),
+                ("large", "take(0x10000"),
+                ("built", "take(0x10100"),
+                ("named", "hand(shown"),
+                ("local", "hand(hidden"),
+            ] {
+                let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                assert!(code.contains(text), "{target} {level} {pic}: {code}");
+            }
+        }
+    }
+}

@@ -361,3 +361,227 @@ fn a_call_through_a_declared_function_pointer_leaves_its_result_extended() {
         assert_eq!(sites, expected, "{directory}");
     }
 }
+
+fn functions(target: &str, name: &str, options: &[&str], text: &str) -> vlk::service::Binary {
+    let directory = common::root().join("target/argument-registers");
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let source = directory.join(format!("{name}.c"));
+    let object = directory.join(format!("{name}-{target}.o"));
+    common::compiler::compile_file(
+        std::process::Command::new(common::compiler::cross().0)
+            .args([
+                &format!("--target={target}"),
+                "-O2",
+                "-fno-pic",
+                "-ffreestanding",
+                "-c",
+            ])
+            .args(options)
+            .arg(&source)
+            .arg("-o")
+            .arg(&object),
+        &source,
+        text,
+    );
+    vlk::service::Binary::open(&object).expect("an object file")
+}
+
+fn printed(binary: &mut vlk::service::Binary, name: &str) -> String {
+    let address = binary.find(name).expect("a function").addr;
+    binary.decompile(address, None, None).expect("decompiled")
+}
+
+/// These conventions define only the low byte of a `_Bool` argument. C would make one of the
+/// 256 a caller may pass for false.
+#[test]
+fn a_bool_argument_takes_only_the_low_byte() {
+    for (target, call) in [
+        ("x86_64-linux-gnu", "jmp pick"),
+        ("aarch64-linux-gnu", "b pick"),
+    ] {
+        let mut binary = functions(
+            target,
+            "bool",
+            &["-g", &format!("-DCALL=\"{call}\"")],
+            "__attribute__((weak, noinline)) int pick(_Bool b) { return b ? 3 : 5; }\n\
+             __asm__(\".text\\n.globl pass\\n.type pass,%function\\npass:\\n\" CALL\n\
+                     \"\\n.size pass,.-pass\\n\");\n",
+        );
+        let code = printed(&mut binary, "pass");
+        assert!(
+            code.contains("pick((uint8_t)") || code.contains("& 0xff)"),
+            "{target}\n{code}"
+        );
+    }
+}
+
+/// Where the result comes back in the register of the first argument, a caller that ignores it
+/// shows that a function which leaves the register alone returns nothing.
+#[test]
+fn a_function_whose_result_no_caller_reads_returns_nothing() {
+    for target in [
+        "armv7-linux-gnueabihf",
+        "aarch64-linux-gnu",
+        "riscv32-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc-linux-gnu",
+        "powerpc64le-linux-gnu",
+    ] {
+        let mut binary = functions(
+            target,
+            "nothing",
+            &[],
+            "#define W __attribute__((weak, noinline))\n\
+             W void nothing(int *p) { }\n\
+             W void bump(int *p, int n) { for (int i = 0; i < n; i++) p[i]++; }\n\
+             int caller(int *p, int n) { nothing(p); bump(p, n); return p[1]; }\n",
+        );
+        // At -O2 `bump` steps through the array in r0 on 32-bit ARM, which leaves a value there.
+        let names: &[&str] = if target.starts_with("armv7") {
+            &["nothing"]
+        } else {
+            &["nothing", "bump"]
+        };
+        for name in names {
+            let code = printed(&mut binary, name);
+            assert!(code.contains(&format!("void {name}(")), "{target}\n{code}");
+        }
+    }
+}
+
+/// Nothing declares an import, so its calls show the arguments it takes in
+/// floating-point registers and the float it returns.
+#[test]
+fn calls_of_undeclared_imports_pass_and_take_floats() {
+    let directory = common::root().join("target/import-floats");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("floats.c");
+    fs::write(
+        &source,
+        "void scale(double, double); void mix(int, double);\n\
+         void both(double x, double y) { scale(x + y, x * y); }\n\
+         void beside(int k, double x) { mix(k + 2, x + x); }\n\
+         double get(void); float little(void);\n\
+         double after(void) { return get() + 1; }\n\
+         float later(void) { return little() + 1; }\n",
+    )
+    .unwrap();
+    for target in [
+        "x86_64-linux-gnu",
+        "x86_64-pc-windows-msvc",
+        "aarch64-linux-gnu",
+        "riscv64-linux-gnu",
+        "powerpc64le-linux-gnu",
+        "powerpc-linux-gnu",
+    ] {
+        let object = directory.join(format!("{target}.o"));
+        let compiled = Command::new("clang")
+            .arg(format!("--target={target}"))
+            .args(["-O2", "-ffp-contract=off", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output();
+        if !compiled.is_ok_and(|output| output.status.success()) {
+            vlk_base::skip_test(format!("import floats: no compiler for {target}"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).unwrap();
+        let mut printed = |caller: &str| {
+            let address = binary.find(caller).unwrap().addr;
+            binary.decompile(address, None, None).unwrap()
+        };
+        for (caller, callee) in [("both", " scale("), ("beside", " mix(")] {
+            let code = printed(caller);
+            let call = code
+                .lines()
+                .filter_map(|line| line.split_once(callee))
+                .map(|(_, arguments)| arguments)
+                .find(|arguments| !arguments.starts_with(')'))
+                .unwrap_or_else(|| panic!("{target}: {code}"));
+            // As numbers, not as the bits of their registers.
+            let numbers = call.matches(", ").count() == 1 && !call.contains("bits");
+            assert!(numbers, "{target}: {code}");
+        }
+        for (caller, declared) in [("after", "double get()"), ("later", "float little()")] {
+            let code = printed(caller);
+            assert!(code.contains(declared), "{target}: {code}");
+        }
+    }
+}
+
+/// Nothing declares the function called, but its callers read both words it returns.
+#[test]
+fn an_undeclared_function_returns_both_words_its_callers_read() {
+    for target in [
+        "i386-linux-gnu",
+        "armv7-linux-gnueabihf",
+        "riscv32-linux-gnu",
+        "powerpc-linux-gnu",
+    ] {
+        let mut binary = functions(
+            target,
+            "undeclared-wide",
+            &[],
+            "unsigned long long wide_out(unsigned long long);\n\
+             int narrow_out(int);\n\
+             void keep(unsigned long long *p, unsigned long long a) { *p = wide_out(a); }\n\
+             int low(unsigned long long a) { return (int)wide_out(a) + 2; }\n\
+             unsigned long long pass(unsigned long long a) { return wide_out(wide_out(a)); }\n\
+             int narrow(int a) { return narrow_out(a) + 1; }\n",
+        );
+        for name in ["keep", "low"] {
+            let code = printed(&mut binary, name);
+            assert!(
+                !code.contains("also returned by the call"),
+                "{target}\n{code}"
+            );
+        }
+        let code = printed(&mut binary, "pass");
+        assert!(code.contains(" >> 32"), "{target}\n{code}");
+        let code = printed(&mut binary, "narrow");
+        assert!(code.contains("(uint32_t)(narrow_out("), "{target}\n{code}");
+    }
+}
+
+/// Windows x64 gives each argument the register of its position, of either kind.
+#[test]
+fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
+    let directory = common::root().join("target/windows-floats");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("floats.c");
+    fs::write(
+        &source,
+        "__attribute__((noinline)) double later(int k, double x) { return x * k; }\n\
+         __attribute__((noinline)) double first(double x, int k) { return x - k; }\n\
+         double use(int n, double y) { return later(n + 2, y * 3) + first(y * 5, n + 7); }\n",
+    )
+    .unwrap();
+    let object = directory.join("floats.o");
+    let compiled = Command::new("clang")
+        .args(["--target=x86_64-pc-windows-msvc", "-O2", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("Windows floats: no compiler");
+        return;
+    }
+    let mut binary = Binary::open(&object).unwrap();
+    let address = binary.find("use").unwrap().addr;
+    let code = binary.decompile(address, None, None).unwrap();
+    let arguments = |callee: &str| {
+        let (_, call) = code
+            .lines()
+            .filter(|line| line.starts_with("    "))
+            .find_map(|line| line.split_once(callee))
+            .unwrap_or_else(|| panic!("{code}"));
+        let (first, second) = call.split_once(", ").unwrap_or_else(|| panic!("{code}"));
+        (first.to_owned(), second.to_owned())
+    };
+    let (integer, _) = arguments(" later(");
+    assert!(integer.ends_with("+ 2"), "{code}");
+    let (_, integer) = arguments(" first(");
+    assert!(integer.contains("+ 7"), "{code}");
+}

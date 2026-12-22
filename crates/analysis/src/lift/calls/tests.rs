@@ -303,6 +303,34 @@ fn a_call_with_no_known_callee_takes_the_words_stored_above_the_stack_pointer() 
         ]),
         Some(2)
     );
+    // push ebp; mov ebp, esp; sub esp, 4; mov [esp], 1; call: what ebp held
+    // for the caller is just above the argument.
+    let push = |value| {
+        [
+            assign(4, esp(-4)),
+            Stmt::Store {
+                addr: esp(0),
+                value,
+                width: 4,
+                at: None,
+            },
+        ]
+    };
+    let save = push(Expr::reg(5, 32));
+    let mut framed = save.to_vec();
+    framed.extend([
+        assign(5, esp(0)),
+        assign(4, esp(-4)),
+        store(esp(0), 1),
+        i386_call(),
+    ]);
+    assert_eq!(guessed(framed), Some(1));
+    // mov ebp, 1; push ebp; push eax; call: two arguments.
+    let mut passed = vec![assign(5, Expr::Const(1))];
+    passed.extend(push(Expr::reg(5, 32)));
+    passed.extend(push(Expr::reg(0, 32)));
+    passed.push(i386_call());
+    assert_eq!(guessed(passed), Some(2));
     // The words count up to the first one left alone.
     assert_eq!(
         guessed(vec![moved.clone(), store(esp(4), 2), i386_call()]),
@@ -664,4 +692,33 @@ fn a_call_of_an_import_passes_at_least_what_every_call_shows() {
     assert_eq!(count(&[0], &[1, 2]), Some(1));
     // One that sets more is counted by what it sets.
     assert_eq!(count(&[0, 2], &[]), None);
+}
+
+#[test]
+fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
+    let printf = vlk_prototypes::prototypes::of("printf", false).expect("known");
+    let placed = |format: &str| {
+        super::format_call_arguments(
+            &image(Isa::PowerPc),
+            CallKind::Invoke,
+            Convention::PowerPc,
+            printf,
+            format,
+        )
+    };
+    let float = |position: usize| Expr::reg(Convention::PowerPc.float_arguments()[position], 64);
+    // The integers take r3 on, as though the doubles were not there.
+    assert_eq!(
+        placed("%f %d %g %d"),
+        Some(vec![
+            Expr::reg(0, 32),
+            float(0),
+            Expr::reg(1, 32),
+            float(1),
+            Expr::reg(2, 32),
+        ])
+    );
+    // The ninth is on the stack.
+    assert_eq!(placed(&"%f".repeat(8)).map(|args| args.len()), Some(9));
+    assert_eq!(placed(&"%f".repeat(9)), None);
 }

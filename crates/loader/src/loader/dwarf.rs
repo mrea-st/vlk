@@ -203,10 +203,24 @@ fn type_name(
                 params,
                 ret: Box::new(ret),
                 variadic,
-                convention: vlk_types::types::Convention::Cdecl,
+                convention: declared_convention(&entry),
             })
         }
         _ => name.map(CType::Named),
+    }
+}
+
+/// The i386 convention a function type names. The numbers are those LLVM
+/// gives the conventions that DWARF leaves to its users.
+fn declared_convention(
+    entry: &gimli::DebuggingInformationEntry<EndianSlice<'_, RunTimeEndian>>,
+) -> vlk_types::types::Convention {
+    use vlk_types::types::Convention;
+    match attribute(entry, gimli::DW_AT_calling_convention) {
+        Some(AttributeValue::CallingConvention(gimli::DwCc(0xb1))) => Convention::Stdcall,
+        Some(AttributeValue::CallingConvention(gimli::DwCc(0xb3))) => Convention::Fastcall,
+        Some(AttributeValue::CallingConvention(gimli::DwCc(0xb5))) => Convention::Thiscall,
+        _ => Convention::Cdecl,
     }
 }
 
@@ -404,6 +418,51 @@ fn subprograms(dwarf: &Dwarf<EndianSlice<'_, RunTimeEndian>>) -> Subprograms {
     found
 }
 
+/// The registers the parameters of each function are in on entry, by their
+/// DWARF numbers, one bit each, for the functions with parameters whose every
+/// place on entry the debug information tells: no bit where all are in memory.
+pub fn entry_registers(image: &Image) -> rustc_hash::FxHashMap<u64, u32> {
+    let mut found = rustc_hash::FxHashMap::default();
+    let dwarf = Dwarf::load(|id| -> Result<EndianSlice<'_, RunTimeEndian>, ()> {
+        Ok(EndianSlice::new(section(image, id), order(image)))
+    });
+    let Ok(dwarf) = dwarf else { return found };
+    let mut units = dwarf.units();
+    while let Ok(Some(header)) = units.next() {
+        let Ok(unit) = dwarf.unit(header) else {
+            continue;
+        };
+        let mut entries = unit.entries();
+        while let Ok(Some(entry)) = entries.next_dfs() {
+            if entry.tag() != gimli::DW_TAG_subprogram {
+                continue;
+            }
+            let Some(low) = resolve_low(&dwarf, &unit, entry) else {
+                continue;
+            };
+            let (parameters, _) = parameter_entries(&unit, entry.offset());
+            if parameters.is_empty() {
+                continue;
+            }
+            // A parameter without a place may stand for others that a changed
+            // copy takes instead.
+            let registers: Option<u32> = parameters
+                .iter()
+                .map(
+                    |parameter| match locals::entry_place(&dwarf, &unit, *parameter, low)? {
+                        locals::EntryPlace::Registers(registers) => Some(registers),
+                        locals::EntryPlace::Memory => Some(0),
+                    },
+                )
+                .try_fold(0, |all, registers| Some(all | registers?));
+            if let Some(registers) = registers {
+                *found.entry(low).or_default() |= registers;
+            }
+        }
+    }
+    found
+}
+
 fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option<FunctionTypes> {
     if let Some(types) = image.codeview.function_types(image, addr) {
         return Some(types);
@@ -440,16 +499,18 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         // An out-of-line copy of an inlined function, or a definition of a
         // declared one, keeps the type and the parameters at its origin. A
         // variant the compiler made of a function, named with a suffix such
-        // as `.isra.0`, may take and return other than its origin does.
+        // as `.isra.0`, may take and return other than its origin does, and
+        // where it returns another type says nothing of it.
         let variant = image
             .functions
             .get(&addr)
             .and_then(|function| function.name.as_deref())
             .is_some_and(|name| name.contains('.'));
+        let origins_of_entry = origins(&unit, entry);
         let sources = if variant {
-            Vec::new()
+            &[][..]
         } else {
-            origins(&unit, entry)
+            &origins_of_entry[..]
         };
         let typed = |name| {
             attribute(entry, name).or_else(|| {
@@ -466,11 +527,20 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         if ty.is_none() && !describes_types(&unit) {
             return None;
         }
+        let of_origin = |found: &dyn Fn(gimli::UnitOffset<usize>) -> bool| {
+            variant && origins_of_entry.iter().any(|offset| found(*offset))
+        };
+        let ret_unknown = ty.is_none()
+            && of_origin(&|offset| {
+                unit.entry(offset)
+                    .is_ok_and(|origin| attribute(&origin, gimli::DW_AT_type).is_some())
+            });
         let ret_aggregate_size = match ty {
             Some(AttributeValue::UnitRef(offset)) => aggregate_size(&unit, offset, 8),
             _ => None,
         };
         let ret_layout = match ty {
+            None if ret_unknown => Err(AbiIssue::UnknownLayout),
             None => Ok(None),
             Some(AttributeValue::UnitRef(offset)) => layout::read(&unit, offset, 16).map(Some),
             _ => Err(AbiIssue::UnknownLayout),
@@ -479,6 +549,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             .and_then(|profile| layout::function_profile(&unit, entry).map(|()| profile));
         // A subprogram without a type returns nothing.
         let ret = match ty {
+            None if ret_unknown => None,
             None => Some(vlk_types::types::CType::Void),
             Some(value) => match value {
                 AttributeValue::UnitRef(offset) => type_name(&dwarf, &unit, offset, 8),
@@ -513,6 +584,14 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         } else {
             (own.0, own.1 || declared.1)
         };
+        // A variant that lost a parameter, or takes a part of what it points
+        // to instead, still lists it, without a place on entry.
+        let changed = of_origin(&|offset| parameter_entries(&unit, offset).0.len() > listed.len())
+            || variant
+                && !origins_of_entry.is_empty()
+                && listed.iter().any(|parameter| {
+                    locals::entry_place(&dwarf, &unit, *parameter, addr).is_none()
+                });
         let mut params = Vec::new();
         let mut param_function_results = Vec::new();
         let mut param_aggregate_sizes = Vec::new();
@@ -557,6 +636,13 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
                 .and_then(|offset| type_name(&dwarf, &unit, offset, 8))
                 .filter(plausible_type);
             params.push((name, ty));
+        }
+        if changed {
+            params = vec![(None, None); params.len().max(1)];
+            param_function_results = vec![None; params.len()];
+            param_aggregate_sizes = vec![None; params.len()];
+            param_layouts = vec![Err(AbiIssue::UnknownLayout); params.len()];
+            parameters = vec![None; params.len()];
         }
         if params.is_empty() && ret.is_none() {
             continue;

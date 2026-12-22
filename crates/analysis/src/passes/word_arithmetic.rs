@@ -180,14 +180,15 @@ struct Words {
 }
 
 /// The address `expr` computes, without its wrap to 32 bits: an object
-/// does not wrap around the end of memory.
+/// does not wrap around the end of memory. A register may hold more than
+/// the 32 bits read as an address.
 fn address(expr: &Expr) -> &Expr {
     match expr {
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
-        } if **rhs == Expr::Const(WORD) => lhs,
+        } if **rhs == Expr::Const(WORD) && !matches!(lhs.as_ref(), Expr::Reg { .. }) => lhs,
         _ => expr,
     }
 }
@@ -327,7 +328,10 @@ impl Words {
             steps: 0,
         };
         let terms = search.terms(high, false);
-        let (whole, joined) = search.whole(low, &terms)?;
+        let (whole, joined) = search.whole(low, &terms).or_else(|| {
+            let terms = search.borrowing(&terms)?;
+            search.whole(low, &terms)
+        })?;
         let mut reads = FxHashSet::default();
         vlk_ir::ir::visit::expr_reads(&whole, &mut reads);
         (joined && reads.iter().all(|value| self.held.contains(value))).then_some(whole)
@@ -531,7 +535,7 @@ impl Words {
     /// not stack arguments, or one stack argument of their size, rather than
     /// parts of others.
     fn one_argument(&self, addr: &Expr) -> bool {
-        let (base, offset) = vlk_ir::ir::memory::split_offset(address(addr));
+        let (base, offset) = self.layout.place(addr);
         !matches!(base, Expr::Reg { index, .. } if *index == self.stack)
             || self
                 .arguments
@@ -644,6 +648,50 @@ impl Search<'_> {
                 expr: expr.clone(),
             }],
         }
+    }
+
+    /// `terms` with each word added inverted and each carry set where a
+    /// subtraction does not borrow as the word subtracted and the borrow
+    /// subtracted: `!b` is `-b - 1`, and `x >= y` is `1 - (x < y)`. None
+    /// unless the ones cancel.
+    fn borrowing(&mut self, terms: &[Term]) -> Option<Vec<Term>> {
+        let words = self.words;
+        let mut ones = 0;
+        let mut subtracted = Vec::new();
+        for term in terms {
+            let one = if term.negative { -1 } else { 1 };
+            match words.view(&term.expr) {
+                Expr::Bin {
+                    op: BinOp::Xor,
+                    lhs,
+                    rhs,
+                } if **rhs == Expr::Const(WORD) => {
+                    ones -= one;
+                    subtracted.extend(self.terms(lhs, !term.negative));
+                }
+                Expr::Select {
+                    cond: cond @ (Cond::Cs | Cond::Ls),
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                } if (then.as_ref(), els.as_ref()) == (&Expr::Const(1), &Expr::Const(0)) => {
+                    ones += one;
+                    subtracted.push(Term {
+                        negative: !term.negative,
+                        expr: Expr::Select {
+                            cond: cond.invert(),
+                            lhs: lhs.clone(),
+                            rhs: rhs.clone(),
+                            then: then.clone(),
+                            els: els.clone(),
+                        },
+                    });
+                }
+                _ => subtracted.push(term.clone()),
+            }
+        }
+        (ones == 0 && subtracted != terms).then_some(subtracted)
     }
 
     /// The 64-bit value with the low word `low` and the high word the sum

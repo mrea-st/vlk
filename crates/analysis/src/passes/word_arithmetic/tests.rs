@@ -107,6 +107,25 @@ fn difference() -> Vec<Stmt> {
     ]
 }
 
+/// `a - b` as `a + !b` with a carry set where `a >= b`.
+fn inverted_difference() -> Vec<Stmt> {
+    vec![
+        assign(11, bin(BinOp::Sub, word(A), word(B))),
+        joined(
+            word(11),
+            bin(
+                BinOp::Add,
+                bin(
+                    BinOp::Add,
+                    bin(BinOp::Xor, high(reg(B)), Expr::Const(M)),
+                    high(reg(A)),
+                ),
+                Expr::truth(Cond::Cs, word(A), word(B)),
+            ),
+        ),
+    ]
+}
+
 /// `-a`: zero less `a`, borrowing unless `a` is zero.
 fn negation() -> Vec<Stmt> {
     vec![
@@ -284,6 +303,11 @@ fn the_words_of_a_sum_or_difference_join_into_it() {
         ("sum", sum(), add(reg(A), reg(B))),
         ("flag sum", flag_sum(), add(reg(A), reg(B))),
         ("difference", difference(), sub(reg(A), reg(B))),
+        (
+            "inverted difference",
+            inverted_difference(),
+            sub(reg(A), reg(B)),
+        ),
         ("negation", negation(), sub(Expr::Const(0), reg(A))),
         (
             "scaled sum",
@@ -484,6 +508,7 @@ fn joined_words_compute_what_the_words_did() {
         ("sum", sum()),
         ("flag sum", flag_sum()),
         ("difference", difference()),
+        ("inverted difference", inverted_difference()),
         ("negation", negation()),
         ("scaled sum", scaled_sum()),
         ("signed sum", signed_sum()),

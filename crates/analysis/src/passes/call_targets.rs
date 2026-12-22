@@ -6,17 +6,38 @@ use vlk_base::target::Format;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
 use vlk_types::types::CType;
 
-pub fn slot(through: &Expr, pointer_width: u8) -> Option<(&Expr, u64)> {
-    fn unmask(value: &Expr, pointer_width: u8) -> &Expr {
-        match value {
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-            } if pointer_width == 4 && **rhs == Expr::Const(0xffff_ffff) => lhs.as_ref(),
-            _ => value,
-        }
+/// `value` without the mask that cuts it to a 32-bit pointer.
+fn unmask(value: &Expr, pointer_width: u8) -> &Expr {
+    match value {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if pointer_width == 4 && **rhs == Expr::Const(0xffff_ffff) => lhs.as_ref(),
+        _ => value,
     }
+}
+
+/// The register `value` reads a whole pointer from.
+fn pointer_register(value: &Expr, pointer_width: u8) -> Option<u16> {
+    match unmask(value, pointer_width) {
+        Expr::Reg { index, width } if *width == 64 || *width == pointer_width * 8 => Some(*index),
+        _ => None,
+    }
+}
+
+/// Whether both values are the same pointer.
+pub fn same_pointer(one: &Expr, other: &Expr, pointer_width: u8) -> bool {
+    match (
+        pointer_register(one, pointer_width),
+        pointer_register(other, pointer_width),
+    ) {
+        (Some(one), Some(other)) => one == other,
+        _ => one == other,
+    }
+}
+
+pub fn slot(through: &Expr, pointer_width: u8) -> Option<(&Expr, u64)> {
     let Expr::Load { addr, width, .. } = through else {
         return None;
     };
@@ -50,7 +71,9 @@ pub fn receiver_type<'ir>(
             lhs,
             rhs,
         } if **rhs == Expr::Const(0xffff_ffff) => receiver_type(ir, lhs, depth - 1),
-        Expr::Reg { index, width: 64 } => {
+        Expr::Reg { index, width }
+            if *width == 64 || *width == vlk_arch::arch::pointer_bytes(ir.isa) * 8 =>
+        {
             if let Some(ty) = ir
                 .params
                 .iter()
@@ -198,9 +221,11 @@ fn inline_com_tables_unchecked(ir: &mut FunctionIr) {
             if argument_reads.contains(&dest.index)
                 || *loaded != width
                 || dest.width != 64
-                || *base != Expr::reg(dest.index, 64)
+                || pointer_register(base, width) != Some(dest.index)
                 || reads.get(&dest.index) != Some(&1)
-                || args.first() != Some(receiver.as_ref())
+                || !args
+                    .first()
+                    .is_some_and(|first| same_pointer(first, receiver, width))
                 || com_method(ir, receiver, offset).is_none()
             {
                 continue;

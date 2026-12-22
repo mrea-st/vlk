@@ -37,8 +37,8 @@ pub use container::Container;
 pub use discover::Scan;
 pub use functions::{Functions, VirtualTables};
 pub use image::{
-    ArmMode, Authentication, Function, Image, Module, NameSource, ParameterKinds, Pointer,
-    PointerKey, Section, Summary, upsert,
+    ArmMode, Authentication, Function, I386Scan, Image, Module, NameSource, ParameterKinds,
+    Pointer, PointerKey, Section, Summary, upsert,
 };
 pub use input::{ByteOrder, RawArchitecture, RawOptions};
 #[cfg(kani)]

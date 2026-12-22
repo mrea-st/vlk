@@ -166,7 +166,8 @@ Beside the replies, under a key of its own, each proved application keeps a hint
 that proved it and how its memory was modelled. After a change to the checker that alters its
 queries, the next check starts with those equations. It proves again every one it uses and asks
 every obligation, so a hint says only what is tried first: where one fails, the check goes on as
-without it.
+without it. A change to the decompiler may change what an application's check reads and leave its
+proof as it was, so the last hint is also found by the fixture, the pass and the blocks.
 
 An application left undecided is filed under its inputs, the Z3 version and the limits. A later
 run does not check it again, even after the checker changed, while it allows no more time than the
@@ -174,7 +175,8 @@ run that left it undecided: it took the whole time limit and proved nothing, and
 two fifths of the checking time of one large fixture measured without kept answers. This never
 keeps a proof; it only delays finding a check a changed checker would refute.
 `VLK_VALIDATE_RETRY=1` checks them again, as the workflow does once a week and when started by
-hand; a run by hand is the one to make after a change meant to decide more of them. Started with
+hand, with four times the time limit; a run by hand is the one to make after a change meant to
+decide more of them, or one that has many proved ones asked again from nothing. Started with
 `-f again=all`, the workflow instead drops the kept replies and checks everything but the undecided
 ones again, which measures the checks without kept replies.
 
@@ -278,6 +280,12 @@ a time, the application is checked as a whole:
   Functions with landing pads, and ones whose statements do not pair so, stay unchecked. A
   switch that loses only where it goes for no case is checked as it is: its index must be one of
   its cases.
+- A pass that drops callee saves, or frame stores that their block writes over, among other
+  changes, from a frame whose addresses the function hands out, is checked in two halves: the
+  original against itself without those stores and the saves' reloads, and that function against
+  the rewritten one. So is one that drops any stores from a frame whose addresses the function
+  keeps, where the two frames cannot be kept apart as above. The first half is the walk over removed
+  stores, with what it assumes of save slots, and both must be proved.
 - A store the rewritten side makes in place of narrower ones that the original makes one after
   another, side by side, is checked as those stores of the parts of its value, in the byte order
   of the target. They stand where the one store stands, so what the original loads between its
@@ -415,8 +423,11 @@ a time, the application is checked as a whole:
   values and switch indexes are still compared whole. No bit of a register is undefined where
   the function starts.
 - An operation without an SMT model is one unknown function of its arguments, the same on both
-  sides, in an assignment and in what a store, branch, switch, return or call takes alike. A
-  statement other than an assignment that applies the undefined value itself is not checked.
+  sides, in an assignment and in what a store, branch, switch, return or call takes alike.
+- An operand of another statement that applies the undefined value itself is assigned to a
+  register before the statement on both sides, and the statement reads the register: the two
+  assignments then follow the rules above. An application this does not prove is reported as not
+  checked, since the rewrite may have chosen a value for the undefined one.
 - Where a side sets its stack pointer only to itself or to a register it set from it, plus or
   minus constants, the check computes its distance from the entry value at the start of each
   block, which must be the same on every path. Such a register holds its distance until it is
@@ -485,6 +496,29 @@ The whole-function check assumes the following:
   nothing there afterwards: the 32 bytes past the return address on Windows x64, the first 16 of
   the caller's frame under MIPS O32, and for a function of Go's register convention the bytes its
   function data gives. A store there may be removed as one to the function's own frame may.
+- No address the function computes from its frame or hands out reaches a callee-save slot, so a
+  save and its reload may be removed from a frame whose addresses escape. The ways calls
+  unwind are followed too: a landing pad that reads the slot other than to reload the register
+  keeps the save.
+- An atomic or exclusive instruction reads and writes no more than the bytes at the address it is
+  given, twice the width of one value at most, and a machine instruction without an address no
+  memory. Clearing a cache block and the variable argument instructions may read anything.
+- A callee whose arguments are not known takes no saved register as a stack argument. The slot
+  holds the value the function's own caller left in the register, which the C of the function
+  cannot name. This is assumed only of a register the function's convention keeps and that carries
+  nothing into the function, so of none under Go's conventions and not of those Swift passes its
+  self, error and context in; only while the slot holds nothing else; and only where the register
+  is reloaded before every return and tail call that comes after a write of it. Where the call
+  says how many bytes of stack arguments it takes, that decides instead.
+- `main` takes the parameters the C standard gives it, and returns an `int`: the pass that names
+  them leaves the function's statements as they are, which is checked.
+- A function that rounds its stack pointer down works the same from any alignment on entry. An
+  i386 function may be read as entered at one alignment to 16 bytes, of which its convention
+  promises 4. This is counted wherever the alignment taken is finer than the convention's.
+- No variable argument lies in the list it is read through. Code may read an argument before or
+  after it moves the list past it, and where the pass recovers `va_arg` the rewritten side moves
+  the list first; C gives an argument no way to be part of the list. This is assumed of the reads
+  the pass puts in, each into a register the original does not assign.
 - A store may be removed wherever it is to when the rest of its block writes over it at addresses
   a constant from its own, with nothing between that may read memory but loads at such addresses
   that share no byte with it.
@@ -548,8 +582,8 @@ the caller's frame.
 
 The run counts unchecked applications by reason: applications that add, remove or reorder blocks,
 or that add, remove or change the kind of statements other than assignments; calls that unwind
-outside the blocks; branches on flags, indirect branches and unsupported statements; and an
-undefined value in a statement other than an assignment.
+outside the blocks; branches on flags, indirect branches and unsupported statements; and, where
+the check does not prove it, an undefined value in a statement other than an assignment.
 
 The test fails when an application is not proved. The IR before and after each such application is
 saved under `target/validate/` as soon as it is checked. Each run also writes where the solver time

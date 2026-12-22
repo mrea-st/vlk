@@ -1186,6 +1186,7 @@ fn share_one<'n>(
             .params
             .iter_mut()
             .map(|param| &mut param.ty)
+            .chain(ir.stack_params.iter_mut().map(|param| &mut param.ty))
             .chain(ir.value_types.values_mut())
             .chain(ir.slot_types.values_mut())
             .chain(std::iter::once(&mut ir.ret_type))
@@ -1208,6 +1209,7 @@ fn share_one<'n>(
     // Functions with only a partial access still need the shared declaration.
     if nodes.any(|(node, _)| matches!(node, Node::Register(..) | Node::Return(..) | Node::Slot(..)))
         && (ir.params.iter().any(|param| param.ty == *ty)
+            || ir.stack_params.iter().any(|param| param.ty == *ty)
             || ir.ret_type == *ty
             || ir.value_types.values().any(|current| current == ty)
             || ir.slot_types.values().any(|current| current == ty))

@@ -835,6 +835,7 @@ pub(crate) fn clobbers_knowing(
         | Convention::Stdcall
         | Convention::Fastcall
         | Convention::Thiscall
+        | Convention::Regparm
         | Convention::Aapcs32 => 16,
         // The general registers; HI and LO follow them.
         Convention::O32 => vlk_arch::arch::mips32::HI,

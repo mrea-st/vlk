@@ -1,4 +1,4 @@
-use vlk_analysis::passes::call_targets::{com_method, receiver_type, slot};
+use vlk_analysis::passes::call_targets::{com_method, receiver_type, same_pointer, slot};
 use vlk_base::target::Format;
 use vlk_ir::ir::{Expr, Stmt};
 use vlk_types::types::CType;
@@ -31,7 +31,11 @@ pub(super) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
     else {
         return None;
     };
-    if *loaded != width || args.first() != Some(receiver.as_ref()) {
+    if *loaded != width
+        || !args
+            .first()
+            .is_some_and(|first| same_pointer(first, receiver, width))
+    {
         return None;
     }
     let Some(method) = com_method(ctx.ir, receiver, offset) else {

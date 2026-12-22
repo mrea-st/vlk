@@ -1313,7 +1313,11 @@ impl<'a> Lifter<'a> {
                 update,
                 indexed,
             } => {
-                let addr = address(self, indexed);
+                let mut addr = address(self, indexed);
+                // The base takes the address the index gave before the load.
+                if update && indexed && rt == rb {
+                    addr = self.hold(addr);
+                }
                 let value = Expr::Load {
                     addr: Box::new(addr.clone()),
                     width: bytes,

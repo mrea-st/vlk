@@ -78,3 +78,31 @@ fn a_callee_reaching_past_the_object_it_is_passed_is_refuted() {
         Outcome::Refuted(_)
     ));
 }
+
+#[test]
+fn accesses_in_a_landing_pad_are_checked_too() {
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let ret = || Stmt::Ret {
+        at: None,
+        value: Expr::reg(0, 64),
+    };
+    let checked = |stored: Stmt, pads: Vec<(u64, Vec<(u64, u64)>)>| {
+        let mut ir = function(Vec::new(), vec![(-16, 8), (-8, 8)], Vec::new());
+        ir.blocks = vec![
+            block(0x1000, vec![call(vec![frame(-16)]), ret()]),
+            block(0x1010, vec![stored, ret()]),
+        ];
+        ir.landing_pads = pads;
+        check(&ir)
+    };
+    let pads = || vec![(0x1010, vec![(0x1000, 0x1010)])];
+    assert_eq!(checked(store(-8, 8), pads()), Outcome::Holds);
+    assert!(matches!(
+        checked(store(-12, 8), pads()),
+        Outcome::Refuted(_)
+    ));
+    assert!(matches!(
+        checked(store(-8, 8), Vec::new()),
+        Outcome::Unchecked(_)
+    ));
+}

@@ -6,7 +6,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Expr, Stmt};
 use vlk_loader::loader::{Image, NameSource};
 use vlk_program::program::Program;
-use vlk_types::types::{CType, Precision};
+use vlk_types::types::{CType, Convention, Precision};
 
 pub use vlk_ir::ir::{PARAMETER_BASE, SINGLE_PARAMETER_BASE};
 
@@ -157,6 +157,20 @@ fn homogeneous_types(
 /// The name of the function at `address`, or of the symbol whose import
 /// entry it is, and whether another module defines it.
 pub(crate) fn callee_name(image: &Image, address: u64) -> Option<(&str, bool)> {
+    let (name, outside) = symbol_name(image, address)?;
+    // Windows puts an underscore before each C name on i386.
+    let decorated = image.isa == Isa::I386
+        && matches!(
+            image.format,
+            vlk_base::target::Format::Pe | vlk_base::target::Format::Coff
+        );
+    let helper = name
+        .strip_prefix('_')
+        .filter(|name| decorated && vlk_prototypes::prototypes::runtime(name).is_some());
+    Some((helper.unwrap_or(name), outside))
+}
+
+fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
     match image.functions.get(&address) {
         Some(function) => function
             .name
@@ -235,7 +249,7 @@ fn supported(ty: &CType) -> bool {
 }
 
 fn placeable(isa: Isa, ty: &CType) -> bool {
-    supported(ty) || float_register(isa, ty).is_some()
+    supported(ty) || float_register(isa, ty).is_some() || o32_float(isa, ty).is_some()
 }
 
 pub fn wide(ty: &CType) -> bool {
@@ -265,18 +279,16 @@ pub(crate) enum Location {
     /// From the single float register of this number: a float in it alone, a
     /// double in it and the next, which make one double register.
     Float(u8),
+    /// The whole float register o32 passes a leading float argument in.
+    Leading(u16),
 }
 
-pub(super) fn register_words(isa: Isa) -> u16 {
-    match isa {
-        Isa::I386 => 0,
-        Isa::RiscV32 | Isa::PowerPc => 8,
-        _ => 4,
-    }
+pub(super) fn register_words(convention: Convention) -> u16 {
+    convention.arguments().len() as u16
 }
 
-pub(super) fn argument_register(isa: Isa, word: u16) -> u16 {
-    if isa == Isa::Mips32 { word + 2 } else { word }
+pub(super) fn argument_register(convention: Convention, word: u16) -> u16 {
+    convention.arguments()[usize::from(word)]
 }
 
 /// Where the first argument word past the registers lies, from the stack
@@ -292,11 +304,14 @@ pub(super) fn stack_first(isa: Isa) -> i64 {
 }
 
 /// The argument words, registers first and then the stack's, at which a
-/// 64-bit value may begin, one bit each: any on i386, and on RISC-V any
-/// register; elsewhere every second, as the stack's are aligned to eight.
-pub(super) fn pair_starts(isa: Isa) -> u64 {
+/// 64-bit value may begin, one bit each: any of the stack on i386, and of
+/// the registers those another follows where they hold more than single
+/// words; on RISC-V any register; elsewhere every second, as the stack's
+/// are aligned to eight.
+pub(super) fn pair_starts(isa: Isa, convention: Convention) -> u64 {
     match isa {
-        Isa::I386 => u64::MAX,
+        Isa::I386 if convention == Convention::Regparm => !0b100,
+        Isa::I386 => u64::MAX << register_words(convention),
         Isa::RiscV32 => 0x5555_5555_5555_55ff,
         _ => 0x5555_5555_5555_5555,
     }
@@ -305,20 +320,135 @@ pub(super) fn pair_starts(isa: Isa) -> u64 {
 /// The words at which a 64-bit value past the named arguments of a variadic
 /// call may begin: on RISC-V an even register too, as it takes an aligned
 /// pair; elsewhere those of a named one.
-fn unnamed_pair_starts(isa: Isa) -> u64 {
+fn unnamed_pair_starts(isa: Isa, convention: Convention) -> u64 {
     match isa {
         Isa::RiscV32 => 0x5555_5555_5555_5555,
-        _ => pair_starts(isa),
+        _ => pair_starts(isa, convention),
     }
+}
+
+/// The places of the arguments of a call of the function at `target`. None
+/// too where they do not take the bytes an i386 callee removes from the
+/// stack: a local function may take in registers what its declaration has
+/// on the stack.
+fn call_locations(
+    image: &Image,
+    target: Option<u64>,
+    convention: Convention,
+    abi: vlk_base::target::FloatAbi,
+    params: &[CType],
+) -> Option<Vec<(Location, bool)>> {
+    let locations = locations(image.isa, convention, abi, params)?;
+    let caller_may_remove = match convention {
+        Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => false,
+        Convention::Regparm => true,
+        _ => return Some(locations),
+    };
+    if let Some(removed) = target.and_then(|target| super::callee_cleanup(image, target))
+        && stack_bytes(&locations) != removed
+        && !(caller_may_remove && removed == 0)
+    {
+        return None;
+    }
+    Some(locations)
+}
+
+/// Whether a call of the function at `address` lists its arguments in the
+/// order of the function's declaration, floats among the integers.
+#[must_use]
+pub fn listed_as_declared(image: &Image, address: u64) -> bool {
+    let convention = super::convention_of(image, address);
+    let abi = super::soft_float::float_abi_at(image, address);
+    convention.splits_wide_arguments()
+        && declared_types(image, address).is_some_and(|(params, _)| {
+            call_locations(image, Some(address), convention, abi, &params).is_some()
+        })
+}
+
+/// The bytes of the stack arguments at `locations` take.
+fn stack_bytes(locations: &[(Location, bool)]) -> u16 {
+    locations
+        .iter()
+        .map(|(location, pair)| match location {
+            Location::Stack(_) if *pair => 8,
+            Location::Stack(_) => 4,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The places of the arguments of a function of a declared type, and the
+/// bytes it removes from the stack. None where it takes or returns a
+/// structure, or on i386 a floating-point value.
+pub(crate) fn declared_places(
+    isa: Isa,
+    convention: Convention,
+    abi: vlk_base::target::FloatAbi,
+    params: &[CType],
+    ret: &CType,
+) -> Option<(Vec<(Location, bool)>, u16)> {
+    if !placeable(isa, &passed_as(ret, abi)) {
+        return None;
+    }
+    let params: Vec<CType> = params.iter().map(|ty| passed_as(ty, abi)).collect();
+    let locations = locations(isa, convention, abi, &params)?;
+    let removed = match convention {
+        Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => {
+            stack_bytes(&locations)
+        }
+        _ => 0,
+    };
+    Some((locations, removed))
+}
+
+/// Gives a call the arguments and the result of a declared type, and
+/// returns the statements that follow it.
+pub(crate) fn declared_call(
+    image: &Image,
+    stmt: &mut Stmt,
+    convention: Convention,
+    abi: vlk_base::target::FloatAbi,
+    params: &[CType],
+    ret: &CType,
+) -> Option<Vec<Stmt>> {
+    let (locations, removed) = declared_places(image.isa, convention, abi, params, ret)?;
+    let Stmt::Call {
+        kind,
+        convention: called,
+        args,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    let values: Option<Vec<Expr>> = locations
+        .into_iter()
+        .map(|(location, pair)| location_value(image, *kind, convention, location, pair))
+        .collect();
+    *args = Some(values?);
+    *called = convention;
+    let mut after = Vec::new();
+    if removed != 0 {
+        after.push(super::calls::stack_moved(image.isa, removed));
+    }
+    let ret = passed_as(ret, abi);
+    if wide(&ret) {
+        logical_result(stmt, 64);
+        after.extend(split_result(image.isa, high_first(image)));
+    } else if let Some(precision) = float_register(image.isa, &ret) {
+        float_result(stmt, precision);
+    }
+    Some(after)
 }
 
 pub(crate) fn locations(
     isa: Isa,
+    convention: Convention,
     abi: vlk_base::target::FloatAbi,
     params: &[CType],
 ) -> Option<Vec<(Location, bool)>> {
     let arguments: Vec<_> = params.iter().map(Argument::Scalar).collect();
-    allocate(isa, abi, &arguments, false, arguments.len())?
+    allocate(isa, convention, abi, &arguments, false, arguments.len())?
         .into_iter()
         .map(|placed| match placed {
             Placed::Scalar(location, pair) => Some((location, pair)),
@@ -373,22 +503,26 @@ pub(crate) enum Placed {
 /// procedure call standard, on other targets they have none.
 pub(crate) fn allocate(
     isa: Isa,
+    convention: Convention,
     abi: vlk_base::target::FloatAbi,
     arguments: &[Argument<'_>],
     hidden_result: bool,
     named: usize,
 ) -> Option<Vec<Placed>> {
-    let registers = register_words(isa);
+    let registers = register_words(convention);
     let mut word = u16::from(hidden_result);
     // The words of the stack taken so far.
     let mut stack = 0u16;
     let mut vfp = Vfp::default();
+    // The float registers left to o32, which passes the first two arguments
+    // in them while they are floats; each takes its words all the same.
+    let mut leading = vlk_types::types::Convention::O32.float_arguments().iter();
     let mut result = Vec::new();
     for (index, argument) in arguments.iter().enumerate() {
         let starts = if index < named {
-            pair_starts(isa)
+            pair_starts(isa, convention)
         } else {
-            unnamed_pair_starts(isa)
+            unnamed_pair_starts(isa, convention)
         };
         let ty = match argument {
             Argument::Scalar(ty) => ty,
@@ -421,12 +555,28 @@ pub(crate) fn allocate(
             }
             continue;
         }
-        if !supported(ty) || *ty == CType::Void {
+        let float = o32_float(isa, ty);
+        if (!supported(ty) && float.is_none()) || *ty == CType::Void {
             return None;
         }
-        let pair = wide(ty);
+        let pair = wide(ty) || float == Some(Precision::Double);
         let words = if pair { 2 } else { 1 };
+        if float.is_none() {
+            leading = [].iter();
+        } else if let Some(register) = leading.next() {
+            if pair {
+                word += word % 2;
+            }
+            result.push(Placed::Scalar(Location::Leading(*register), pair));
+            word += words;
+            continue;
+        }
         if word < registers {
+            // Compilers differ in whether a word after a 64-bit value on the
+            // stack still takes a register.
+            if pair && isa == Isa::I386 && convention != Convention::Regparm {
+                return None;
+            }
             if pair && starts >> (word % 64) & 1 == 0 {
                 word += 1;
             }
@@ -437,7 +587,7 @@ pub(crate) fn allocate(
                     return None;
                 }
                 result.push(Placed::Scalar(
-                    Location::Split(argument_register(isa, word), stack_first(isa)),
+                    Location::Split(argument_register(convention, word), stack_first(isa)),
                     pair,
                 ));
                 word = registers;
@@ -446,7 +596,7 @@ pub(crate) fn allocate(
             }
             if word < registers {
                 result.push(Placed::Scalar(
-                    Location::Register(argument_register(isa, word)),
+                    Location::Register(argument_register(convention, word)),
                     pair,
                 ));
                 word += words;
@@ -611,6 +761,17 @@ pub(crate) fn float_register(isa: Isa, ty: &CType) -> Option<Precision> {
     }
 }
 
+/// The precision of a float `ty` that o32 passes in the words of its
+/// arguments, the first ones in float registers instead: a float that
+/// [`passed_as`] leaves a float.
+pub(crate) fn o32_float(isa: Isa, ty: &CType) -> Option<Precision> {
+    if isa == Isa::Mips32 {
+        ty.precision()
+    } else {
+        None
+    }
+}
+
 /// The single registers s0 to s15 a call passes floats in, one bit each,
 /// set while free. Doubles take the lowest free aligned pairs, floats the
 /// lowest free registers, which may be ones a double's alignment skipped;
@@ -673,14 +834,6 @@ pub fn join(low: Expr, high: Expr) -> Expr {
 pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> bool {
     let image = &program.image;
     let Some(target) = target else { return false };
-    // A local i386 function may use register arguments even when its source
-    // declaration uses cdecl. Keep the physical arguments recovered from its body.
-    if image.isa == Isa::I386
-        && matches!(stmt, Stmt::Call { args: Some(args), .. }
-            if args.iter().any(|arg| matches!(arg, Expr::Reg { .. })))
-    {
-        return false;
-    }
     if image.isa == Isa::Arm32
         && let Some(types) = function_types(program, target)
         && crate::analysis::abi::has_aggregate(&types)
@@ -692,17 +845,19 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         Some((params, ret)) => (params, Some(ret)),
         None => match inference::parameters(program, target) {
             Some(params) => (params, None),
+            None if undeclared_wide_result(program, target) => {
+                logical_result(stmt, 64);
+                return true;
+            }
             None => return false,
         },
     };
     let abi = super::soft_float::float_abi_at(image, target);
-    let Some(locations) = locations(image.isa, abi, &params) else {
-        return false;
-    };
     let Stmt::Call {
         kind,
         convention,
         args,
+        floats_named,
         ..
     } = stmt
     else {
@@ -711,14 +866,27 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
     if !convention.splits_wide_arguments() {
         return false;
     }
-    let mut values = Vec::new();
-    for (location, pair) in locations {
-        let Some(value) = location_value(image, *kind, *convention, location, pair) else {
-            return false;
-        };
-        values.push(value);
+    // A local i386 function may use other register arguments than its
+    // convention's. The physical arguments recovered from its body stay, and
+    // so do those the declaration does not place.
+    let local = image.isa == Isa::I386
+        && args.iter().flatten().any(
+            |arg| matches!(arg, Expr::Reg { index, .. } if !convention.arguments().contains(index)),
+        );
+    let values = call_locations(image, Some(target), *convention, abi, &params)
+        .filter(|_| !local)
+        .and_then(|locations| {
+            locations
+                .into_iter()
+                .map(|(location, pair)| location_value(image, *kind, *convention, location, pair))
+                .collect::<Option<Vec<_>>>()
+        });
+    if values.is_some() {
+        *args = values;
+        *floats_named |= *convention == Convention::O32;
+    } else if image.isa != Isa::I386 {
+        return false;
     }
-    *args = Some(values);
     let ret = ret.map(|ret| passed_as(&ret, abi));
     if ret.as_ref().is_some_and(wide) {
         logical_result(stmt, 64);
@@ -728,6 +896,30 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         float_result(stmt, precision);
     }
     false
+}
+
+/// Whether callers read both result words of a function of another module
+/// that nothing declares. Of a function defined here that would be no
+/// evidence: a caller may know that it leaves the second register alone.
+fn undeclared_wide_result(program: &Program, target: u64) -> bool {
+    let image = &program.image;
+    let defined = image
+        .functions
+        .get(&target)
+        .is_some_and(|function| !function.sources.contains(&NameSource::Plt));
+    if defined
+        || !super::convention_of(image, target).splits_wide_arguments()
+        || vlk_loader::loader::dwarf::function_types(image, target).is_some()
+    {
+        return false;
+    }
+    let Some((name, _)) = callee_name(image, target) else {
+        return false;
+    };
+    // This helper leaves the remainder in the second register.
+    !matches!(name, "__aeabi_idivmod" | "__aeabi_uidivmod")
+        && vlk_prototypes::prototypes::for_image(name, image).is_none()
+        && callers::reads_high_result(program, target)
 }
 
 /// A call of a function the ARM standard passes composites to: each word
@@ -858,7 +1050,8 @@ fn passed_conversions(
 
 /// The types a call to a function that reads a format passes, where the
 /// format's register holds the address of a constant one: the named
-/// parameters, then a value for each conversion.
+/// parameters, then a value for each conversion that takes general
+/// registers or the stack.
 pub(crate) fn format_types(
     image: &Image,
     stmt: &vlk_ir::ir::Stmt,
@@ -885,11 +1078,17 @@ pub(crate) fn format_types(
         *convention,
         vlk_arch::arch::DataModel::of(image.isa, image.format),
     )?;
+    let in_words: Vec<_> = unnamed
+        .into_iter()
+        .filter(|conversion| {
+            convention.unnamed_floats_take_integer_places() || !conversion.floating()
+        })
+        .collect();
     let params = prototype
         .params
         .iter()
         .cloned()
-        .chain(passed_conversions(image, &unnamed))
+        .chain(passed_conversions(image, &in_words))
         .collect();
     Some((params, prototype.ret.clone()))
 }
@@ -905,10 +1104,30 @@ pub(crate) fn variadic_arguments(
         return None;
     }
     let model = vlk_arch::arch::DataModel::of(image.isa, image.format);
+    // A double takes the next float register apart from the others. Past
+    // them it is on the stack among the words there, which is not placed.
+    let mut floats = convention.float_arguments().iter();
+    let mut in_floats = vec![None; named.len() + unnamed.len()];
+    if !convention.unnamed_floats_take_integer_places() {
+        for (value, conversion) in in_floats[named.len()..].iter_mut().zip(unnamed) {
+            if conversion.floating() {
+                if conversion.width.bytes(model) > 8 {
+                    return None;
+                }
+                *value = Some(Expr::reg(*floats.next()?, 64));
+            }
+        }
+    }
+    let unnamed: Vec<_> = in_floats[named.len()..]
+        .iter()
+        .zip(unnamed)
+        .filter(|(value, _)| value.is_none())
+        .map(|(_, conversion)| conversion.clone())
+        .collect();
     let params: Vec<CType> = named
         .iter()
         .cloned()
-        .chain(passed_conversions(image, unnamed))
+        .chain(passed_conversions(image, &unnamed))
         .collect();
     // A `long double` wider than a double is passed in the words of its
     // bytes, aligned as the target aligns it.
@@ -929,31 +1148,31 @@ pub(crate) fn variadic_arguments(
         .collect();
     let placed = allocate(
         image.isa,
+        convention,
         vlk_base::target::FloatAbi::Soft,
         &arguments,
         false,
         named.len(),
     )?;
-    placed
+    let mut placed = placed.into_iter().map(|placed| match placed {
+        Placed::Scalar(location, pair) => location_value(image, kind, convention, location, pair),
+        Placed::Composite(pieces) => {
+            let words = pieces
+                .iter()
+                .map(|piece| match piece.at {
+                    Word::Stack(offset) => Some(stack_word(
+                        image.isa,
+                        kind.stack_offset(image.isa, convention, offset)?,
+                    )),
+                    Word::Core(_) | Word::Single(_) | Word::Double(_) => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            super::calls::long_double(image.isa, words)
+        }
+    });
+    in_floats
         .into_iter()
-        .map(|placed| match placed {
-            Placed::Scalar(location, pair) => {
-                location_value(image, kind, convention, location, pair)
-            }
-            Placed::Composite(pieces) => {
-                let words = pieces
-                    .iter()
-                    .map(|piece| match piece.at {
-                        Word::Stack(offset) => Some(stack_word(
-                            image.isa,
-                            kind.stack_offset(image.isa, convention, offset)?,
-                        )),
-                        Word::Core(_) | Word::Single(_) | Word::Double(_) => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?;
-                super::calls::long_double(image.isa, words)
-            }
-        })
+        .map(|value| value.or_else(|| placed.next().flatten()))
         .collect()
 }
 
@@ -969,7 +1188,8 @@ fn location_value(
     Some(match location {
         Location::Register(register) => {
             if pair {
-                let (first, second) = (Expr::reg(register, 32), Expr::reg(register + 1, 32));
+                let first = Expr::reg(register, 32);
+                let second = Expr::reg(convention.register_after(register), 32);
                 if high_first(image) {
                     join(second, first)
                 } else {
@@ -984,6 +1204,8 @@ fn location_value(
             join(Expr::reg(register, 32), stack_word(image.isa, offset))
         }
         Location::Float(first) => float_argument(first, pair),
+        Location::Leading(register) if pair => Expr::reg(register, 64),
+        Location::Leading(register) => super::arm32::low(Expr::reg(register, 64)),
         Location::Stack(offset) => {
             let offset = kind.stack_offset(image.isa, convention, offset)?;
             if pair {
@@ -1058,18 +1280,19 @@ fn float_result(stmt: &mut Stmt, precision: Precision) {
 
 /// The precision of an argument of type `ty` that a call passes as the bits
 /// of a float: in integer registers where the convention passes no float in
-/// float registers, or in ARM's float registers.
+/// float registers, or in ARM's or o32's float registers.
 pub(crate) fn argument_bits(
     isa: Isa,
     abi: vlk_base::target::FloatAbi,
     ty: &CType,
 ) -> Option<Precision> {
     let passed = passed_as(ty, abi);
-    ty.precision()
-        .filter(|_| passed != *ty || float_register(isa, &passed).is_some())
+    ty.precision().filter(|_| {
+        passed != *ty || float_register(isa, &passed).is_some() || o32_float(isa, &passed).is_some()
+    })
 }
 
-fn stack_word(isa: Isa, offset: i64) -> Expr {
+pub(crate) fn stack_word(isa: Isa, offset: i64) -> Expr {
     Expr::Load {
         addr: Box::new(Expr::bin(
             BinOp::Add,
@@ -1234,9 +1457,19 @@ pub(super) fn split_remainder(high_first: bool) -> [Stmt; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vlk_base::target::Format;
 
     fn named(isa: Isa, abi: vlk_base::target::FloatAbi, params: &[CType]) -> Vec<String> {
-        locations(isa, abi, params)
+        named_under(isa, Convention::of(isa, Format::Elf, false), abi, params)
+    }
+
+    fn named_under(
+        isa: Isa,
+        convention: Convention,
+        abi: vlk_base::target::FloatAbi,
+        params: &[CType],
+    ) -> Vec<String> {
+        locations(isa, convention, abi, params)
             .expect("scalar parameters have places")
             .into_iter()
             .map(|(location, pair)| match location {
@@ -1245,8 +1478,26 @@ mod tests {
                 Location::Split(register, offset) => format!("r{register}:sp+{offset}"),
                 Location::Float(first) if pair => format!("d{}", first / 2),
                 Location::Float(first) => format!("s{first}"),
+                Location::Leading(register) => format!("f{}", 2 * (register - 34)),
             })
             .collect()
+    }
+
+    /// `long long f(long long a) { return a % 3; }` calls `___moddi3` on
+    /// Windows and `__moddi3` elsewhere; a function of the program that only
+    /// starts with an underscore keeps its name.
+    #[test]
+    fn a_helper_is_known_by_its_name_without_the_underscore_of_windows() {
+        let name = |format, name: &str| {
+            let mut image = Image::from_code(Isa::I386, 0x1000, vec![0xc3]);
+            image.format = format;
+            image.imports.insert(0x2000, name.to_owned());
+            callee_name(&image, 0x2000).map(|(name, _)| name.to_owned())
+        };
+        assert_eq!(name(Format::Pe, "___moddi3").as_deref(), Some("__moddi3"));
+        assert_eq!(name(Format::Coff, "___moddi3").as_deref(), Some("__moddi3"));
+        assert_eq!(name(Format::Elf, "___moddi3").as_deref(), Some("___moddi3"));
+        assert_eq!(name(Format::Pe, "_own").as_deref(), Some("_own"));
     }
 
     fn places(isa: Isa, words_before: usize) -> Vec<String> {
@@ -1256,7 +1507,23 @@ mod tests {
     }
 
     fn arm(params: &str) -> Vec<String> {
-        let params: Vec<CType> = params
+        named(
+            Isa::Arm32,
+            vlk_base::target::FloatAbi::Double,
+            &types(params),
+        )
+    }
+
+    fn o32(params: &str) -> Vec<String> {
+        named(
+            Isa::Mips32,
+            vlk_base::target::FloatAbi::Double,
+            &types(params),
+        )
+    }
+
+    fn types(params: &str) -> Vec<CType> {
+        params
             .chars()
             .map(|kind| match kind {
                 'f' => CType::Named("float".to_owned()),
@@ -1264,8 +1531,28 @@ mod tests {
                 'l' => CType::U64,
                 _ => CType::I32,
             })
-            .collect();
-        named(Isa::Arm32, vlk_base::target::FloatAbi::Double, &params)
+            .collect()
+    }
+
+    /// The examples of the MIPS supplement to the System V ABI, table 3-19.
+    #[test]
+    fn o32_passes_two_leading_floats_in_float_registers() {
+        assert_eq!(o32("dd"), ["f12", "f14"]);
+        assert_eq!(o32("fd"), ["f12", "f14"]);
+        assert_eq!(o32("df"), ["f12", "f14"]);
+        assert_eq!(o32("iiii"), ["r2", "r3", "r4", "r5"]);
+        assert_eq!(o32("diii"), ["f12", "r4", "r5", "sp+16"]);
+        assert_eq!(o32("dii"), ["f12", "r4", "r5"]);
+        assert_eq!(o32("fii"), ["f12", "r3", "r4"]);
+        assert_eq!(o32("iiid"), ["r2", "r3", "r4", "sp+16"]);
+        assert_eq!(o32("iiif"), ["r2", "r3", "r4", "r5"]);
+        assert_eq!(o32("iid"), ["r2", "r3", "r4"]);
+        assert_eq!(o32("idii"), ["r2", "r4", "sp+16", "sp+20"]);
+        assert_eq!(o32("ff"), ["f12", "f14"]);
+        assert_eq!(o32("fi"), ["f12", "r3"]);
+        assert_eq!(o32("fff"), ["f12", "f14", "r4"]);
+        assert_eq!(o32("ddf"), ["f12", "f14", "sp+16"]);
+        assert_eq!(o32("idif"), ["r2", "r4", "sp+16", "sp+20"]);
     }
 
     #[test]
@@ -1354,27 +1641,35 @@ mod tests {
             Word::Double(number) => format!("d{number}"),
             Word::Stack(offset) => format!("sp+{offset}"),
         };
-        allocate(Isa::Arm32, abi, &arguments, hidden, arguments.len())
-            .expect("arguments have places")
-            .into_iter()
-            .map(|placed| match placed {
-                Placed::Composite(pieces) => pieces
-                    .iter()
-                    .map(|piece| word(piece.at))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                Placed::Scalar(location, pair) => match location {
-                    Location::Register(register) if pair => {
-                        format!("r{register},r{}", register + 1)
-                    }
-                    Location::Register(register) => format!("r{register}"),
-                    Location::Stack(offset) => format!("sp+{offset}"),
-                    Location::Split(register, offset) => format!("r{register},sp+{offset}"),
-                    Location::Float(first) if pair => format!("d{}", first / 2),
-                    Location::Float(first) => format!("s{first}"),
-                },
-            })
-            .collect()
+        allocate(
+            Isa::Arm32,
+            Convention::Aapcs32,
+            abi,
+            &arguments,
+            hidden,
+            arguments.len(),
+        )
+        .expect("arguments have places")
+        .into_iter()
+        .map(|placed| match placed {
+            Placed::Composite(pieces) => pieces
+                .iter()
+                .map(|piece| word(piece.at))
+                .collect::<Vec<_>>()
+                .join(","),
+            Placed::Scalar(location, pair) => match location {
+                Location::Register(register) if pair => {
+                    format!("r{register},r{}", register + 1)
+                }
+                Location::Register(register) => format!("r{register}"),
+                Location::Stack(offset) => format!("sp+{offset}"),
+                Location::Split(register, offset) => format!("r{register},sp+{offset}"),
+                Location::Float(first) if pair => format!("d{}", first / 2),
+                Location::Float(first) => format!("s{first}"),
+                Location::Leading(_) => unreachable!("ARM has no such place"),
+            },
+        })
+        .collect()
     }
 
     #[test]
@@ -1471,6 +1766,45 @@ mod tests {
             place(Double, d2),
             Some(vec![(0, 8, Word::Double(0)), (8, 8, Word::Double(1))])
         );
+    }
+
+    /// Words fill ecx and edx, or ecx alone, before anything is on the stack.
+    #[test]
+    fn i386_registers_hold_words_and_a_pair_is_on_the_stack() {
+        let soft = vlk_base::target::FloatAbi::Soft;
+        let (word, wide) = (CType::I32, CType::I64);
+        let placed =
+            |convention, params: &[CType]| named_under(Isa::I386, convention, soft, params);
+        let params = [wide.clone(), word.clone()];
+        assert_eq!(placed(Convention::Stdcall, &params), ["sp+4", "sp+12"]);
+        let params = [word.clone(), word.clone(), wide.clone(), word.clone()];
+        assert_eq!(
+            placed(Convention::Fastcall, &params),
+            ["r1", "r2", "sp+4", "sp+12"]
+        );
+        assert_eq!(
+            placed(Convention::Thiscall, &params),
+            ["r1", "sp+4", "sp+8", "sp+16"]
+        );
+        for convention in [Convention::Fastcall, Convention::Thiscall] {
+            let params = [wide.clone(), word.clone()];
+            assert!(locations(Isa::I386, convention, soft, &params).is_none());
+        }
+    }
+
+    /// Once a value does not fit in the registers left, all that follow it
+    /// are on the stack too.
+    #[test]
+    fn a_local_i386_function_takes_words_and_pairs_in_three_registers() {
+        let soft = vlk_base::target::FloatAbi::Soft;
+        let (word, wide) = (CType::I32, CType::I64);
+        let placed = |params: &[CType]| named_under(Isa::I386, Convention::Regparm, soft, params);
+        let params = [wide.clone(), word.clone(), word.clone()];
+        assert_eq!(placed(&params), ["r0", "r1", "sp+4"]);
+        let params = [word.clone(), wide.clone(), word.clone()];
+        assert_eq!(placed(&params), ["r0", "r2", "sp+4"]);
+        let params = [word.clone(), word.clone(), wide, word];
+        assert_eq!(placed(&params), ["r0", "r2", "sp+4", "sp+12"]);
     }
 
     #[test]

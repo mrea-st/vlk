@@ -84,6 +84,7 @@ pub(super) fn optimize(
     simplification.add(changes);
     record_callees(&mut ir, program);
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
+    ir.numbers = refs::numbers(&ir, program);
     Ok(Analysis {
         callee_parameters: Default::default(),
         callee_orders: Default::default(),
@@ -105,6 +106,11 @@ fn prepare_frame(
         passes::checked("analysis::com::recover_i386", ir, |ir| {
             super::com::recover_i386(ir, image, types)
         });
+    }
+    passes::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
+        super::pointer_calls::place_arguments(ir, image, types)
+    });
+    if ir.isa == vlk_base::target::Isa::I386 {
         passes::checked("ssa::count_variadic_arguments", ir, |ir| {
             crate::ssa::count_variadic_arguments(ir, image)
         });
@@ -469,6 +475,7 @@ fn recover_structures(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
+    passes::checked("passes::widths::read_words", ir, passes::widths::read_words);
     passes::checked("analysis::structures::recover", ir, |ir| {
         structures::recover(ir)
     });
@@ -543,6 +550,7 @@ fn settle_frame(
     }
     // A 64-bit operation a 32-bit target does word by word reads as one.
     if passes::word_arithmetic::join(ir) {
+        passes::simplify::simplify(ir);
         passes::dce::dce(ir);
     }
     passes::read_once::fold_values_read_once(ir);
@@ -640,6 +648,7 @@ fn apply_prototype_types(
 fn record_callees(ir: &mut FunctionIr, program: &Program) {
     let image = &program.image;
     ir.callee_signatures = crate::analysis::calls::printable_signatures(program, &*ir);
+    ir.untyped_parameters = crate::analysis::calls::untyped_parameters(&program.image, &*ir);
     ir.callee_float_returns = crate::analysis::results::callee_float_returns(program, &*ir);
     ir.callee_composites = crate::analysis::abi::callee_composites(program, &*ir);
     // A structure the code of a callee shows it returns is defined here too,
@@ -753,7 +762,11 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
             } => Some(*target),
             _ => None,
         })
-        .filter_map(|target| Some((target, crate::lift::soft_float::bits(program, target)?)))
+        .filter_map(|target| {
+            let bits = crate::lift::soft_float::bits(program, target)
+                .or_else(|| super::import_arguments::floats(program, target, &*ir))?;
+            Some((target, bits))
+        })
         .collect();
 }
 

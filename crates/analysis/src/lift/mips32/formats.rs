@@ -1,97 +1,7 @@
 use vlk_ir::ir::{Expr, Stmt};
 use vlk_types::types::Convention;
 
-use crate::lift::{Summaries, arguments};
-
-/// Gives a call to a function that names `named` arguments and takes
-/// further ones as many as the format at `address` asks for.
-pub(super) fn count_from_format(
-    image: &vlk_loader::loader::Image,
-    made: &mut Stmt,
-    named: usize,
-    address: Option<u64>,
-) {
-    if let Some(address) = address
-        && let Some(format) = crate::ssa::c_string(image, address)
-        && let Stmt::Call {
-            kind,
-            args,
-            convention,
-            ..
-        } = made
-        && let Some((words, skipped)) =
-            crate::analysis::variadic::argument_words(*convention, &format, named)
-    {
-        let registers = convention.arguments().len();
-        *args = arguments(
-            *kind,
-            *convention,
-            image.isa,
-            Some(words.min(registers)),
-            words.saturating_sub(registers),
-        );
-        if let Some(args) = args {
-            for word in skipped.into_iter().rev() {
-                args.remove(word);
-            }
-        }
-    }
-}
-
-/// Gives a direct call, made after the block was lifted, the arguments its
-/// format asks for, where the statements before it in the block set the
-/// format's address whole.
-pub(crate) fn count_from_block_format(
-    image: &vlk_loader::loader::Image,
-    summaries: Summaries<'_>,
-    before: &[Stmt],
-    made: &mut Stmt,
-) {
-    let Stmt::Call {
-        target: Some(target),
-        convention: convention @ (Convention::O32 | Convention::N64),
-        ..
-    } = made
-    else {
-        return;
-    };
-    let named = usize::from(summaries(*target).further_from);
-    let Some(&register) = named
-        .checked_sub(1)
-        .and_then(|last| convention.arguments().get(last))
-    else {
-        return;
-    };
-    let format = left_in(before, register);
-    count_from_format(image, made, named, format);
-}
-
-/// Gives a direct call the arguments its format asks for, where `held`
-/// gives the address the format's register holds at the call.
-pub(in crate::lift) fn count_format(
-    image: &vlk_loader::loader::Image,
-    summaries: Summaries<'_>,
-    made: &mut Stmt,
-    held: impl Fn(u16) -> Option<u64>,
-) {
-    let Stmt::Call {
-        target: Some(target),
-        convention: convention @ (Convention::O32 | Convention::N64),
-        ..
-    } = made
-    else {
-        return;
-    };
-    let named = usize::from(summaries(*target).further_from);
-    let Some(&register) = named
-        .checked_sub(1)
-        .and_then(|last| convention.arguments().get(last))
-    else {
-        return;
-    };
-    let format = held(register);
-    count_from_format(image, made, named, format);
-}
+use crate::lift::Summaries;
 
 /// The address the statements leave whole in `register`, where the last
 /// write of it is a constant.
@@ -113,7 +23,6 @@ const COPIED: usize = 24;
 /// to the end of each block that sets a format and jumps to it, so each copy gets its
 /// own arguments. `kept` names blocks reached in ways the statements do not show.
 pub(in crate::lift) fn split_shared_calls(
-    image: &vlk_loader::loader::Image,
     summaries: Summaries<'_>,
     kept: &rustc_hash::FxHashSet<u64>,
     blocks: &mut Vec<vlk_ir::ir::Block>,
@@ -146,7 +55,7 @@ pub(in crate::lift) fn split_shared_calls(
             let register = convention.arguments().get(named.checked_sub(1)?)?;
             Some((at, *register))
         });
-        let Some((at, register)) = call.filter(|(at, register)| {
+        let Some((_, register)) = call.filter(|(at, register)| {
             ends && shared.stmts.len() <= COPIED
                 && !shared.stmts[..*at]
                     .iter()
@@ -171,10 +80,7 @@ pub(in crate::lift) fn split_shared_calls(
         for (other, _) in &setting {
             let stmts = &mut blocks[*other].stmts;
             stmts.pop();
-            let call_at = stmts.len() + at;
             stmts.extend(copied.iter().cloned());
-            let (before, rest) = stmts.split_at_mut(call_at);
-            count_from_block_format(image, summaries, before, &mut rest[0]);
         }
         let falls_in = !matches!(
             blocks[index - 1].stmts.last(),
@@ -215,7 +121,6 @@ pub(in crate::lift) fn split_shared_calls(
 mod tests {
     use rustc_hash::FxHashSet;
 
-    use super::split_shared_calls;
     use vlk_base::target::Isa;
     use vlk_ir::ir::{Block, Cond, Expr, RegRef, Stmt};
     use vlk_loader::loader::{Image, Summary};
@@ -289,6 +194,10 @@ mod tests {
         ]
     }
 
+    fn count(image: &Image, blocks: &mut [Block]) {
+        crate::lift::count_further_arguments(image, &summaries, Convention::O32, blocks);
+    }
+
     fn arguments(block: &Block) -> usize {
         block
             .stmts
@@ -306,7 +215,8 @@ mod tests {
     fn a_call_two_formats_reach_is_made_once_for_each() {
         let image = image();
         let mut split = blocks(&image, START, START + 5);
-        split_shared_calls(&image, &summaries, &FxHashSet::default(), &mut split);
+        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
+        count(&image, &mut split);
         assert_eq!(
             split.iter().map(|block| block.start).collect::<Vec<_>>(),
             [0x100, 0x110, 0x120]
@@ -321,24 +231,21 @@ mod tests {
         let image = image();
         let same = blocks(&image, START, START);
         let mut split = same.clone();
-        split_shared_calls(&image, &summaries, &FxHashSet::default(), &mut split);
+        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut split);
+        count(&image, &mut split);
         assert_eq!(split.len(), same.len());
         // A block reached in a way the statements do not show is kept
         // beside its copies.
         let mut split = blocks(&image, START, START + 5);
-        split_shared_calls(
-            &image,
-            &summaries,
-            &FxHashSet::from_iter([0x130]),
-            &mut split,
-        );
+        super::split_shared_calls(&summaries, &FxHashSet::from_iter([0x130]), &mut split);
+        count(&image, &mut split);
         assert_eq!(split.len(), 4);
         assert_eq!(arguments(&split[1]), 1);
         // A block that sets the format itself is not shared in that sense.
         let mut own = blocks(&image, START, START + 5);
         own[3].stmts.insert(0, set(START));
         let before = own.len();
-        split_shared_calls(&image, &summaries, &FxHashSet::default(), &mut own);
+        super::split_shared_calls(&summaries, &FxHashSet::default(), &mut own);
         assert_eq!(own.len(), before);
     }
 }

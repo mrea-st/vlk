@@ -294,6 +294,20 @@ fn a_go_assembly_callee_writes_the_arguments_and_results_its_function_table_give
             "{convention:?} {bytes}"
         );
     }
+    // The caller passes on what it keeps 72 bytes past the stack pointer of the call.
+    let kept = Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::Const(72))),
+        width: 8,
+        signed: false,
+    };
+    let mut assembly = call(Convention::GoAbi0, Some(vec![kept]));
+    if let Stmt::Call { argument_bytes, .. } = &mut assembly {
+        *argument_bytes = Some(8);
+    }
+    let reach = call_reach(&assembly, Convention::GoAmd64, |addr| sp_offset(addr, SP))
+        .expect("a reach of the stack");
+    assert_eq!(reach.keeps(72, 80), Some(true));
+    assert_eq!(reach.keeps(0, 8), Some(false));
 }
 
 #[test]

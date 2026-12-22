@@ -376,6 +376,7 @@ pub(super) fn run(
     let [before, after] = shared.clone().map(Rc::new);
     let mut before = Side::new("b", &before, "m", target, &layers);
     let mut after = Side::new("a", &after, "m", target, &layers);
+    after.arguments = Rc::new(application.variable_arguments());
     for (side, entries) in [&mut before, &mut after]
         .into_iter()
         .zip(&application.frame_addresses)
@@ -482,7 +483,7 @@ pub(super) fn run(
             .chain(expressions(new_stmt))
             .any(|expr| undefined_count(expr) > 0)
         {
-            return Err("a statement other than an assignment hands on an undefined value");
+            return Err(super::undefined::HANDED_ON);
         }
         let what = format!("{old_stmt:?} became {new_stmt:?}");
         let compare = |script: &mut Script,
@@ -1444,6 +1445,12 @@ fn assign_stretch<'a>(
                         shared_new[position].clone()
                     }
                 });
+            // Of the states both sides may reach the block in, not of the rewritten side alone,
+            // whose operations have to be defined wherever the original's are.
+            for apart in after.apart(script, *dest, value) {
+                before.assume(script, &apart);
+                after.assume(script, &apart);
+            }
             after.assign(script, *dest, value, &terms);
         }
     }

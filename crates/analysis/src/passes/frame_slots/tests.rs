@@ -543,3 +543,67 @@ fn a_saved_frame_pointer_goes_with_its_restore_where_a_local_escapes() {
         ir.render()
     );
 }
+
+/// `push ebp; mov ebp, esp; and esp, -8; sub esp, 8; mov [esp+4], eax;
+/// mov eax, [esp+4]; leave; ret`: rounding leaves the local where the
+/// alignment on entry puts it, and the function without its stack pointer.
+#[test]
+fn an_i386_frame_rounded_down_keeps_its_locals() {
+    const EAX: u16 = 0;
+    const ESP: u16 = 4;
+    const EBP: u16 = 5;
+    let assign = |index, value| Stmt::Assign {
+        dest: RegRef { index, width: 64 },
+        value,
+        at: None,
+    };
+    let at = |base: u16, offset: i64| {
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(base, 64),
+            Expr::constant(offset as u64),
+        )
+    };
+    let store = |addr, value| Stmt::Store {
+        addr,
+        value,
+        width: 4,
+        at: None,
+    };
+    let load = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let code = vec![
+        assign(ESP, at(ESP, -4)),
+        store(Expr::reg(ESP, 64), Expr::reg(EBP, 64)),
+        assign(EBP, Expr::reg(ESP, 64)),
+        assign(
+            ESP,
+            Expr::bin(BinOp::And, Expr::reg(ESP, 64), Expr::Const(0xffff_fff8)),
+        ),
+        assign(ESP, at(ESP, -8)),
+        store(at(ESP, 4), Expr::reg(EAX, 64)),
+        assign(EAX, load(at(ESP, 4))),
+        assign(ESP, Expr::reg(EBP, 64)),
+        assign(EBP, load(Expr::reg(ESP, 64))),
+        assign(ESP, at(ESP, 4)),
+        Stmt::Ret {
+            value: Expr::reg(EAX, 64),
+            at: None,
+        },
+    ];
+    let settled = |alignment| {
+        let mut ir = FunctionIr::single_block(Isa::I386, code.clone());
+        ir.entry_alignment = alignment;
+        settle(&mut ir);
+        ir.blocks[0]
+            .stmts
+            .iter()
+            .all(|stmt| !matches!(stmt, Stmt::Assign { dest, .. } if dest.index == ESP))
+    };
+    let aligned = |residue, modulus| Some(vlk_types::types::EntryAlignment { residue, modulus });
+    assert!(settled(aligned(12, 16)));
+    assert!(!settled(aligned(0, 4)));
+}

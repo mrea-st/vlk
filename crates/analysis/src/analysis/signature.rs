@@ -382,7 +382,8 @@ pub(super) fn recover_for(
 /// argument registers are taken, or, where floating-point ones have their
 /// own registers, once those are: a stack argument while some of the
 /// floating-point registers are free comes after every general one, even
-/// one the body never reads.
+/// one the body never reads. Under n64 and on Windows x64 every argument has
+/// its place in either kind, and the stack follows the last place.
 pub(super) fn declare_registers_before_stack(
     signature: &mut Signature,
     isa: Isa,
@@ -398,7 +399,12 @@ pub(super) fn declare_registers_before_stack(
     };
     let every_float = !floats.is_empty() && floats.iter().all(declared);
     let follows = match convention {
-        Convention::Lp64 | Convention::Ilp32 | Convention::O32 | Convention::Elfv2 => true,
+        Convention::Lp64
+        | Convention::Ilp32
+        | Convention::O32
+        | Convention::N64
+        | Convention::Win64
+        | Convention::Elfv2 => true,
         Convention::Aapcs32 | Convention::Aapcs64 | Convention::PowerPc => !every_float,
         _ => false,
     };
@@ -771,7 +777,12 @@ fn recover_in(
             | Isa::PowerPc64,
         ) => stack_arguments(blocks, landing_pads, isa, convention),
         (true, Isa::X86_64) => stack_arguments(blocks, landing_pads, isa, convention),
-        (false, Isa::X86_64) if matches!(convention, Convention::SysV | Convention::GoAmd64) => {
+        (false, Isa::X86_64)
+            if matches!(
+                convention,
+                Convention::SysV | Convention::Win64 | Convention::GoAmd64
+            ) =>
+        {
             stack_arguments(blocks, landing_pads, isa, convention)
         }
         _ => StackFrame::default(),

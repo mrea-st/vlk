@@ -302,6 +302,7 @@ pub(super) fn stack_locals_with_roles(
         symbols: &empty_symbols,
         globals: Default::default(),
         scaled_offsets: Default::default(),
+        numbers: Default::default(),
         data_ranges: &[],
         members: FxHashMap::default(),
         member_views: FxHashMap::default(),

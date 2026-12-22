@@ -964,14 +964,6 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
         match decision {
             Decision::Direct(target, found) => {
                 let mut call = crate::lift::call(kind, image, &summaries, Some(target), target);
-                if image.isa.mips() && kind == vlk_types::types::CallKind::Invoke {
-                    crate::lift::mips32::count_from_block_format(
-                        image,
-                        &summaries,
-                        &stmts[..position],
-                        &mut call,
-                    );
-                }
                 keep_placed(&mut call);
                 if let Stmt::Call { via, .. } = &mut call {
                     *via = Some(Box::new(self::via(program, found, go)));
@@ -1015,6 +1007,10 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 }
             }
         }
+    }
+    if let Some(start) = blocks.first().map(|block| block.start) {
+        let convention = crate::lift::convention_of(image, start);
+        crate::lift::count_further_arguments(image, &summaries, convention, blocks);
     }
 }
 

@@ -228,9 +228,11 @@ fn stripped_structure_layouts_match_debug_information() {
                 };
                 compare(expected, layout, &mut scores);
                 if let Some(layout) = layout {
+                    let ir = &analysis.expect("analyzed").ir;
                     let card_layout = vlk::card::StructureLayout::of(
                         layout,
-                        &analysis.expect("analyzed").ir.structures,
+                        &ir.structures,
+                        vlk::arch::pointer_bytes(ir.isa),
                     );
                     assert!(
                         card_layout.source_fields.is_none() && card_layout.source_size.is_none()

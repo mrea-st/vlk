@@ -1,4 +1,7 @@
-use super::{Ctx, Expr, Stmt, identity_output, pointer_function, precision, results, return_type};
+use super::{
+    Ctx, Expr, Stmt, identity_output, pointer_function, pointer_type, precision, results,
+    return_type,
+};
 use crate::render::interface::Interface;
 
 /// The expression that names the function a call reaches; `named_syscall`
@@ -32,8 +35,15 @@ fn callee_expression(call: &Stmt, named_syscall: Option<&str>, ctx: &Ctx<'_>) ->
         {
             vlk_types::types::sanitize(name)
         }
-        (Some(through), _) if pointer_function(call, ctx).is_some() => {
-            let text = super::super::render_value(through, ctx);
+        (Some(through), _) if let Some(function) = pointer_type(call, ctx) => {
+            // A word that holds the pointer is no function.
+            let printed = crate::render::expr::print_value_at(through, ctx, 64, false);
+            let text = if printed.is_pointer() {
+                super::super::render_value(through, ctx)
+            } else {
+                let pointer = vlk_types::types::CType::pointer_to(function.clone()).to_string();
+                super::super::conformed(through, printed, Some(&pointer), ctx)
+            };
             // A call binds tighter than any operator but a member's or an
             // element's access.
             if text.contains(char::is_whitespace)
@@ -139,6 +149,45 @@ struct ArgumentSite<'a> {
     callee: &'a str,
     position: usize,
     recovered: bool,
+    /// The callee reads none of its parameters, whose types only take what
+    /// its callers pass.
+    unread: bool,
+}
+
+/// Whether `value` names memory that reads as a string, with a length after it that reaches
+/// past the string's end: a literal would not hold all of it.
+fn longer_than_literal(value: &Expr, next: Option<&Expr>, ctx: &Ctx<'_>) -> bool {
+    let (Expr::Const(address), Some(Expr::Const(length))) = (value, next) else {
+        return false;
+    };
+    ctx.strings
+        .get(address)
+        .is_some_and(|text| *length > text.len() as u64 + 1)
+}
+
+/// The low byte of `value` for a `_Bool` parameter, where the value may have other bits set:
+/// several conventions leave those undefined, while C makes one of any nonzero value.
+fn truth_value(value: &Expr, ty: &vlk_types::types::CType, ctx: &Ctx<'_>) -> Option<String> {
+    let truth = matches!(ty, vlk_types::types::CType::Named(name)
+        if name.split_whitespace().any(|word| matches!(word, "_Bool" | "bool")))
+        && !ty.is_pointer();
+    if !truth || crate::render::int::value_width(value, ctx) <= 8 {
+        return None;
+    }
+    let printed = super::super::expr::print_value_at(value, ctx, 64, false);
+    if !printed.is_pointer() && printed.ty.bits <= 8 && !printed.ty.signed {
+        return None;
+    }
+    let low = match value {
+        Expr::Bin {
+            op: vlk_ir::ir::BinOp::And,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(mask) if mask & 0xff == 0xff) => lhs,
+        _ => value,
+    };
+    let low = Expr::bin(vlk_ir::ir::BinOp::And, low.clone(), Expr::constant(0xff));
+    Some(super::super::expr::print_value_at(&low, ctx, 64, false).text)
 }
 
 /// How `value` prints as the argument of a parameter of type `ty`; `None`
@@ -149,6 +198,11 @@ fn declared_argument(
     site: &ArgumentSite<'_>,
     ctx: &Ctx<'_>,
 ) -> Option<String> {
+    if !site.unread
+        && let Some(text) = truth_value(value, ty, ctx)
+    {
+        return Some(text);
+    }
     if site.recovered
         && let Some(precision) = precision(Some(ty))
     {
@@ -237,6 +291,9 @@ fn prototype_argument(
     if let Some(precision) = precision(Some(ty)) {
         return super::super::expr::float_operand(value, precision, ctx, 0, false);
     }
+    if let Some(text) = truth_value(value, ty, ctx) {
+        return text;
+    }
     let pointer = ty.is_pointer().then(|| ty.to_string());
     // A newly typed pointer need not refer to a null-terminated byte string, and
     // memory a library function takes untyped may extend beyond the terminator.
@@ -320,6 +377,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
             callee: &callee,
             position: 0,
             recovered: super::composites::recovered(signature, ctx.ir),
+            unread: false,
         };
         let scalar = |value: &Expr, ty: &vlk_types::types::CType| match precision(Some(ty)) {
             Some(precision) => super::super::expr::float_operand(value, precision, ctx, 0, false),
@@ -473,6 +531,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 callee: semantic_name.as_deref().unwrap_or(&callee),
                 position,
                 recovered,
+                unread: recovered && recovered_parameters.is_some(),
             };
             if let Some(argument) = declared_argument(value, ty, &site, ctx) {
                 *text = argument;
@@ -505,6 +564,18 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         for (text, value) in args.iter_mut().zip(values.iter().flatten()) {
             if let Some(whole) = extended_argument(value, text, *convention, ctx) {
                 *text = whole;
+            }
+        }
+    }
+    if through.is_none()
+        && let (Some(target), Some(values)) = (target, values)
+    {
+        for (position, (text, value)) in args.iter_mut().zip(values).enumerate() {
+            if ctx.ir.untyped_parameters.contains(&(*target, position))
+                && longer_than_literal(value, values.get(position + 1), ctx)
+            {
+                let address = super::super::expr::print_address(value, ctx);
+                *text = super::super::conformed(value, address, Some("const void *"), ctx);
             }
         }
     }

@@ -1,0 +1,462 @@
+//! The arguments of calls through pointers whose type the debug information
+//! declares, on the targets that pass a 64-bit value as two words.
+
+use std::collections::BTreeSet;
+
+use rustc_hash::FxHashMap;
+
+use crate::lift::pairs32;
+use crate::passes::frame_slots::{Stack, Step};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt};
+use vlk_loader::loader::Image;
+use vlk_loader::loader::dwarf::FunctionTypes;
+use vlk_types::types::{CType, CallKind, Convention};
+
+/// What a register or a word of the stack holds.
+#[derive(Clone, PartialEq)]
+enum Held {
+    /// The address this far from the stack pointer on entry.
+    Frame(i64),
+    Typed(CType),
+}
+
+#[derive(Clone, PartialEq)]
+struct State {
+    /// The stack pointer, from its value on entry.
+    frame: Option<i64>,
+    registers: FxHashMap<u16, Held>,
+    stack: FxHashMap<i64, Held>,
+    /// The words of the stack stored since the last call.
+    stored: BTreeSet<i64>,
+}
+
+impl State {
+    fn merge(&mut self, other: &Self) {
+        if self.frame != other.frame {
+            self.frame = None;
+        }
+        self.registers
+            .retain(|register, held| other.registers.get(register) == Some(held));
+        self.stack
+            .retain(|slot, held| other.stack.get(slot) == Some(held));
+        self.stored.retain(|slot| other.stored.contains(slot));
+    }
+
+    fn store(&mut self, address: Option<Held>, width: u8, value: Option<Held>) {
+        let Some(Held::Frame(slot)) = address else {
+            return;
+        };
+        let end = slot + i64::from(width);
+        self.stack.retain(|at, _| *at + 4 <= slot || *at >= end);
+        if width == 4
+            && let Some(value) = value
+        {
+            self.stack.insert(slot, value);
+        }
+        self.stored
+            .extend((slot..end).step_by(4).filter(|word| word + 4 <= end));
+    }
+}
+
+/// A call whose pointer has a declared type, by its block and position.
+struct Site {
+    block: usize,
+    position: usize,
+    function: CType,
+    convention: Convention,
+}
+
+struct Pointers<'a> {
+    ir: &'a FunctionIr,
+    types: &'a FunctionTypes,
+    stack: Stack,
+    /// The convention of a type that names none. Not every i386 compiler
+    /// records one that is not the default.
+    unnamed: Convention,
+    abi: vlk_base::target::FloatAbi,
+}
+
+fn unmasked(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if **rhs == Expr::Const(0xffff_ffff) => unmasked(lhs),
+        _ => expr,
+    }
+}
+
+impl Pointers<'_> {
+    fn entry(&self) -> State {
+        let mut state = State {
+            frame: Some(0),
+            registers: FxHashMap::default(),
+            stack: FxHashMap::default(),
+            stored: BTreeSet::new(),
+        };
+        let params: Option<Vec<CType>> = (!super::abi::has_aggregate(self.types))
+            .then(|| self.types.params.iter().map(|(_, ty)| ty.clone()).collect())
+            .flatten();
+        let places = params.and_then(|params| {
+            let places = pairs32::locations(
+                self.ir.isa,
+                self.ir.convention,
+                super::pairs32::named_float_abi(self.ir, self.types.variadic),
+                &params,
+            )?;
+            Some(params.into_iter().zip(places))
+        });
+        for (ty, (location, _)) in places.into_iter().flatten() {
+            match location {
+                pairs32::Location::Register(register) => {
+                    state.registers.insert(register, Held::Typed(ty));
+                }
+                pairs32::Location::Stack(offset) => {
+                    state.stack.insert(offset, Held::Typed(ty));
+                }
+                pairs32::Location::Split(..)
+                | pairs32::Location::Float(_)
+                | pairs32::Location::Leading(_) => {}
+            }
+        }
+        state
+    }
+
+    fn eval(&self, expr: &Expr, state: &State) -> Option<Held> {
+        match unmasked(expr) {
+            Expr::Reg { index, .. } if *index == self.stack.sp => state.frame.map(Held::Frame),
+            Expr::Reg {
+                index,
+                width: 32 | 64,
+            } => state.registers.get(index).cloned(),
+            Expr::Bin {
+                op: op @ (BinOp::Add | BinOp::Sub),
+                lhs,
+                rhs,
+            } => {
+                let Expr::Const(delta) = rhs.as_ref() else {
+                    return None;
+                };
+                // A sum is taken in 32 bits.
+                let delta = i64::from(*delta as u32 as i32);
+                match self.eval(lhs, state)? {
+                    Held::Frame(slot) if *op == BinOp::Add => Some(Held::Frame(slot + delta)),
+                    Held::Frame(slot) => Some(Held::Frame(slot - delta)),
+                    Held::Typed(_) => None,
+                }
+            }
+            Expr::Load { addr, width: 4, .. } => self.loaded(addr, state),
+            _ => None,
+        }
+    }
+
+    /// The word at `address`.
+    fn loaded(&self, address: &Expr, state: &State) -> Option<Held> {
+        if let Some(Held::Frame(slot)) = self.eval(address, state) {
+            return state.stack.get(&slot).cloned().or_else(|| {
+                let mut locals = self.types.locals.iter().filter(|local| {
+                    (local.slot..local.slot.saturating_add_unsigned(local.size)).contains(&slot)
+                });
+                let local = locals.next().filter(|_| locals.next().is_none())?;
+                self.part(&local.ty, Some(slot - local.slot))
+            });
+        }
+        if let Expr::Const(address) = unmasked(address) {
+            let (start, ty, _) = self.types.globals.iter().find(|(start, _, size)| {
+                address
+                    .checked_sub(*start)
+                    .is_some_and(|offset| offset < *size)
+            })?;
+            return self.part(ty, i64::try_from(address - start).ok());
+        }
+        let (pointed, offset) = self.pointed(address, state)?;
+        self.part(&pointed, offset)
+    }
+
+    /// What the address points into, with the offset where it is known.
+    fn pointed(&self, address: &Expr, state: &State) -> Option<(CType, Option<i64>)> {
+        let address = unmasked(address);
+        if let Some(Held::Typed(CType::Pointer(target))) = self.eval(address, state) {
+            return Some((*target, Some(0)));
+        }
+        let Expr::Bin {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } = address
+        else {
+            return None;
+        };
+        if let Expr::Const(delta) = rhs.as_ref() {
+            let delta = i64::from(*delta as u32 as i32);
+            let (target, offset) = self.pointed(lhs, state)?;
+            return Some((target, offset.map(|offset| offset + delta)));
+        }
+        let ((Some((target, _)), None) | (None, Some((target, _)))) =
+            (self.pointed(lhs, state), self.pointed(rhs, state))
+        else {
+            return None;
+        };
+        Some((target, None))
+    }
+
+    /// The pointer `offset` bytes into an object of type `ty`, or into an
+    /// array of them. An unknown offset is a multiple of the element.
+    fn part(&self, ty: &CType, offset: Option<i64>) -> Option<Held> {
+        match ty {
+            CType::Pointer(_) => offset
+                .is_none_or(|offset| offset % 4 == 0)
+                .then(|| Held::Typed(ty.clone())),
+            CType::Array(element) => match element.as_ref() {
+                CType::Pointer(_) => self.part(element, offset),
+                _ => None,
+            },
+            CType::Named(name) => {
+                let structure = name.strip_prefix("struct ")?.trim();
+                let offset = offset?;
+                self.types
+                    .members
+                    .iter()
+                    .chain(&self.types.embedded_members)
+                    .find(|member| member.structure == structure && member.offset == offset)
+                    .filter(|member| member.ty.is_pointer())
+                    .map(|member| Held::Typed(member.ty.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The declared function `call` reaches, with the convention it is
+    /// called under and the bytes it removes from the stack.
+    fn declared(&self, call: &Stmt, state: &State) -> Option<(CType, Convention, u16)> {
+        let Stmt::Call {
+            target: None,
+            through: Some(through),
+            args: None,
+            kind,
+            ..
+        } = call
+        else {
+            return None;
+        };
+        let Some(Held::Typed(CType::Pointer(function))) = self.eval(through, state) else {
+            return None;
+        };
+        let CType::Function {
+            params,
+            ret,
+            variadic: false,
+            convention,
+        } = function.as_ref()
+        else {
+            return None;
+        };
+        if *convention != Convention::Cdecl {
+            let (_, removed) =
+                pairs32::declared_places(self.ir.isa, *convention, self.abi, params, ret)?;
+            return Some((*function.clone(), *convention, removed));
+        }
+        if *kind != CallKind::Invoke {
+            return None;
+        }
+        // The caller stores every argument the call takes on the stack.
+        let (places, removed) =
+            pairs32::declared_places(self.ir.isa, self.unnamed, self.abi, params, ret)?;
+        let stored = |offset: i64, pair: bool| {
+            let Some(frame) = state.frame else {
+                return false;
+            };
+            kind.stack_offset(self.ir.isa, self.unnamed, offset)
+                .is_some_and(|offset| {
+                    state.stored.contains(&(frame + offset))
+                        && (!pair || state.stored.contains(&(frame + offset + 4)))
+                })
+        };
+        places
+            .iter()
+            .all(|(location, pair)| match location {
+                pairs32::Location::Stack(offset) => stored(*offset, *pair),
+                pairs32::Location::Split(_, offset) => stored(*offset, false),
+                pairs32::Location::Register(_)
+                | pairs32::Location::Float(_)
+                | pairs32::Location::Leading(_) => true,
+            })
+            .then(|| (*function.clone(), self.unnamed, removed))
+    }
+
+    /// Follows `stmt`, and returns the declared function it calls.
+    fn step(&self, stmt: &Stmt, state: &mut State) -> Option<(CType, Convention)> {
+        match stmt {
+            Stmt::Assign { dest, value, .. } if dest.index == self.stack.sp => {
+                state.frame = match state.frame.map(|frame| self.stack.step(frame, value)) {
+                    Some(Step::Moves(frame)) => Some(frame),
+                    Some(Step::Unknown) => None,
+                    Some(Step::Other) | None => match self.eval(value, state) {
+                        Some(Held::Frame(frame)) => Some(frame),
+                        _ => None,
+                    },
+                };
+            }
+            Stmt::Assign { dest, value, .. } => {
+                match self.eval(value, state).filter(|_| dest.width >= 32) {
+                    Some(held) => state.registers.insert(dest.index, held),
+                    None => state.registers.remove(&dest.index),
+                };
+            }
+            Stmt::Store {
+                addr, value, width, ..
+            } => {
+                let (address, value) = (self.eval(addr, state), self.eval(value, state));
+                state.store(address, *width, value);
+            }
+            Stmt::Call { convention, .. } => {
+                let declared = self.declared(stmt, state);
+                if let (Some((_, _, removed)), Some(frame)) = (&declared, &mut state.frame) {
+                    *frame += i64::from(*removed);
+                }
+                for register in convention.clobbered() {
+                    state.registers.remove(register);
+                }
+                // The callee may change the words of its arguments.
+                for slot in std::mem::take(&mut state.stored) {
+                    state.stack.remove(&slot);
+                }
+                return declared.map(|(function, convention, _)| (function, convention));
+            }
+            _ => vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                state.registers.remove(&register);
+            }),
+        }
+        None
+    }
+
+    /// The calls through declared pointers, and whether the stack pointer is
+    /// back at its value on entry at every return.
+    fn sites(&self) -> (Vec<Site>, bool) {
+        let successors = vlk_ir::ir::cfg::block_successors(&self.ir.blocks);
+        let mut entries: Vec<Option<State>> = vec![None; self.ir.blocks.len()];
+        entries[0] = Some(self.entry());
+        let mut pending = BTreeSet::from([0]);
+        while let Some(block) = pending.pop_first() {
+            let Some(mut state) = entries[block].clone() else {
+                continue;
+            };
+            for stmt in &self.ir.blocks[block].stmts {
+                self.step(stmt, &mut state);
+            }
+            for &next in &successors[block] {
+                let merged = match &entries[next] {
+                    Some(entry) => {
+                        let mut merged = entry.clone();
+                        merged.merge(&state);
+                        merged
+                    }
+                    None => state.clone(),
+                };
+                if entries[next].as_ref() != Some(&merged) {
+                    entries[next] = Some(merged);
+                    pending.insert(next);
+                }
+            }
+        }
+        let mut sites = Vec::new();
+        let mut balanced = true;
+        for (block, entry) in entries.into_iter().enumerate() {
+            let Some(mut state) = entry else { continue };
+            for (position, stmt) in self.ir.blocks[block].stmts.iter().enumerate() {
+                if matches!(stmt, Stmt::Ret { .. }) {
+                    balanced &= state.frame == Some(0);
+                }
+                if let Some((function, convention)) = self.step(stmt, &mut state) {
+                    sites.push(Site {
+                        block,
+                        position,
+                        function,
+                        convention,
+                    });
+                }
+            }
+        }
+        (sites, balanced)
+    }
+}
+
+/// Gives each call through a pointer to a declared function its arguments,
+/// its result and the bytes the callee removes from the stack.
+pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<&FunctionTypes>) {
+    let Some(types) =
+        types.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.blocks.is_empty())
+    else {
+        return;
+    };
+    let through_pointer = |stmt: &Stmt| {
+        matches!(
+            stmt,
+            Stmt::Call {
+                through: Some(_),
+                args: None,
+                ..
+            }
+        )
+    };
+    if !ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .any(through_pointer)
+    {
+        return;
+    }
+    let abi = image.float_abi;
+    let under = |unnamed| {
+        Pointers {
+            ir,
+            types,
+            stack: Stack::of(ir),
+            unnamed,
+            abi,
+        }
+        .sites()
+    };
+    let named = |site: &Site| {
+        matches!(&site.function, CType::Function { convention, .. } if *convention == site.convention)
+            && site.convention != Convention::Cdecl
+    };
+    let i386 = ir.isa == Isa::I386;
+    let (mut sites, balanced) = under(if i386 {
+        Convention::Cdecl
+    } else {
+        ir.convention
+    });
+    if i386 && !balanced && !sites.iter().all(named) {
+        let (removed, balanced) = under(Convention::Stdcall);
+        if balanced {
+            sites = removed;
+        } else {
+            sites.retain(named);
+        }
+    }
+    let mut added = Vec::new();
+    for site in sites {
+        let CType::Function { params, ret, .. } = &site.function else {
+            continue;
+        };
+        let stmt = &mut ir.blocks[site.block].stmts[site.position];
+        let Some(after) = pairs32::declared_call(image, stmt, site.convention, abi, params, ret)
+        else {
+            continue;
+        };
+        if let Stmt::Call { at: Some(at), .. } = stmt {
+            ir.pointer_calls.insert(*at, site.function);
+        }
+        added.push((site.block, site.position + 1, after));
+    }
+    for (block, position, after) in added.into_iter().rev() {
+        ir.blocks[block].stmts.splice(position..position, after);
+    }
+}
+
+#[cfg(test)]
+mod tests;

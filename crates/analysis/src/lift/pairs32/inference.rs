@@ -5,7 +5,7 @@ use vlk_ir::ir::{BinOp, Cond, Expr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_program::program::pairs32::Declaration;
-use vlk_types::types::{CType, Precision};
+use vlk_types::types::{CType, Convention, Precision};
 
 pub(super) fn types(program: &Program, address: u64) -> Option<(Vec<CType>, CType)> {
     let Some(Declaration { params, ret, .. }) = declaration(program, address, 2) else {
@@ -39,16 +39,7 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
     if vlk_loader::loader::dwarf::function_types(image, address).is_some() {
         return None;
     }
-    if size > 0x20000
-        || !matches!(
-            crate::lift::convention_of(image, address),
-            vlk_types::types::Convention::Cdecl
-                | vlk_types::types::Convention::Aapcs32
-                | vlk_types::types::Convention::O32
-                | vlk_types::types::Convention::Ilp32
-                | vlk_types::types::Convention::PowerPc
-        )
-    {
+    if size > 0x20000 || !crate::lift::convention_of(image, address).splits_wide_arguments() {
         return None;
     }
     let key = (address, size, depth);
@@ -103,11 +94,14 @@ pub struct Value {
     /// Where a word loaded through an argument word or a computed value
     /// was: that word or value, and the offset from it.
     place: Option<(Base, i64)>,
+    /// The number of the low word this is, where it is computed from
+    /// argument words and constants.
+    number: Option<u32>,
     /// The argument words the address a word was loaded from is made of.
     address_inputs: u64,
 }
 
-/// The sum or difference of two registers' words.
+/// The sum or difference of two registers' words, or a register's negation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sum {
     op: BinOp,
@@ -146,7 +140,9 @@ impl Sum {
             _ => return None,
         };
         let register = |expr: &Expr| matches!(word_of(expr), Expr::Reg { .. });
-        (register(lhs) && register(rhs)).then(|| Self {
+        // A negation subtracts from zero.
+        let first = register(lhs) || op == BinOp::Sub && **lhs == Expr::Const(0);
+        (first && register(rhs)).then(|| Self {
             op,
             lhs: lhs.as_ref().clone(),
             rhs: rhs.clone(),
@@ -172,6 +168,16 @@ impl Sum {
 enum Base {
     Word(u32),
     Value(u32),
+    Number(u32),
+}
+
+/// What a value number stands for: values computed alike from the same
+/// words have the same number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Computed {
+    Word(u32),
+    Constant(u64),
+    Operation(BinOp, u32, u32),
 }
 
 impl Value {
@@ -228,6 +234,7 @@ impl Value {
             carry_of: self.carry_of.filter(|id| Some(*id) == other.carry_of),
             high_of: self.high_of.filter(|id| Some(*id) == other.high_of),
             place: self.place.filter(|place| Some(*place) == other.place),
+            number: self.number.filter(|number| Some(*number) == other.number),
             address_inputs: self.address_inputs | other.address_inputs,
         }
     }
@@ -331,6 +338,7 @@ struct CallEffects {
 
 struct Evidence {
     isa: Isa,
+    convention: Convention,
     high_first: bool,
     used: u64,
     reads: u64,
@@ -340,6 +348,9 @@ struct Evidence {
     carry_pairs: u64,
     /// The last id given to a sum or a product.
     values: u32,
+    /// The number of each computed value whose low 32 bits its operands'
+    /// low 32 bits give.
+    numbers: FxHashMap<Computed, u32>,
     /// The ids of the sums and differences of which only the carry out was
     /// computed so far.
     carried: FxHashSet<u32>,
@@ -394,7 +405,7 @@ impl Evidence {
                 (low, high)
             };
             let pairs = first.inputs & (second.inputs >> 1) & !(first.inputs >> 1);
-            let proven = pairs & super::pair_starts(self.isa);
+            let proven = pairs & super::pair_starts(self.isa, self.convention);
             self.pairs |= proven;
             return proven;
         }
@@ -441,6 +452,7 @@ impl Evidence {
                         let base = self.eval(base, state);
                         base.word
                             .map(Base::Word)
+                            .or(base.number.map(Base::Number))
                             .or(base.low_of.map(Base::Value))
                             .map(|base| (base, offset))
                     } else {
@@ -481,7 +493,7 @@ impl Evidence {
                         return Value::default();
                     }
                     let first = super::stack_first(self.isa);
-                    let registers = i64::from(super::register_words(self.isa));
+                    let registers = i64::from(super::register_words(self.convention));
                     if offset < first || offset - first >= 128 {
                         return Value::default();
                     }
@@ -568,6 +580,25 @@ impl Evidence {
         value
     }
 
+    /// The number of the low word of `left op right`.
+    fn number(&mut self, op: BinOp, left: Value, right: Value) -> Option<u32> {
+        if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl) {
+            return None;
+        }
+        let mut of = |computed| {
+            let next = self.numbers.len() as u32;
+            *self.numbers.entry(computed).or_insert(next)
+        };
+        let mut operand = |value: Value| {
+            value
+                .number
+                .or_else(|| value.word.map(|word| of(Computed::Word(word))))
+                .or_else(|| value.constant.map(|value| of(Computed::Constant(value))))
+        };
+        let (left, right) = (operand(left)?, operand(right)?);
+        Some(of(Computed::Operation(op, left, right)))
+    }
+
     /// The value an assignment of `value` gives `register`, held there from
     /// now on.
     fn assigned(&mut self, register: u16, value: &Expr, state: &mut State) -> Value {
@@ -647,7 +678,8 @@ impl Evidence {
         let abi = target.map_or(image.float_abi, |target| {
             crate::lift::soft_float::float_abi_at(image, target)
         });
-        let Some(locations) = super::locations(image.isa, abi, &params) else {
+        let Some(locations) = super::call_locations(image, *target, *convention, abi, &params)
+        else {
             return None;
         };
         let narrow = ret
@@ -661,7 +693,7 @@ impl Evidence {
                     state.registers.get(&register).copied().unwrap_or_default(),
                     state
                         .registers
-                        .get(&(register + 1))
+                        .get(&convention.register_after(register))
                         .copied()
                         .unwrap_or_default(),
                 ),
@@ -672,6 +704,7 @@ impl Evidence {
                     }
                     continue;
                 }
+                super::Location::Leading(_) => continue,
                 super::Location::Split(register, offset) => {
                     let Some(offset) = kind.stack_offset(image.isa, *convention, offset) else {
                         return None;
@@ -1030,6 +1063,11 @@ impl Evidence {
             product,
             high_of,
             place: left.place.filter(|_| word_mask),
+            number: if word_mask {
+                left.number
+            } else {
+                self.number(*op, left, right)
+            },
             address_inputs: if word_mask { left.address_inputs } else { 0 },
             carry_of: if keeps_carry { left.carry_of } else { None },
             inputs: left.inputs | right.inputs,
@@ -1093,8 +1131,10 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     {
         return None;
     }
+    let convention = crate::lift::convention_of(image, address);
     let mut evidence = Evidence {
         isa: image.isa,
+        convention,
         high_first: super::high_first(image),
         used: 0,
         reads: 0,
@@ -1102,6 +1142,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         parameter_pairs: 0,
         carry_pairs: 0,
         values: 0,
+        numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         floats: (image.isa == Isa::Arm32
             && crate::lift::soft_float::float_abi_at(image, address).in_registers(8))
@@ -1116,9 +1157,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             ..Value::default()
         },
     );
-    for index in 0..super::register_words(image.isa) {
+    for index in 0..super::register_words(convention) {
         entry.registers.insert(
-            super::argument_register(image.isa, index),
+            super::argument_register(convention, index),
             Value::input(u32::from(index)),
         );
     }
@@ -1296,7 +1337,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
                     // value loaded from the stack; words that arrived in
                     // registers may only have been left where they came.
                     let loaded = first.word.is_some_and(|word| {
-                        word >= u32::from(super::register_words(evidence.isa))
+                        word >= u32::from(super::register_words(evidence.convention))
                             && second.word == Some(word + 1)
                     }) || first.place.zip(second.place).is_some_and(
                         |(first, second)| {
@@ -1408,7 +1449,6 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     if let Some(floats) = evidence.floats.take()
         && let Some(declaration) = float_declaration(
             program,
-            address,
             &blocks,
             &evidence,
             &floats,
@@ -1427,7 +1467,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             &blocks,
             &[],
             image.isa,
-            crate::lift::convention_of(image, address),
+            convention,
             false,
             &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         );
@@ -1437,7 +1477,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         });
         // The words of the stack follow those of every register.
         let count = if stack > 0 {
-            usize::from(super::register_words(image.isa)) + stack
+            usize::from(super::register_words(convention)) + stack
         } else {
             signature.params.len()
         };
@@ -1447,7 +1487,19 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         evidence.used |= if count == 0 { 0 } else { (1 << count) - 1 };
         evidence.used |= evidence.reads;
     }
-    let words = 64 - evidence.used.leading_zeros();
+    let mut words = 64 - evidence.used.leading_zeros();
+    // An i386 callee that removes its arguments from the stack shows how
+    // many words they take, whether it reads them or not.
+    if image.isa == Isa::I386
+        && let Some(removed) =
+            crate::lift::callee_cleanup(image, address).filter(|bytes| *bytes > 0)
+    {
+        let taken = u32::from(super::register_words(convention)) + u32::from(removed).div_ceil(4);
+        if words > taken || taken > 16 {
+            return None;
+        }
+        words = taken;
+    }
     Some(Declaration {
         params: word_params(&evidence, words),
         ret,
@@ -1501,7 +1553,7 @@ fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
     let mut params = Vec::new();
     let mut index = 0;
     while index < words {
-        if super::pair_starts(evidence.isa) >> index & 1 == 0
+        if super::pair_starts(evidence.isa, evidence.convention) >> index & 1 == 0
             && evidence.reads & (1 << index) == 0
             && evidence.pairs & (1 << (index + 1)) != 0
         {
@@ -1568,7 +1620,6 @@ fn float_result(returns: &[Results], callers: (u8, u8)) -> Option<(Precision, u8
 /// the one [`float_result`] finds.
 fn float_declaration(
     program: &Program,
-    address: u64,
     blocks: &[vlk_ir::ir::Block],
     evidence: &Evidence,
     floats: &Floats,
@@ -1597,11 +1648,11 @@ fn float_declaration(
         if result.is_some() { &returning } else { blocks },
         &[],
         image.isa,
-        crate::lift::convention_of(image, address),
+        evidence.convention,
         false,
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
     );
-    let registers = super::register_words(image.isa);
+    let registers = super::register_words(evidence.convention);
     let read = signature.params.len().min(usize::from(registers));
     let used = evidence.used | evidence.reads | evidence.pairs | ((1 << read) - 1);
     // A word on the stack loaded into a float register is a float where the

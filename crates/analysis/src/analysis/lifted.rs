@@ -768,6 +768,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         landing_pads,
         pointer_values: Vec::new(),
         addresses: Default::default(),
+        numbers: Default::default(),
         saved_slots: Vec::new(),
         slot_types: Default::default(),
         frame_bottom: 0,
@@ -775,6 +776,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         entry_extensions: Default::default(),
         result_extensions: Default::default(),
         callee_signatures: Default::default(),
+        untyped_parameters: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
         callee_results: Default::default(),
@@ -796,6 +798,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     };
     ir.entry_extensions = super::extensions::entry(image, &ir);
     ir.result_extensions = super::extensions::results(image, &ir);
+    super::realigned::choose_alignment(&mut ir);
+    super::extensions::narrow_stack_reads(image, &mut ir);
     add_indirect_result_parameter(&mut ir);
     go_types::apply_runtime_signature(&mut ir, image);
     // Its callers take what a runtime function returns from its known

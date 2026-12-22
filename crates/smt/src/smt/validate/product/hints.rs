@@ -12,6 +12,22 @@ pub(super) fn key(application: &super::Application) -> crate::smt::validate::Dig
     super::solver::kept_key(&["hint", &format!("{:?}", application.key())])
 }
 
+/// What the key of the last hint of the applications recorded at this place is kept under:
+/// what else a check reads changes more often than the equations that prove it.
+pub(super) fn place(application: &super::Application) -> crate::smt::validate::Digest {
+    let starts = |blocks: &[vlk_ir::ir::Block]| {
+        let starts: Vec<u64> = blocks.iter().map(|block| block.start).collect();
+        format!("{starts:x?}")
+    };
+    super::solver::kept_key(&[
+        "place",
+        &application.tag,
+        application.site,
+        &starts(&application.before),
+        &starts(&application.after),
+    ])
+}
+
 /// The candidates each block is `proved` to start with: the names of those any block does,
 /// and for each block which of them it does, four to a hexadecimal digit.
 pub(super) fn written(candidates: &[Candidate], proved: &[BTreeSet<usize>]) -> String {

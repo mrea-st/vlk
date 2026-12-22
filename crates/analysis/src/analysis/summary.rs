@@ -1092,6 +1092,7 @@ fn merge(current: Summary, next: Summary) -> Summary {
         narrow_return: current.narrow_return && next.narrow_return,
         float_return: next.float_return,
         further_from: current.further_from.max(next.further_from),
+        float_positions: next.float_positions,
         clobbers: next.clobbers,
     }
 }
@@ -1169,6 +1170,7 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             .map_or(0, |precision| precision.bits() / 8),
         clobbers: None,
         further_from: 0,
+        float_positions: 0,
     }
 }
 
@@ -1228,13 +1230,14 @@ fn argument_count(
     registers: &[u16],
 ) -> usize {
     // Under o32 a float argument takes the place of general registers, and
-    // under n64 and ELF v2 each argument has its place in either kind, so
+    // under n64, ELF v2 and Windows x64 each argument has its place in either kind, so
     // the registers a call reads run up to the last one named.
     if matches!(
         convention,
         vlk_types::types::Convention::O32
             | vlk_types::types::Convention::N64
             | vlk_types::types::Convention::Elfv2
+            | vlk_types::types::Convention::Win64
     ) {
         return registers
             .iter()
@@ -1420,6 +1423,7 @@ fn compute(
         } else {
             0
         },
+        float_positions: 0,
     };
     (
         summary,

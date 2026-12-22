@@ -175,3 +175,70 @@ fn call_index_keeps_duplicate_addresses_for_compatibility_checks() {
     assert_eq!(index.addresses[&0x1000].len(), 2);
     assert_ne!(index.addresses[&0x1000][0], index.addresses[&0x1000][1]);
 }
+
+/// A copy of `int f(int, int)` named `name`, whose first parameter is in the
+/// first register on entry, and its second in the next where `both` is set
+/// and in no place otherwise.
+fn copy(name: &str, both: bool) -> super::FunctionTypes {
+    use super::testing::{abbreviations, patch, reference};
+    const HEADER: usize = 11;
+    let mut dies = vec![1, 0x0c, 0];
+    let int = dies.len();
+    dies.push(6);
+    dies.extend(b"int\0\x04\x05");
+    let origin = dies.len();
+    dies.extend([3, 1]);
+    let mut types = vec![reference(&mut dies)];
+    dies.push(1);
+    let mut parameters = Vec::new();
+    for _ in 0..2 {
+        parameters.push(dies.len());
+        dies.push(4);
+        types.push(reference(&mut dies));
+    }
+    dies.push(0);
+    dies.push(2);
+    dies.extend(0x1000u64.to_le_bytes());
+    let mut origins = vec![(reference(&mut dies), origin)];
+    for (register, parameter) in parameters.into_iter().enumerate() {
+        let placed = both || register == 0;
+        dies.push(if placed { 18 } else { 5 });
+        origins.push((reference(&mut dies), parameter));
+        if placed {
+            dies.extend([1, 0x50 + register as u8]);
+        }
+    }
+    dies.extend([0, 0]);
+    for (at, target) in types.into_iter().map(|at| (at, int)).chain(origins) {
+        patch(&mut dies, at, HEADER + target);
+    }
+    let mut image = image(&information(&dies), &abbreviations());
+    crate::loader::upsert(
+        &mut image.functions,
+        0x1000,
+        Some(name.to_owned()),
+        Some(4),
+        crate::loader::NameSource::Symtab,
+    );
+    super::function_types(&image, 0x1000).expect("the copy has types")
+}
+
+#[test]
+fn a_changed_copy_keeps_only_what_its_own_entry_shows() {
+    let int = vlk_types::types::CType::Named("int".to_owned());
+    let types = |copy: &super::FunctionTypes| -> Vec<_> {
+        copy.params.iter().map(|(_, ty)| ty.clone()).collect()
+    };
+    let same = copy("f", false);
+    assert_eq!(same.ret, Some(int.clone()));
+    assert_eq!(types(&same), [Some(int.clone()), Some(int.clone())]);
+    // It may return nothing, and does not say so.
+    let kept = copy("f.constprop.0", true);
+    assert_eq!(kept.ret, None);
+    assert_eq!(types(&kept), [Some(int.clone()), Some(int)]);
+    let changed = copy("f.isra.0", false);
+    assert_eq!(
+        (changed.ret.clone(), types(&changed)),
+        (None, vec![None, None])
+    );
+}

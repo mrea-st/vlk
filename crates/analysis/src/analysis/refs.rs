@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -459,6 +459,137 @@ fn relocated_constants(ir: &FunctionIr, program: &Program) -> FxHashSet<u64> {
         constants.remove(&number);
     }
     constants
+}
+
+/// The constants of `ir` that are numbers though a function is at that address, or a
+/// page an `AArch64` instruction could address: the instructions of the object hold or
+/// compute them, where no relocation puts an address.
+pub fn numbers(ir: &FunctionIr, program: &Program) -> Option<BTreeSet<u64>> {
+    let image = &program.image;
+    if !image.relocatable {
+        return None;
+    }
+    let pages = image.isa == vlk_base::target::Isa::AArch64;
+    let place = |value: u64| {
+        value != 0
+            && (image.functions.contains_key(&image.code_address(value))
+                || pages && value.is_multiple_of(0x1000))
+    };
+    let mut candidates = Vec::new();
+    for value in ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+    {
+        expr_constants(value, &place, &mut candidates);
+    }
+    if candidates.is_empty() {
+        return Some(BTreeSet::new());
+    }
+    let size = image
+        .functions
+        .get(&ir.addr)
+        .and_then(|function| function.size)
+        .unwrap_or(super::UNKNOWN_SIZE);
+    let Ok(blocks) = crate::lift::lift(program, ir.addr, size, &FxHashSet::default()) else {
+        return Some(BTreeSet::new());
+    };
+    let instructions: BTreeSet<u64> = blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(Stmt::origin)
+        .collect();
+    let mut numbers = Vec::new();
+    for block in &blocks {
+        let mut known = FxHashMap::default();
+        let mut origins: Vec<u64> = block.stmts.iter().filter_map(Stmt::origin).collect();
+        origins.dedup();
+        for at in origins {
+            let end = instructions
+                .range(at + 1..)
+                .next()
+                .copied()
+                .unwrap_or(ir.addr.saturating_add(size))
+                .min(at + LONGEST_INSTRUCTION);
+            follow_numbers(program, at, end, &mut known, &candidates, &mut numbers);
+        }
+    }
+    Some(numbers.into_iter().collect())
+}
+
+const LONGEST_INSTRUCTION: u64 = 16;
+
+/// Notes in `found` those of `candidates` the instruction from `at` to `end` holds or
+/// computes as numbers, and in `known` the numbers it leaves in registers. It is lifted
+/// alone at another address, where the addresses it forms from its own are others.
+fn follow_numbers(
+    program: &Program,
+    at: u64,
+    end: u64,
+    known: &mut FxHashMap<u16, u64>,
+    candidates: &[u64],
+    found: &mut Vec<u64>,
+) {
+    let image = &program.image;
+    let arm = image.isa == vlk_base::target::Isa::Arm32;
+    // ARM code is decoded by the mode its address is in, and says where it reads the
+    // program counter.
+    let moved = if arm { at } else { at + (1 << 24) };
+    let counters = if arm { [at + 4, at + 8] } else { [0, 0] };
+    let Some(Ok(blocks)) = image
+        .read_vaddr(at, end - at)
+        .map(|bytes| crate::lift::lift_written_for_execution(program, moved, bytes))
+    else {
+        known.clear();
+        return;
+    };
+    // It loads a constant from a word beside the code too.
+    let literal = arm
+        .then(|| crate::lift::arm32_literal_address(image, at))
+        .flatten();
+    let word = literal
+        .filter(|word| !image.relocated_fields.contains(word))
+        .and_then(|word| image.read_vaddr(word, 4))
+        .map(|bytes| image.value(bytes));
+    // A field may hold another operand of the instruction than the number.
+    let fields: Vec<Option<u64>> = image
+        .relocated_fields
+        .range(at..end)
+        .map(|field| image.relocated_addresses.get(field).copied())
+        .collect();
+    let number = |value: &u64| {
+        candidates.contains(value)
+            && fields.iter().all(|field| {
+                field.is_some_and(|address| {
+                    image.code_address(address) != image.code_address(*value)
+                })
+            })
+    };
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        let mut constants = Vec::new();
+        for value in stmt.operands() {
+            expr_constants(value, &|_| true, &mut constants);
+        }
+        let relative = counters.iter().any(|counter| constants.contains(counter));
+        let computed = match stmt {
+            Stmt::Assign { value, .. } if literal.is_none() && fields.is_empty() && !relative => {
+                vlk_ir::ir::semantics::evaluate(value, &|register| known.get(&register).copied())
+            }
+            Stmt::Assign { .. } => word,
+            _ => None,
+        };
+        if literal.is_none() && !relative {
+            found.extend(constants.into_iter().filter(number));
+        }
+        found.extend(computed.filter(number));
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            known.remove(&register);
+        });
+        if let (Stmt::Assign { dest, .. }, Some(value)) = (stmt, computed) {
+            known.insert(dest.index, value);
+        }
+    }
 }
 
 /// The address and text of a string the word at `addr` points to, up to

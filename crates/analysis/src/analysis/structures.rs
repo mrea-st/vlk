@@ -34,6 +34,7 @@ pub(crate) fn recover(ir: &mut FunctionIr) {
         ir.value_types.insert(variable, ty);
     }
     variable_structures(ir, &function, &mut structures, &declared_types);
+    declare_stack_parameters(ir);
     ir.slot_types.extend(declared);
     slot_structures(ir, &function, &mut structures);
     ir.structures.extend(structures);
@@ -1127,6 +1128,92 @@ fn declared_pointer_slots(ir: &FunctionIr) -> BTreeMap<i64, CType> {
         .collect()
 }
 
+/// The loads of a whole stack parameter that the function never writes, each with the
+/// place of the parameter.
+fn parameter_loads(ir: &FunctionIr) -> FxHashMap<&Expr, usize> {
+    fn addresses<'ir>(expr: &'ir Expr, out: &mut Vec<(&'ir Expr, u8)>) {
+        if let Expr::Load { addr, width, .. } = expr {
+            out.push((addr, *width));
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            addresses(child, out);
+        }
+    }
+    if ir.stack_params.is_empty() {
+        return FxHashMap::default();
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let offset = |addr| vlk_ir::ir::memory::sp_offset(addr, sp);
+    let mut loads = Vec::new();
+    let mut writes = Vec::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        for operand in stmt.operands() {
+            addresses(operand, &mut loads);
+        }
+        if let Stmt::Store { addr, width, .. } = stmt
+            && let Some(start) = offset(addr)
+        {
+            writes.push((start, start.saturating_add(i64::from(*width))));
+        }
+    }
+    loads
+        .into_iter()
+        .filter_map(|(addr, width)| {
+            let start = offset(addr)?;
+            let end = start.saturating_add(i64::from(width));
+            let at = ir
+                .stack_params
+                .iter()
+                .position(|param| param.offset == start && param.size == u64::from(width))?;
+            writes
+                .iter()
+                .all(|(from, to)| *to <= start || end <= *from)
+                .then_some((addr, at))
+        })
+        .collect()
+}
+
+/// Gives a stack parameter declared as no structure the type of the structure that a
+/// variable holding it points to.
+fn declare_stack_parameters(ir: &mut FunctionIr) {
+    let pointer = pointer_bytes(ir.isa);
+    let loads = parameter_loads(ir);
+    let mut found: BTreeMap<usize, Option<CType>> = BTreeMap::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let Stmt::Assign { dest, value, .. } = stmt
+            && let Expr::Load { addr, width, .. } = value
+            && *width == pointer
+            && let Some(at) = loads.get(&**addr)
+            && let Some(ty) = ir.value_types.get(&dest.index)
+            && ty.pointee_struct().is_some()
+        {
+            found
+                .entry(*at)
+                .and_modify(|known| {
+                    if known.as_ref() != Some(ty) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(ty.clone()));
+        }
+    }
+    for (at, ty) in found {
+        let param = &mut ir.stack_params[at];
+        let open = match &param.ty {
+            CType::Int { .. } => true,
+            CType::Pointer(target) => {
+                matches!(target.as_ref(), CType::Int { .. } | CType::Void)
+            }
+            _ => false,
+        };
+        if let Some(ty) = ty
+            && open
+        {
+            param.ty = ty;
+        }
+    }
+}
+
 /// Gives each variable that holds the pointer a slot the debug information declares
 /// as a pointer to a structure the slot's type, while the code still stores and
 /// loads the slot.
@@ -1323,6 +1410,7 @@ pub(crate) fn declare_scalar_pointers(ir: &mut FunctionIr, types: &BTreeMap<u16,
         ir,
         slots: &slots,
         frame: FrameSlots::of(ir),
+        parameters: parameter_loads(ir),
         variables: ir
             .value_types
             .iter()
@@ -1402,6 +1490,7 @@ struct DeclaredPointers<'ir> {
     ir: &'ir FunctionIr,
     slots: &'ir BTreeMap<i64, CType>,
     frame: FrameSlots,
+    parameters: FxHashMap<&'ir Expr, usize>,
     members: DeclaredMembers<'ir>,
     variables: FxHashMap<u16, PointerType>,
 }
@@ -1449,8 +1538,12 @@ impl<'ir> DeclaredPointers<'ir> {
         })
     }
 
-    /// The pointer held at `addr`, a declared slot or a member.
+    /// The pointer held at `addr`, a declared slot, a stack parameter or a member.
     fn memory(&self, addr: &Expr) -> Option<PointerType> {
+        if let Some(at) = self.parameters.get(addr) {
+            let ty = &self.ir.stack_params[*at].ty;
+            return self.members.defines(ty).then(|| Some(ty.clone()));
+        }
         match self.frame.places.get(addr) {
             Some(slot) => self.slots.get(slot).cloned().map(Some),
             None => self.member(addr, DeclaredMembers::pointer),
@@ -1576,6 +1669,7 @@ fn declared_variables(ir: &FunctionIr, slots: &BTreeMap<i64, CType>) -> FxHashMa
         ir,
         slots,
         frame: FrameSlots::of(ir),
+        parameters: parameter_loads(ir),
         members,
         variables: typed.clone(),
     };

@@ -177,7 +177,7 @@ pub fn entry_state(image: &Image) -> Vec<(u16, u64)> {
 
 /// The first core register of a logical parameter held in two
 /// registers: on ARM32 one of r0 to r3, on MIPS one of a0 to a3, on RV32
-/// one of a0 to a7, on PowerPC one of r3 to r10.
+/// one of a0 to a7, on PowerPC one of r3 to r10, on i386 eax or edx.
 #[must_use]
 pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Param) -> Option<u16> {
     let first = vlk_analysis::lift::pairs32::PARAMETER_BASE;
@@ -185,10 +185,13 @@ pub fn register_pair(ir: &vlk_ir::ir::FunctionIr, param: &vlk_types::types::Para
         Isa::Arm32 => first..first + 4,
         Isa::Mips32 => first + 2..first + 6,
         Isa::RiscV32 | Isa::PowerPc => first..first + 8,
+        Isa::I386 => first..first + 3,
         _ => return None,
     };
     let bits = vlk_analysis::lift::pairs32::passed_as(&param.ty, ir.float_abi);
-    if registers.contains(&param.index) && vlk_analysis::lift::pairs32::wide(&bits) {
+    let double =
+        ir.isa == Isa::Mips32 && bits.precision() == Some(vlk_types::types::Precision::Double);
+    if registers.contains(&param.index) && (double || vlk_analysis::lift::pairs32::wide(&bits)) {
         Some(param.index - first)
     } else {
         None
@@ -211,9 +214,16 @@ pub fn shared_float_register(
     (ir.isa == Isa::Arm32).then_some((D0 + single / 2, 32 * u32::from(single % 2)))
 }
 
-/// Joins the physical input words of an ARM32 logical integer parameter.
+/// Joins the physical input words of a logical integer parameter that begins
+/// in `register`.
 #[must_use]
-pub fn pair_input(register: u16, registers: &[(u16, u64)], seed: u64, high_first: bool) -> u64 {
+pub fn pair_input(
+    convention: vlk_types::types::Convention,
+    register: u16,
+    registers: &[(u16, u64)],
+    seed: u64,
+    high_first: bool,
+) -> u64 {
     let word = |index| {
         registers
             .iter()
@@ -224,7 +234,7 @@ pub fn pair_input(register: u16, registers: &[(u16, u64)], seed: u64, high_first
             )
             & 0xffff_ffff
     };
-    let second = register.checked_add(1).map_or(0, word);
+    let second = word(convention.register_after(register));
     if high_first {
         second | word(register) << 32
     } else {

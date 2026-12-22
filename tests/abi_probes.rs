@@ -158,62 +158,10 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a float returned on the x87 stack is lost",
     ),
     (
-        "floats",
-        &["mips32", "mips32be", "mips32r6"],
-        &["signature"],
-        "a declared double in two general registers is printed as two integers",
-    ),
-    (
-        "widened",
-        &[
-            "arm32", "thumb", "mips32", "mips32be", "mips32r6", "powerpc", "riscv32",
-        ],
-        &["stacked"],
-        "a short on the stack is read as the word it was passed in, by address",
-    ),
-    (
-        "i386 conventions",
-        &["i386"],
-        &["stdcall result", "fastcall result", "thiscall result"],
-        "the high half of a 64-bit result is lost",
-    ),
-    (
-        "float formats",
-        &["powerpc"],
-        &["mixed", "floats"],
-        "a call leaves out the floating-point arguments of its format",
-    ),
-    (
         "unread registers",
-        &["x86_64", "mips64", "mips64be", "mips64r6"],
-        &["call"],
-        "arguments on the stack take the places of registers the callee leaves unread",
-    ),
-    (
-        "spilled",
-        &[
-            "thumb", "aarch64", "riscv32", "riscv64", "mips32", "mips32be", "mips32r6", "mips64",
-            "mips64be", "mips64r6", "powerpc",
-        ],
-        &["calls"],
-        "a call leaves out an argument whose register is also stored to the frame",
-    ),
-    (
-        "spilled",
-        &["i386"],
-        &["calls"],
-        "a call passes a stack word nothing was stored to",
-    ),
-    (
-        "i386 conventions",
-        &["i386"],
-        &[
-            "cdecl pointer",
-            "stdcall pointer",
-            "fastcall pointer",
-            "thiscall pointer",
-        ],
-        "a call through a pointer leaves out its arguments",
+        &["x86_64"],
+        &["run"],
+        "the callee takes a structure on the stack, the call passes its words",
     ),
 ];
 
@@ -974,13 +922,24 @@ fn stack_arguments_follow_unread_registers() {
         let Some(mut binary) = build(target, "unread registers", &source, &flags, false) else {
             return Vec::new();
         };
-        let code = printed(&mut binary, "call");
-        let passed = code
-            .lines()
-            .filter(|line| !line.contains("last();"))
-            .find_map(|line| line.split_once("last("))
-            .is_some_and(|(_, call)| call.matches(", ").count() == 9);
-        vec![(target.name, "call", ensure(passed, &code))]
+        let code = ["last", "call"].map(|name| printed(&mut binary, name));
+        let run = check(
+            &scratch.join(format!("{}.c", target.name)),
+            "",
+            &code,
+            "int main(void) { return (int32_t)call(5) == 43 ? 0 : 1; }\n",
+        );
+        let mut outcomes = vec![(target.name, "run", run)];
+        // On x86-64 the code is also that of a structure passed by value.
+        if target.name != "x86_64" {
+            let passed = code[1]
+                .lines()
+                .filter(|line| !line.contains("last();"))
+                .find_map(|line| line.split_once("last("))
+                .is_some_and(|(_, call)| call.matches(", ").count() == 9);
+            outcomes.push((target.name, "call", ensure(passed, &code[1])));
+        }
+        outcomes
     });
     assert_only_known_fail("unread registers", outcomes.concat());
 }

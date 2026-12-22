@@ -35,6 +35,7 @@ mod solver;
 mod store_order;
 #[cfg(test)]
 mod tests;
+mod undefined;
 
 use candidates::{candidates, read};
 use horn::horn;
@@ -141,6 +142,10 @@ pub struct Application {
     /// The slots of the private frame the blocks read and write as registers, which
     /// [`slots::separated`] gives; none in an application as a pass made it.
     pub separated: Option<slots::Separated>,
+    /// The removal of the callee saves and overwritten stores the rewritten side lacks from
+    /// the function the pass was given, where `before` is what it leaves, as [`thinned`]
+    /// gives it.
+    pub first: Option<Box<Application>>,
 }
 
 impl Application {
@@ -192,6 +197,7 @@ impl Application {
             spills,
             unreached,
             separated,
+            first,
         } = self;
         let mut hashing = Hashing(sha2::Sha256::new());
         // Debug output escapes line breaks inside values, so each field ends
@@ -221,6 +227,9 @@ impl Application {
         if !unreached.is_empty() {
             writeln!(hashing, "unreached {unreached:?}").expect("hashing does not fail");
         }
+        if let Some(first) = first {
+            writeln!(hashing, "first {:?}", first.key()).expect("hashing does not fail");
+        }
         hashing.0.finalize().into()
     }
 
@@ -241,6 +250,20 @@ impl Application {
             })
         };
         let mut assumptions = Vec::new();
+        if self.site == "passes::signature::standard_main" {
+            assumptions.push("main takes and returns what the C standard gives it");
+        }
+        if !self.variable_arguments().is_empty() {
+            assumptions.push("no variable argument lies in the list it is read through");
+        }
+        if let (Some((_, taken)), Some(promised)) =
+            (self.entry_alignment, self.convention.entry_alignment())
+            && taken.modulus > promised.modulus
+        {
+            assumptions.push(
+                "a function that rounds its stack pointer works the same from any alignment on entry",
+            );
+        }
         if calling(&self.narrow_results) {
             assumptions.push("a callee's summary: it returns a 32-bit value");
         }
@@ -266,11 +289,19 @@ impl Application {
         if dead_stores::assumes_unaddressable_saves(self) {
             assumptions.push(dead_stores::UNADDRESSABLE_SAVES);
         }
+        if dead_stores::assumes_unpassed_saves(self) {
+            assumptions.push(dead_stores::UNPASSED_SAVES);
+        }
         if dead_stores::assumes_meaningless_scratch(self) {
             assumptions.push(dead_stores::MEANINGLESS_SCRATCH);
         }
         if self.private_frame.is_some() && !calls.is_empty() {
             assumptions.push("a callee writes the caller's frame only up to its stack arguments");
+        }
+        for assumption in self.first.iter().flat_map(|first| first.assumptions()) {
+            if !assumptions.contains(&assumption) {
+                assumptions.push(assumption);
+            }
         }
         assumptions
     }
@@ -329,6 +360,22 @@ fn extended(value: &str, extension: vlk_types::types::Extension) -> String {
 }
 
 impl Application {
+    /// The registers that recovering `va_arg` gives the rewritten side for the arguments it
+    /// reads: those the original has nowhere.
+    fn variable_arguments(&self) -> BTreeSet<u16> {
+        if self.site != "passes::va_list::recover" {
+            return BTreeSet::new();
+        }
+        let assigned = |blocks: &[Block]| -> BTreeSet<u16> {
+            blocks
+                .iter()
+                .flat_map(|block| &block.stmts)
+                .flat_map(vlk_ir::ir::visit::statement_writes)
+                .collect()
+        };
+        &assigned(&self.after) - &assigned(&self.before)
+    }
+
     fn pointer_bits(&self) -> u32 {
         if self.narrow_stack.is_some() { 32 } else { 64 }
     }
@@ -396,6 +443,7 @@ pub fn private_frame(
 }
 
 pub use block_sets::paired;
+pub use dead_stores::thinned;
 pub use facts::scratch_reads;
 
 /// An application the time runs out on is undecided unless proved or refuted by then: a
@@ -462,13 +510,32 @@ fn check_reading(
     if let Some(reason) = application.unmodeled {
         return Verdict::Unchecked(reason);
     }
+    if let Some(first) = &application.first {
+        match dead_stores::check(first) {
+            Some(Ok(())) => {}
+            Some(Err(reason)) => return Verdict::Unchecked(reason),
+            None => {
+                return Verdict::Unchecked(
+                    "more than dead stores was removed before the other changes",
+                );
+            }
+        }
+    }
     // What the walk over removed stores does not show is for the solver, which keeps each
     // side's private frame apart where it can; where it cannot either, the walk says why.
     let walked = dead_stores::check(application);
     if let Some(Ok(())) = walked {
         return Verdict::Proved;
     }
-    match (solved(application, solver, rlimit, bounded_rlimit), walked) {
+    let assigned = undefined::assigned(application);
+    let read = assigned.as_ref().unwrap_or(application);
+    let verdict = match solved(read, solver, rlimit, bounded_rlimit) {
+        // The rewrite may have chosen a value for the undefined one, which the
+        // comparison does not follow.
+        Verdict::NotProved { .. } if assigned.is_some() => Verdict::Unchecked(undefined::HANDED_ON),
+        verdict => verdict,
+    };
+    match (verdict, walked) {
         (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
         (verdict, _) => verdict,
     }
@@ -514,22 +581,25 @@ fn check_models(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
-    let key = solver.keeps().then(|| hints::key(application));
-    if let Some(key) = &key
+    let keys = solver
+        .keeps()
+        .then(|| (hints::key(application), hints::place(application)));
+    if let Some((key, place)) = &keys
         && !solver.exact
-        && let Some(hint) = solver.recalled_hint(key)
+        && let Some(hint) = solver.recalled_hint(key, place)
         && proved_by(&hint, application, solver, rlimit, bounded_rlimit).is_some()
     {
+        solver.keep_hint(key, place, &hint);
         return Verdict::Proved;
     }
     let (verdict, model) = check_each_model(application, solver, rlimit, bounded_rlimit);
-    if let Some(key) = &key
+    if let Some((key, place)) = &keys
         && matches!(verdict, Verdict::Proved)
         && let Some(proof) = solver.proof.take()
         // One round that breaks no equation is all a hint could save.
         && solver.stats.rounds > 1
     {
-        solver.keep_hint(key, &format!("{} {proof}", model as u8));
+        solver.keep_hint(key, place, &format!("{} {proof}", model as u8));
     }
     verdict
 }

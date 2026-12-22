@@ -1,4 +1,4 @@
-use super::{CType, FunctionIr, FxHashMap, declaration, naming};
+use super::{CType, FunctionIr, FxHashMap, layouts, naming};
 
 /// Removes each structure definition nothing else in `out` names, and
 /// sets the others apart as sections.
@@ -29,6 +29,13 @@ pub fn structure_definition(
     let mut members = Vec::new();
     let mut end = 0;
     let cells = vlk_types::types::unions::cells(&structure.fields, pointer);
+    let places: Vec<(u64, u64)> = cells
+        .iter()
+        .map(|(offset, _, fields)| match fields.as_slice() {
+            [(_, CType::Array(element))] => (*offset, element_alignment(element, known, pointer)),
+            fields => (*offset, cell_alignment(fields, pointer)),
+        })
+        .collect();
     for (offset, size, fields) in &cells {
         let (offset, size) = (*offset, *size);
         if offset > end {
@@ -37,23 +44,24 @@ pub fn structure_definition(
         let name = format!("f_{offset:x}");
         match fields.as_slice() {
             [(_, CType::Array(element))] => {
-                let stride = element_size(element, known).unwrap_or(1);
+                let stride = element_size(element, known, pointer).unwrap_or(1);
                 match vlk_analysis::analysis::extent(structure, offset, stride) {
                     Some(count) => {
-                        members.push(format!(
-                            "{};",
-                            declaration(element, &format!("{name}[{count}]"))
+                        members.push(layouts::member(
+                            element,
+                            &format!("{name}[{count}]"),
+                            pointer,
                         ));
                         end = offset.saturating_add(stride * count);
                     }
                     None => {
-                        members.push(format!("{};", declaration(element, &format!("{name}[]"))));
+                        members.push(layouts::member(element, &format!("{name}[]"), pointer));
                         end = offset;
                     }
                 }
                 continue;
             }
-            [(_, ty)] => members.push(format!("{};", declaration(ty, &name))),
+            [(_, ty)] => members.push(layouts::member(ty, &name, pointer)),
             _ => members.push(format!(
                 "union {{ {} }} {name};",
                 vlk_types::types::unions::members(
@@ -70,11 +78,45 @@ pub fn structure_definition(
     {
         members.push(format!("uint8_t gap_0x{end:x}[0x{:x}];", size - end));
     }
-    defined(&format!("struct {}", structure.name), &members)
+    let packed = layouts::misplaced(&places, structure.size);
+    defined(&format!("struct {}", structure.name), &members, packed)
+}
+
+fn cell_alignment(fields: &[(u64, CType)], pointer: u8) -> u64 {
+    fields
+        .iter()
+        .map(|(_, ty)| layouts::scalar_alignment(ty, pointer))
+        .max()
+        .unwrap_or(1)
+}
+
+fn element_alignment(element: &CType, known: &[vlk_types::types::Structure], pointer: u8) -> u64 {
+    let CType::Named(name) = element else {
+        return layouts::scalar_alignment(element, pointer);
+    };
+    let Some(structure) = name
+        .strip_prefix("struct ")
+        .and_then(|name| known.iter().find(|structure| structure.name == name))
+    else {
+        return layouts::scalar_alignment(element, pointer);
+    };
+    let places: Vec<(u64, u64)> = vlk_types::types::unions::cells(&structure.fields, pointer)
+        .iter()
+        .filter(|(_, _, fields)| !matches!(fields.as_slice(), [(_, CType::Array(_))]))
+        .map(|(offset, _, fields)| (*offset, cell_alignment(fields, pointer)))
+        .collect();
+    if layouts::misplaced(&places, structure.size) {
+        return 1;
+    }
+    places.iter().map(|(_, align)| *align).max().unwrap_or(1)
 }
 
 /// The size of an element of an array inside a recovered structure.
-pub fn element_size(element: &CType, known: &[vlk_types::types::Structure]) -> Option<u64> {
+pub fn element_size(
+    element: &CType,
+    known: &[vlk_types::types::Structure],
+    pointer: u8,
+) -> Option<u64> {
     match element {
         CType::Named(name) => {
             let name = name.strip_prefix("struct ")?;
@@ -83,7 +125,7 @@ pub fn element_size(element: &CType, known: &[vlk_types::types::Structure]) -> O
                 .find(|structure| structure.name == name)
                 .and_then(|structure| structure.size)
         }
-        CType::Pointer(_) => Some(8),
+        CType::Pointer(_) => Some(u64::from(pointer)),
         other => other.integer().map(|(bits, _)| u64::from(bits / 8)),
     }
 }
@@ -102,8 +144,13 @@ pub(super) fn union_views(start: u64, fields: &[(u64, CType)]) -> Vec<(i64, u8, 
         .collect()
 }
 
-pub(super) fn defined(name: &str, members: &[String]) -> String {
-    let line = format!("{name} {{ {} }};", members.join(" "));
+pub(super) fn defined(name: &str, members: &[String], packed: bool) -> String {
+    let end = if packed {
+        super::super::prelude::PACKED_END
+    } else {
+        "};"
+    };
+    let line = format!("{name} {{ {} {end}", members.join(" "));
     if line.len() <= MAX_INLINE_STRUCTURE_LENGTH {
         return format!("{line}\n");
     }
@@ -111,7 +158,7 @@ pub(super) fn defined(name: &str, members: &[String]) -> String {
     for member in members {
         text.push_str(&format!("    {member}\n"));
     }
-    format!("{text}}};\n")
+    format!("{text}{end}\n")
 }
 
 /// The definitions from the debug info that the printed code needs to
@@ -213,11 +260,19 @@ pub(super) fn debug_definitions(
     }
     forwards.sort();
     forwards.dedup();
+    let layouts = layouts::Layouts {
+        definitions: &ir.definitions,
+        members: (ir.members.iter())
+            .chain(&ir.embedded_members)
+            .chain(&ir.union_members)
+            .collect(),
+        pointer: vlk_arch::arch::pointer_bytes(ir.isa),
+    };
     let declarations: String = ordered
         .iter()
         .filter(|definition| !user_definitions.contains(&definition.name))
         .map(|definition| {
-            let mut members = definition.members.clone();
+            let (mut members, packed) = layouts.declared(definition);
             if let Some(alignment) = definition.alignment
                 && alignment.is_power_of_two()
                 && !definition.compatible_profiles.is_empty()
@@ -225,7 +280,7 @@ pub(super) fn debug_definitions(
             {
                 *first = format!("__attribute__((aligned({alignment}))) {first}");
             }
-            let text = defined(&definition.name, &members);
+            let text = defined(&definition.name, &members, packed);
             if definition.name.starts_with("struct go_")
                 || vlk_prototypes::prototypes::is_library_record(definition)
                 || code.contains("; /* address: 0x")

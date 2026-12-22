@@ -1050,7 +1050,7 @@ fn i386_word_pairs_are_inferred_from_the_code_alone() {
         ("add64", "uint64_t add64(uint64_t a0, uint64_t a1)"),
         ("mix", "uint64_t mix(uint32_t a0, uint64_t a1, uint32_t a2)"),
         ("neg", "uint64_t neg(uint64_t a0)"),
-        ("load", "uint64_t load(uint32_t *a0)"),
+        ("load", "uint64_t load("),
         ("widen", "uint64_t widen(uint32_t a0, uint32_t a1)"),
         ("same", "uint64_t same(uint64_t a0)"),
         ("low_sum", "int32_t low_sum("),

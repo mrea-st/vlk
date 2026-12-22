@@ -358,6 +358,7 @@ impl CType {
                     Convention::Stdcall => "__attribute__((stdcall)) ",
                     Convention::Fastcall => "__attribute__((fastcall)) ",
                     Convention::Thiscall => "__attribute__((thiscall)) ",
+                    Convention::Regparm => "__attribute__((regparm(3))) ",
                     Convention::Win64 => "__attribute__((ms_abi)) ",
                     _ => "",
                 };

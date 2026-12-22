@@ -110,6 +110,22 @@ fn the_32_bit_abis_extend_bytes_and_halfwords_both_ways() {
     }
 }
 
+/// The registers of a pair are two of those that pass arguments, in order.
+#[test]
+fn the_register_after_an_argument_register_passes_the_next_word() {
+    for convention in [
+        Convention::Aapcs32,
+        Convention::O32,
+        Convention::Ilp32,
+        Convention::PowerPc,
+        Convention::Regparm,
+    ] {
+        for pair in convention.arguments().windows(2) {
+            assert_eq!(convention.register_after(pair[0]), pair[1]);
+        }
+    }
+}
+
 /// The o32 supplement has the caller promote bytes and halfwords, and
 /// says nothing of the bits above a narrow result.
 #[test]
@@ -339,4 +355,20 @@ fn go_s_write_barrier_returns_its_buffer_where_the_isa_puts_it() {
     assert!(Convention::GoWriteBarrierArm64.clobbers_register(None, 27));
     assert!(!Convention::GoWriteBarrierArm64.clobbers_register(None, 11));
     assert!(!Convention::GoArm64.go_write_barrier());
+}
+
+/// The i386 System V ABI leaves the bits above a narrow argument undefined,
+/// and the 32-bit Arm ABI does not.
+#[test]
+fn a_narrow_stack_slot_extends_its_value_whatever_the_abi_says() {
+    for convention in [Convention::Cdecl, Convention::Stdcall, Convention::Aapcs32] {
+        let slot = |ty: &str| convention.slot_extension(&named(ty), 32, Format::Elf);
+        assert_eq!(slot("short"), extended(16, 32, true), "{convention:?}");
+        assert_eq!(
+            slot("unsigned char"),
+            extended(8, 32, false),
+            "{convention:?}"
+        );
+        assert_eq!(slot("int"), None, "{convention:?}");
+    }
 }

@@ -125,6 +125,7 @@ fn whole_verdict(
             unset_on_entry: BTreeSet::new(),
             spills: None,
             unreached: BTreeSet::new(),
+            first: None,
         },
         50_000_000,
         1_000_000_000,
@@ -483,6 +484,14 @@ fn reordered_blocks_go_to_the_whole_check() {
 /// The whole-function application `applied` makes of a pass that turned
 /// `before` into `after`.
 fn whole_application(before: FunctionIr, after: &FunctionIr) -> product::Application {
+    application_of("test", before, after)
+}
+
+fn application_of(
+    site: &'static str,
+    before: FunctionIr,
+    after: &FunctionIr,
+) -> product::Application {
     let _serial = SERIAL.lock().expect("serial validation tests");
     let taken = std::sync::Arc::new(Mutex::new(Vec::new()));
     let sink = std::sync::Arc::clone(&taken);
@@ -494,7 +503,7 @@ fn whole_application(before: FunctionIr, after: &FunctionIr) -> product::Applica
         },
     );
     applied(
-        "test",
+        site,
         0,
         before,
         after,
@@ -576,6 +585,45 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     let application = whole_application(before, &after);
     assert_eq!(application.unmodeled, None);
     assert_eq!(application.entry_pairs.get(&pair), Some(&(0, 1)));
+}
+
+#[test]
+fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let (eax, ecx, edx) = (0, 1, 2);
+    let checked = |first: u16, low: u16, high: u16| {
+        let pair = vlk_ir::ir::PARAMETER_BASE + first;
+        let mut before = returning(Expr::reg(pair, 64));
+        before.isa = vlk_base::target::Isa::I386;
+        before.convention = vlk_types::types::Convention::Regparm;
+        before.params.push(vlk_types::types::Param {
+            index: pair,
+            name: "a".to_owned(),
+            ty: vlk_types::types::CType::U64,
+        });
+        let mut after = before.clone();
+        after.blocks[0].stmts[0] = Stmt::Ret {
+            at: None,
+            value: raw_bin(
+                BinOp::Or,
+                raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::Const(32)),
+                raw_bin(BinOp::And, Expr::reg(low, 64), Expr::Const(0xffff_ffff)),
+            ),
+        };
+        let application = whole_application(before, &after);
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(checked(eax, eax, edx), product::Verdict::Proved);
+    assert_eq!(checked(edx, edx, ecx), product::Verdict::Proved);
+    for (first, low, high) in [(eax, eax, ecx), (eax, edx, eax), (edx, edx, eax)] {
+        let verdict = checked(first, low, high);
+        assert!(
+            matches!(verdict, product::Verdict::NotProved { .. }),
+            "{verdict:?}"
+        );
+    }
 }
 
 #[test]
@@ -705,6 +753,82 @@ fn list_store(addr: Expr, value: Expr, width: u8) -> Stmt {
         addr,
         value,
         width,
+    }
+}
+
+#[test]
+fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
+    if !crate::smt::z3_available("va_arg validation") {
+        return;
+    }
+    use vlk_ir::ir::va_list::{Arg, Layout};
+    let (cursor, argument) = (vlk_ir::ir::VARIABLE_BASE + 1, vlk_ir::ir::VARIABLE_BASE + 9);
+    let slot = || raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(-24_i64 as u64));
+    let past = |by: u64| raw_bin(BinOp::Add, Expr::reg(cursor, 64), Expr::Const(by));
+    let ret = |index| Stmt::Ret {
+        at: None,
+        value: Expr::reg(index, 64),
+    };
+    // The list's address is handed out, so an address read from memory may be the list's.
+    let handed_out = || list_store(Expr::reg(7, 64), slot(), 8);
+    // The argument is read before the list moves past it; `va_arg` moves the list first.
+    let original = |read: Expr, step: u64| {
+        FunctionIr::single_block(
+            vlk_base::target::Isa::X86_64,
+            vec![
+                handed_out(),
+                assign(cursor, 64, list_load(slot(), 8)),
+                assign(0, 64, list_load(read, 8)),
+                list_store(slot(), past(step), 8),
+                ret(0),
+            ],
+        )
+    };
+    let recovered = FunctionIr::single_block(
+        vlk_base::target::Isa::X86_64,
+        vec![
+            handed_out(),
+            Stmt::Machine {
+                at: None,
+                instruction: vlk_ir::ir::MachineInstruction::VaArg(Arg {
+                    layout: Layout::Pointer { word: 8 },
+                    float: false,
+                    width: 8,
+                    signed: false,
+                }),
+                inputs: vec![slot()],
+                outputs: vec![RegRef {
+                    index: argument,
+                    width: 64,
+                }],
+            },
+            ret(argument),
+        ],
+    );
+    let checked = |site, original| {
+        let application = application_of(site, original, &recovered);
+        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+        let assumed = application
+            .assumptions()
+            .contains(&"no variable argument lies in the list it is read through");
+        (verdict, assumed)
+    };
+    let site = "passes::va_list::recover";
+    assert_eq!(
+        checked(site, original(past(0), 8)),
+        (product::Verdict::Proved, true)
+    );
+    for (site, original) in [
+        ("test", original(past(0), 8)),
+        (site, original(past(8), 8)),
+        (site, original(past(0), 16)),
+        (site, original(slot(), 8)),
+    ] {
+        let (verdict, _) = checked(site, original);
+        assert!(
+            matches!(verdict, product::Verdict::NotProved { .. }),
+            "{verdict:?}"
+        );
     }
 }
 
@@ -890,7 +1014,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         0x40,
         &[
             step("passes::copies::drop_self_copies", 0, 1),
-            step("passes::signature::standard_main", 1, 2),
+            step("passes::signature::call_pointer_types", 1, 2),
             step("passes::read_once::fold_values_read_once", 3, 4),
         ],
     );
@@ -912,11 +1036,366 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
         recorded.skipped
     );
     assert!(recorded.skipped.contains_key(&(
-        "passes::signature::standard_main",
-        "the parameters' relation to the entry state is not stated".to_owned()
+        "passes::signature::call_pointer_types",
+        "the declarations of the called functions changed".to_owned()
     )));
     assert!(recorded.skipped.contains_key(&(
         vlk_analysis::passes::UNREPORTED,
         "rewritten to print outside a reported pass".to_owned()
     )));
+}
+
+/// A 32-bit ARM function that saves r4, keeps a parameter in its frame and hands the
+/// parameter's address out, then returns what the frame holds and restores r4.
+fn saving() -> FunctionIr {
+    let sp = |past: i64| {
+        let sp = Expr::reg(13, 64);
+        raw_bin(BinOp::Add, sp, Expr::Const(past as u64))
+    };
+    let store = |addr: Expr, value: Expr| Stmt::Store {
+        at: None,
+        addr,
+        value,
+        width: 4,
+    };
+    let load = |addr: Expr| Expr::Load {
+        addr: Box::new(addr),
+        width: 4,
+        signed: false,
+    };
+    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::Const(0xffff_ffff));
+    FunctionIr::single_block(
+        vlk_base::target::Isa::Arm32,
+        vec![
+            assign(13, 64, sp(-16)),
+            store(sp(12), Expr::reg(4, 64)),
+            assign(
+                4,
+                64,
+                low(raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::Const(1))),
+            ),
+            store(sp(4), Expr::reg(4, 64)),
+            store(Expr::Const(0x3000), low(sp(4))),
+            store(load(Expr::Const(0x3004)), Expr::reg(4, 64)),
+            assign(0, 64, load(sp(4))),
+            assign(4, 64, low(load(sp(12)))),
+            assign(13, 64, sp(16)),
+            Stmt::Ret {
+                at: None,
+                value: Expr::reg(0, 64),
+            },
+        ],
+    )
+}
+
+#[test]
+fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let before = saving();
+    let mut settled = before.clone();
+    vlk_analysis::passes::frame_slots::settle(&mut settled);
+    let saves = |ir: &FunctionIr| {
+        let stmts = &ir.blocks[0].stmts;
+        let stores = stmts
+            .iter()
+            .filter(|stmt| matches!(stmt, Stmt::Store { .. }));
+        stores.count()
+    };
+    assert_eq!(saves(&before), 4);
+    assert_eq!(saves(&settled), 3, "{:?}", settled.blocks);
+    let verdict = |before: &FunctionIr, after: &FunctionIr| {
+        let application = whole_application(before.clone(), after);
+        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+        (application, verdict)
+    };
+    let (application, proved) = verdict(&before, &settled);
+    assert!(application.first.is_some());
+    assert_eq!(proved, product::Verdict::Proved);
+    assert!(
+        application
+            .assumptions()
+            .iter()
+            .any(|assumption| assumption.starts_with("callee-save slots are not addressable"))
+    );
+    let whole = product::Application {
+        first: None,
+        ..application.clone()
+    };
+    assert_ne!(application.key(), whole.key());
+
+    // The other changes are held to the original's meaning.
+    for (index, stmt) in settled.blocks[0].stmts.iter().enumerate() {
+        let mut wrong = settled.clone();
+        match &mut wrong.blocks[0].stmts[index] {
+            Stmt::Store { value, .. } | Stmt::Ret { value, .. } => {
+                *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(4));
+            }
+            _ => continue,
+        }
+        let (_, found) = verdict(&before, &wrong);
+        assert!(
+            matches!(found, product::Verdict::NotProved { .. }),
+            "{stmt:?}: {found:?}"
+        );
+        if matches!(stmt, Stmt::Store { .. }) {
+            let mut dropped = settled.clone();
+            dropped.blocks[0].stmts.remove(index);
+            let (_, found) = verdict(&before, &dropped);
+            assert_ne!(found, product::Verdict::Proved, "without {stmt:?}");
+        }
+    }
+
+    // What is no save, or is read before the reload, may not go with them.
+    let changed = |index: usize, stmt: Stmt| {
+        let mut before = before.clone();
+        before.blocks[0].stmts[index] = stmt;
+        verdict(&before, &settled).1
+    };
+    let slot = |past: u64| Expr::Load {
+        addr: Box::new(raw_bin(
+            BinOp::And,
+            raw_bin(BinOp::Add, Expr::reg(13, 32), Expr::Const(past)),
+            Expr::Const(0xffff_ffff),
+        )),
+        width: 4,
+        signed: false,
+    };
+    for past in [12, 9, (1 << 32) + 12] {
+        let read = changed(6, assign(0, 64, slot(past)));
+        assert_ne!(read, product::Verdict::Proved, "sp + {past:#x} is read");
+    }
+    let elsewhere = changed(7, assign(5, 64, slot(12)));
+    assert_ne!(elsewhere, product::Verdict::Proved);
+}
+
+#[test]
+fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_halves() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(past as u64));
+    let (zero, seven) = (|| Expr::Const(0), || Expr::Const(7));
+    let function = |moved: i64, stmts: Vec<Stmt>| {
+        let mut all = Vec::new();
+        if moved != 0 {
+            all.push(assign(4, 64, sp(-moved)));
+        }
+        all.extend(stmts);
+        if moved != 0 {
+            all.push(assign(4, 64, sp(moved)));
+        }
+        all.push(Stmt::Ret {
+            at: None,
+            value: Expr::reg(0, 64),
+        });
+        FunctionIr::single_block(vlk_base::target::Isa::X86_64, all)
+    };
+    // The slot's address goes to memory, and what memory holds is written through.
+    let rest = |slot: Expr| {
+        vec![
+            list_store(slot.clone(), seven(), 8),
+            list_store(Expr::reg(7, 64), slot.clone(), 8),
+            list_store(list_load(Expr::reg(6, 64), 8), zero(), 8),
+            assign(0, 64, list_load(slot, 8)),
+        ]
+    };
+    let with = |first: Vec<Stmt>| function(32, [first, rest(sp(8))].concat());
+    let settled = function(0, rest(sp(-24)));
+    let checked = |before: &FunctionIr, after: &FunctionIr| {
+        let application = whole_application(before.clone(), after);
+        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+        (application.first.is_some(), verdict)
+    };
+    let cleared = with(vec![list_store(sp(8), zero(), 8)]);
+    assert_eq!(
+        checked(&cleared, &settled),
+        (true, product::Verdict::Proved)
+    );
+    let mut wrong = settled.clone();
+    let Stmt::Store { value, .. } = &mut wrong.blocks[0].stmts[0] else {
+        panic!("the slot is written first");
+    };
+    *value = zero();
+    let (_, verdict) = checked(&cleared, &wrong);
+    assert!(
+        matches!(verdict, product::Verdict::NotProved { .. }),
+        "{verdict:?}"
+    );
+    // Read before it is written over, or not written over at all.
+    for first in [
+        vec![
+            list_store(sp(8), zero(), 8),
+            list_store(Expr::reg(2, 64), list_load(sp(8), 8), 8),
+        ],
+        vec![list_store(sp(16), zero(), 8)],
+        vec![list_store(sp(4), zero(), 8)],
+    ] {
+        let (_, verdict) = checked(&with(first), &settled);
+        assert_ne!(verdict, product::Verdict::Proved);
+    }
+}
+
+#[test]
+fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::Const(past as u64));
+    let function = |stmts: Vec<Stmt>, value: Expr| {
+        let ret = Stmt::Ret { at: None, value };
+        FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
+    };
+    // Four bytes of a slot of eight are read, so the slots are no registers of the frame.
+    let kept = || list_store(sp(-24), Expr::reg(7, 64), 8);
+    let part = || list_load(sp(-24), 4);
+    let before = |stored: i64| {
+        function(
+            vec![
+                list_store(sp(stored), Expr::reg(6, 64), 8),
+                kept(),
+                assign(0, 64, part()),
+            ],
+            Expr::reg(0, 64),
+        )
+    };
+    let checked = |before: &FunctionIr, after: &FunctionIr| {
+        let application = whole_application(before.clone(), after);
+        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
+        (application.first.is_some(), verdict)
+    };
+    let after = function(vec![kept()], part());
+    assert_eq!(
+        checked(&before(-16), &after),
+        (true, product::Verdict::Proved)
+    );
+    let (halves, verdict) = checked(&before(-16), &function(vec![kept()], list_load(sp(-20), 4)));
+    assert!(halves && matches!(verdict, product::Verdict::NotProved { .. }));
+    // A slot that is read, and one of the caller's.
+    let mut read = before(-16);
+    read.blocks[0]
+        .stmts
+        .insert(3, assign(0, 64, list_load(sp(-16), 8)));
+    let mut undefined = after.clone();
+    undefined.blocks[0]
+        .stmts
+        .insert(1, assign(0, 64, list_load(sp(-16), 8)));
+    let Some(Stmt::Ret { value, .. }) = undefined.blocks[0].stmts.last_mut() else {
+        panic!("the function returns");
+    };
+    *value = Expr::reg(0, 64);
+    for (before, after) in [(&read, &undefined), (&before(16), &after)] {
+        let (_, verdict) = checked(before, after);
+        assert_ne!(verdict, product::Verdict::Proved);
+    }
+}
+
+#[test]
+fn a_step_of_printing_is_one_rewrite_whatever_passes_it_runs() {
+    let _serial = SERIAL.lock().expect("serial validation tests");
+    begin("test");
+    let mut ir = saving();
+    let ((), steps) = vlk_analysis::passes::steps(|| {
+        vlk_analysis::passes::frame_slots::settle(&mut ir);
+        vlk_analysis::passes::frame_slots::settle(&mut ir);
+    });
+    take();
+    let sites: Vec<&str> = steps.iter().map(|step| step.site).collect();
+    assert_eq!(sites, ["passes::frame_slots::settle"]);
+}
+
+#[test]
+fn main_with_the_parameters_the_standard_names_keeps_its_body() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let site = "passes::signature::standard_main";
+    let main = |value: Expr| FunctionIr {
+        ret_type: vlk_types::types::CType::U64,
+        ..returning(value)
+    };
+    let before = main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(1)));
+    let mut after = before.clone();
+    vlk_analysis::passes::signature::standard_main(&mut after, Some("main"), false);
+    assert_ne!(before.ret_type, after.ret_type);
+    let application = application_of(site, before.clone(), &after);
+    assert_eq!(application.returned, Some(32));
+    assert_eq!(
+        product::check(&application, 50_000_000, 1_000_000_000),
+        product::Verdict::Proved
+    );
+    assert!(
+        application
+            .assumptions()
+            .contains(&"main takes and returns what the C standard gives it")
+    );
+    let wrong = FunctionIr {
+        blocks: main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::Const(2))).blocks,
+        ..after
+    };
+    assert!(matches!(
+        product::check(
+            &application_of(site, before, &wrong),
+            50_000_000,
+            1_000_000_000
+        ),
+        product::Verdict::NotProved { .. }
+    ));
+}
+
+/// Objects passed in memory are reached through variables that the first statements set
+/// to where the convention passes them, so the pass is checked as any other.
+#[test]
+fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
+    use vlk_analysis::passes::abi_objects::{Object, Source, prepare};
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let at = |register: u16, by: u64| raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::Const(by));
+    let before = FunctionIr::single_block(
+        vlk_base::target::Isa::X86_64,
+        vec![
+            list_store(Expr::reg(7, 64), Expr::Const(1), 8),
+            list_store(at(7, 8), list_load(at(4, 16), 8), 8),
+            Stmt::Ret {
+                at: None,
+                value: list_load(Expr::reg(7, 64), 8),
+            },
+        ],
+    );
+    let object = |source, output| Object {
+        offset: 0,
+        size: 16,
+        source,
+        output,
+        defined_bits: vec![(0, 128)],
+    };
+    let mut after = before.clone();
+    prepare(
+        &mut after,
+        &[
+            object(Source::Register(7), true),
+            object(Source::Stack(8), false),
+        ],
+    )
+    .expect("two objects");
+    let checked = |after: &FunctionIr| {
+        let application = application_of("passes::abi_objects::prepare", before.clone(), after);
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(after.blocks[0].stmts.len(), 5);
+    assert_eq!(checked(&after), product::Verdict::Proved);
+    for index in 0..2 {
+        let mut wrong = after.clone();
+        let Stmt::Assign { value, .. } = &mut wrong.blocks[0].stmts[index] else {
+            panic!("an object's address is set first");
+        };
+        *value = raw_bin(BinOp::Add, value.clone(), Expr::Const(8));
+        let verdict = checked(&wrong);
+        assert!(
+            matches!(verdict, product::Verdict::NotProved { .. }),
+            "{verdict:?}"
+        );
+    }
 }

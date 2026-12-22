@@ -24,6 +24,11 @@ pub enum Convention {
     Stdcall,
     Fastcall,
     Thiscall,
+    /// The i386 convention compilers give functions no other module calls:
+    /// three words in eax, edx and ecx, where a 64-bit integer takes the next
+    /// two, and once an argument does not fit, it and the rest on the stack.
+    /// The caller removes them.
+    Regparm,
     /// Go's internal register ABI on x86-64.
     GoAmd64,
     /// Go's internal register ABI on `AArch64`: integers in x0 to x15 and
@@ -158,6 +163,20 @@ impl Convention {
         }
     }
 
+    /// How a stack slot `width` bits wide holds an argument of type `ty`. Where
+    /// the ABI leaves the bits above the type's undefined no code depends on
+    /// them, and they are taken to extend the value.
+    #[must_use]
+    pub fn slot_extension(
+        self,
+        ty: &super::CType,
+        width: u8,
+        format: vlk_base::target::Format,
+    ) -> Option<Extension> {
+        self.argument_extension(ty, format)
+            .or_else(|| extended(ty, width, true))
+    }
+
     /// How a register that returns a result of type `ty` holds it, where the
     /// processor-specific ABI has the callee fix the bits above the type's:
     /// as the first argument of that type for RISC-V, MIPS n64, the 32-bit
@@ -194,7 +213,7 @@ impl Convention {
             | Self::Elfv2
             | Self::Wasm => (0, 16),
             Self::Aapcs32 | Self::O32 => (0, 8),
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => (0, 4),
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => (0, 4),
             Self::GoAmd64
             | Self::GoArm64
             | Self::GoAbi0
@@ -240,6 +259,7 @@ impl Convention {
             Self::Cdecl | Self::Stdcall => &[],
             Self::Fastcall => &[1, 2],
             Self::Thiscall => &[1],
+            Self::Regparm => &[0, 2, 1],
             Self::Aapcs64 | Self::Lp64 | Self::Ilp32 | Self::PowerPc | Self::Elfv2 => {
                 &[0, 1, 2, 3, 4, 5, 6, 7]
             }
@@ -265,14 +285,40 @@ impl Convention {
         }
     }
 
+    /// The register that takes the word after the one in `register`: that of
+    /// the next number but on i386, where edx follows eax, and ecx edx.
+    #[must_use]
+    pub fn register_after(self, register: u16) -> u16 {
+        match (self, register) {
+            (Self::Regparm, 0) => 2,
+            (Self::Regparm, 2) => 1,
+            _ => register + 1,
+        }
+    }
+
     /// Whether a 64-bit integer argument travels as two 32-bit words, in a pair of registers
     /// or on the stack.
     #[must_use]
     pub fn splits_wide_arguments(self) -> bool {
         matches!(
             self,
-            Self::Cdecl | Self::Aapcs32 | Self::O32 | Self::Ilp32 | Self::PowerPc
+            Self::Cdecl
+                | Self::Stdcall
+                | Self::Fastcall
+                | Self::Thiscall
+                | Self::Regparm
+                | Self::Aapcs32
+                | Self::O32
+                | Self::Ilp32
+                | Self::PowerPc
         )
+    }
+
+    /// Whether an argument in a floating-point register uses up the integer register of
+    /// its position.
+    #[must_use]
+    pub fn counts_floats_with_integers(self) -> bool {
+        matches!(self, Self::Win64 | Self::N64 | Self::Elfv2)
     }
 
     /// Whether a floating-point argument past the named ones of a variadic call takes the
@@ -296,11 +342,12 @@ impl Convention {
 
     /// How many leading arguments travel in registers whatever their types. A 64-bit argument
     /// split in two takes a pair, which some conventions align by skipping a register after an
-    /// odd count, so the first `n` arguments take at most `2n` registers.
+    /// odd count, so the first `n` arguments take at most `2n` registers. The registers of
+    /// i386 hold single words.
     #[must_use]
     pub fn register_arguments(self) -> usize {
         let registers = self.arguments().len();
-        if self.splits_wide_arguments() {
+        if self.splits_wide_arguments() && !matches!(self, Self::Fastcall | Self::Thiscall) {
             registers / 2
         } else {
             registers
@@ -359,7 +406,9 @@ impl Convention {
     #[must_use]
     pub fn stack_arguments(self) -> Option<i64> {
         match self {
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => Some(4),
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
+                Some(4)
+            }
             Self::SysV | Self::PowerPc => Some(8),
             // Past the back chain, the condition and link register words,
             // the TOC pointer and the places of the register arguments.
@@ -390,6 +439,7 @@ impl Convention {
             | Self::Stdcall
             | Self::Fastcall
             | Self::Thiscall
+            | Self::Regparm
             | Self::Aapcs32
             | Self::O32
             | Self::Ilp32
@@ -415,7 +465,7 @@ impl Convention {
     #[must_use]
     pub fn pushed_by_call(self) -> i64 {
         match self {
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => 4,
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => 4,
             Self::Aapcs32
             | Self::Aapcs64
             | Self::Lp64
@@ -465,6 +515,7 @@ impl Convention {
             | Self::Stdcall
             | Self::Fastcall
             | Self::Thiscall
+            | Self::Regparm
             | Self::Aapcs32
             | Self::SyscallI386
             | Self::SyscallX86
@@ -552,6 +603,7 @@ impl Convention {
             | Self::Stdcall
             | Self::Fastcall
             | Self::Thiscall
+            | Self::Regparm
             | Self::Aapcs32
             | Self::Lp64
             | Self::Ilp32
@@ -584,7 +636,9 @@ impl Convention {
     #[must_use]
     pub fn results(self) -> &'static [u16] {
         match self {
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => &[0, 2],
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => {
+                &[0, 2]
+            }
             Self::SysV => &[0, 2, 18, 20],
             Self::Win64 => &[0, 18],
             Self::Aapcs64 => &[0, 1, 32, 34],
@@ -640,7 +694,7 @@ impl Convention {
     #[must_use]
     pub fn fixed(self) -> &'static [u16] {
         match self {
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => &[4],
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[4],
             Self::GoAmd64 => &[4, 14, 48, 49],
             Self::Aapcs32 => &[13],
             Self::Aapcs64 | Self::SyscallArm | Self::GoAbi0Arm64 | Self::GoWriteBarrierArm64 => {
@@ -711,7 +765,7 @@ impl Convention {
                 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
             ],
             // And xmm0 to xmm7, the x87 registers and the float a call returns there.
-            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall => &[
+            Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[
                 0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 282, 283,
                 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 318,
             ],
@@ -813,7 +867,8 @@ impl CallKind {
                 Convention::Cdecl
                 | Convention::Stdcall
                 | Convention::Fastcall
-                | Convention::Thiscall,
+                | Convention::Thiscall
+                | Convention::Regparm,
             ) => false,
             (
                 Isa::X86_64,

@@ -26,7 +26,7 @@ fn definitions(code: &str) -> Vec<(String, String)> {
         {
             current = Some((tag.to_owned(), line.to_owned()));
         }
-        if line.ends_with("};")
+        if super::ends_definition(line)
             && let Some(definition) = current.take()
         {
             result.push(definition);

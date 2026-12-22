@@ -273,7 +273,9 @@ fn declared_functions(value: &Expr, ty: &str, ctx: &Ctx<'_>) -> bool {
 
 fn function_address(value: &Expr, ctx: &Ctx<'_>) -> bool {
     match value {
-        Expr::Const(address) => ctx.symbols.functions.contains_key(address),
+        Expr::Const(address) => {
+            ctx.symbols.functions.contains_key(address) && !ctx.number(*address)
+        }
         Expr::Select { then, els, .. } => function_address(then, ctx) || function_address(els, ctx),
         _ => false,
     }

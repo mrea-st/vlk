@@ -481,6 +481,15 @@ fn without_attributes(line: &str) -> std::borrow::Cow<'_, str> {
     kept.into()
 }
 
+/// The end of the definition of a packed structure.
+pub(super) const PACKED_END: &str = "} __attribute__((packed));";
+
+/// Whether `text` ends with the end of a structure's definition.
+fn ends_definition(text: &str) -> bool {
+    let text = text.trim_end();
+    text.ends_with("};") || text.ends_with(PACKED_END)
+}
+
 /// The code without the second and later copies of a structure or union
 /// that several functions define alike before themselves, or that a
 /// caller's prelude already defines.
@@ -496,14 +505,14 @@ fn repeated_definitions_removed(body: &str, prelude: &BTreeSet<String>) -> Strin
         let opens = tag.is_some_and(|(name, rest)| {
             !name.is_empty()
                 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && (rest.trim_end().is_empty() || rest.trim_end().ends_with("};"))
+                && (rest.trim_end().is_empty() || ends_definition(rest))
         });
         if !opens {
             kept.push_str(line);
             continue;
         }
         let mut definition = line.to_owned();
-        while !definition.trim_end().ends_with("};") {
+        while !ends_definition(&definition) {
             let Some(next) = lines.next() else { break };
             definition.push_str(next);
         }
@@ -572,6 +581,18 @@ mod tests {
         // The mark stays, for the output to be combined again.
         let again = combine(&format!("{own}{macos}", own = section(own)));
         assert!(!again.contains("errc"), "{again}");
+    }
+
+    #[test]
+    fn a_packed_structure_is_defined_once() {
+        let packed = "struct p { char a; int b; } __attribute__((packed));\n";
+        let code = format!(
+            "{packed}int f(struct p *x) {{\n    return x->b;\n}}\n\
+             {packed}struct q {{ int c; }};\nint g(struct p *x, struct q *y) {{\n    return y->c;\n}}\n"
+        );
+        let combined = combine(&code);
+        assert_eq!(combined.matches("struct p {").count(), 1, "{combined}");
+        assert_eq!(combined.matches("struct q {").count(), 1, "{combined}");
     }
 
     #[test]

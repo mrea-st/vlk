@@ -98,20 +98,57 @@ pub(super) fn place_inferred_parameters(params: Vec<vlk_types::types::CType>, ir
     }
 }
 
+/// Where the named parameters of the function in `ir` that are floats are:
+/// a variadic o32 function takes them in the general registers.
+pub(super) fn named_float_abi(ir: &FunctionIr, variadic: bool) -> vlk_base::target::FloatAbi {
+    if variadic && ir.convention == vlk_types::types::Convention::O32 {
+        vlk_base::target::FloatAbi::Soft
+    } else {
+        ir.float_abi
+    }
+}
+
 fn place_named_parameters(
     parameters: &[(Option<String>, Option<vlk_types::types::CType>)],
     ir: &mut FunctionIr,
 ) {
     let params: Option<Vec<_>> = parameters.iter().map(|(_, ty)| ty.clone()).collect();
     let Some(params) = params else { return };
-    let Some(locations) = pairs32::locations(ir.isa, ir.float_abi, &params) else {
+    let abi = named_float_abi(ir, ir.variadic);
+    let Some(locations) = pairs32::locations(ir.isa, ir.convention, abi, &params) else {
         return;
     };
+    if ir.isa == vlk_base::target::Isa::I386 && !places_what_is_read(&locations, ir) {
+        return;
+    }
     let placed = locations
         .into_iter()
         .map(|(location, wide)| Placed::Scalar(location, wide))
         .collect();
     place(parameters, params, placed, &|_, _, _| None, ir);
+}
+
+/// Whether the declaration has a place for each argument register the code of
+/// an i386 function reads, and where its convention passes some in registers,
+/// for each word of the stack: a local function may take in registers what
+/// its declaration has on the stack.
+fn places_what_is_read(locations: &[(Location, bool)], ir: &FunctionIr) -> bool {
+    let register = |param: &Param| {
+        locations.iter().any(|(location, pair)| {
+            matches!(location, Location::Register(register)
+                if *register == param.index
+                    || *pair && ir.convention.register_after(*register) == param.index)
+        })
+    };
+    let stack = |param: &StackParam| {
+        locations.iter().any(|(location, pair)| {
+            let bytes = if *pair { 8 } else { 4 };
+            matches!(location, Location::Stack(offset)
+                if (*offset..offset + bytes).contains(&param.offset))
+        })
+    };
+    ir.params.iter().all(register)
+        && (ir.convention.arguments().is_empty() || ir.stack_params.iter().all(stack))
 }
 
 fn place(
@@ -226,10 +263,11 @@ fn place(
                 if wide {
                     // The first register holds the high word where memory
                     // holds a value's high bytes first.
+                    let after = ir.convention.register_after(index);
                     let (low, high) = if ir.big_endian {
-                        (index + 1, index)
+                        (after, index)
                     } else {
-                        (index, index + 1)
+                        (index, after)
                     };
                     reads.push((
                         low,
@@ -271,6 +309,7 @@ fn place(
                 ty,
             }),
             Location::Float(first) => single(first, name, ty, &mut registers),
+            Location::Leading(index) => registers.push(Param { index, name, ty }),
             Location::Stack(offset) => stack.push(StackParam {
                 offset,
                 size: if wide { 8 } else { 4 },
@@ -319,6 +358,25 @@ fn place(
     ir.params = registers;
     ir.stack_params = stack;
     narrow_parameter_loads(ir);
+    settle_narrow_slots(ir);
+}
+
+/// Where memory holds a value's high bytes first, an integer narrower than
+/// its slot is at the slot's end.
+pub(super) fn settle_narrow_slots(ir: &mut FunctionIr) {
+    if !ir.big_endian {
+        return;
+    }
+    for param in &mut ir.stack_params {
+        let Some((bits, _)) = param.ty.integer() else {
+            continue;
+        };
+        let bytes = u64::from(bits / 8);
+        if (1..param.size).contains(&bytes) {
+            param.offset += (param.size - bytes) as i64;
+            param.size = bytes;
+        }
+    }
 }
 
 fn narrow_parameter_loads(ir: &mut FunctionIr) {

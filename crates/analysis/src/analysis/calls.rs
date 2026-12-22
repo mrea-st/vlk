@@ -112,6 +112,33 @@ pub(crate) fn printable_signatures(
     found
 }
 
+/// The parameters that the functions `ir` calls directly declare as pointers to void.
+pub(crate) fn untyped_parameters(
+    image: &Image,
+    ir: &vlk_ir::ir::FunctionIr,
+) -> std::collections::BTreeSet<(u64, usize)> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut seen = FxHashSet::default();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        if let vlk_ir::ir::Stmt::Call {
+            target: Some(target),
+            through: None,
+            ..
+        } = stmt
+            && seen.insert(*target)
+            && let Some(types) = vlk_loader::loader::dwarf::function_types(image, *target)
+            && !super::abi::has_aggregate(&types)
+        {
+            let params = types.params.iter().enumerate();
+            found.extend(params.filter_map(|(position, (_, ty))| {
+                let ty = ty.as_ref()?.to_string();
+                matches!(ty.as_str(), "void *" | "const void *").then_some((*target, position))
+            }));
+        }
+    }
+    found
+}
+
 pub fn virtual_signature(program: &Program, address: u64) -> Option<DeclaredSignature> {
     let image = &program.image;
     let Some(types) = vlk_loader::loader::dwarf::virtual_calls::function_types(image, address)

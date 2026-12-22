@@ -804,9 +804,10 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
         Expr::Reg { index, width } if ctx.whole_address(*width) => {
             ctx.element_types.get(index).cloned()
         }
-        Expr::Load { addr, width: 8, .. } => {
+        Expr::Load { addr, width, .. } if ctx.whole_address(width.saturating_mul(8)) => {
             if let Expr::Const(address) = addr.as_ref()
-                && let Some((_, CType::Pointer(target))) = ctx.globals.header_object(*address, 8)
+                && let Some((_, CType::Pointer(target))) =
+                    ctx.globals.header_object(*address, *width)
             {
                 return Some(*target);
             }
@@ -817,7 +818,7 @@ fn pointer_target_anew(expr: &Expr, ctx: &Ctx<'_>) -> Option<CType> {
             {
                 return Some(ty.clone());
             }
-            let Some(member) = member_access(addr, 8, ctx) else {
+            let Some(member) = member_access(addr, *width, ctx) else {
                 return None;
             };
             let CType::Pointer(target) = member.ty else {

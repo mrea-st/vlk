@@ -290,6 +290,11 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
     }
 }
 
+/// Whether code reads the second result word of a call of `target`.
+pub(super) fn reads_high_result(program: &Program, target: u64) -> bool {
+    collect(program, target).is_some_and(|observed| observed.high_result)
+}
+
 /// The singles s0 to s7 that the function at `address` takes its
 /// arguments in, or with `result` returns its result in: alone, and as
 /// halves of double registers.
@@ -330,7 +335,12 @@ fn float_registers(program: &Program, address: u64, result: bool, depth: u8) -> 
         {
             add(0, precision == vlk_types::types::Precision::Double);
         }
-    } else if let Some(locations) = super::locations(image.isa, abi, &declaration.params) {
+    } else if let Some(locations) = super::locations(
+        image.isa,
+        crate::lift::convention_of(image, address),
+        abi,
+        &declaration.params,
+    ) {
         for (location, pair) in locations {
             if let super::Location::Float(first) = location {
                 add(first, pair);
@@ -368,16 +378,12 @@ fn entry_state(
         }
     }
     if let Some((params, _)) = super::declared_types(image, function.addr)
-        && matches!(
-            crate::lift::convention_of(image, function.addr),
-            Convention::Cdecl
-                | Convention::Aapcs32
-                | Convention::O32
-                | Convention::Ilp32
-                | Convention::PowerPc
-        )
-        && let Some(locations) = super::locations(
-            image.isa,
+        && let convention = crate::lift::convention_of(image, function.addr)
+        && convention.splits_wide_arguments()
+        && let Some(locations) = super::call_locations(
+            image,
+            Some(function.addr),
+            convention,
             crate::lift::soft_float::float_abi_at(image, function.addr),
             &params,
         )
@@ -392,14 +398,16 @@ fn entry_state(
                         .registers
                         .insert(register, Value::Word(Object::Input(register), high_first));
                     entry.registers.insert(
-                        register + 1,
+                        convention.register_after(register),
                         Value::Word(Object::Input(register), !high_first),
                     );
                 }
                 super::Location::Stack(offset) => {
                     entry.objects.insert(Address::Frame(offset), 0);
                 }
-                super::Location::Split(..) | super::Location::Float(_) => {}
+                super::Location::Split(..)
+                | super::Location::Float(_)
+                | super::Location::Leading(_) => {}
             }
         }
     }
@@ -420,9 +428,9 @@ fn argument_pairs(
     let mut sources = Vec::new();
     for word in 0..16u16 {
         let read = |word: u16| {
-            let registers = super::register_words(image.isa);
+            let registers = super::register_words(convention);
             if word < registers {
-                return state.register(super::argument_register(image.isa, word));
+                return state.register(super::argument_register(convention, word));
             }
             let offset = super::stack_first(image.isa) + i64::from(word - registers) * 4;
             let Some(offset) = kind.stack_offset(image.isa, convention, offset) else {
@@ -437,7 +445,7 @@ fn argument_pairs(
             };
             state.load(Value::Frame(offset), 4)
         };
-        if super::pair_starts(image.isa) >> word & 1 == 1
+        if super::pair_starts(image.isa, convention) >> word & 1 == 1
             && let Some(object) = if high_first {
                 pair(read(word + 1), read(word))
             } else {
@@ -540,7 +548,8 @@ fn declared_argument_words(
         return Vec::new();
     };
     let abi = crate::lift::soft_float::float_abi_at(image, target);
-    let Some(locations) = super::locations(image.isa, abi, &params) else {
+    let Some(locations) = super::call_locations(image, Some(target), convention, abi, &params)
+    else {
         return Vec::new();
     };
     let stack = |offset: i64| {
@@ -553,7 +562,7 @@ fn declared_argument_words(
             super::Location::Register(register) => {
                 words.push(Word::Register(register));
                 if pair {
-                    words.push(Word::Register(register + 1));
+                    words.push(Word::Register(convention.register_after(register)));
                 }
             }
             super::Location::Split(register, offset) => {
@@ -566,7 +575,7 @@ fn declared_argument_words(
                     words.extend(offset.checked_add(4).and_then(stack));
                 }
             }
-            super::Location::Float(_) => {}
+            super::Location::Float(_) | super::Location::Leading(_) => {}
         }
     }
     words
@@ -625,7 +634,10 @@ fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
                         .is_none_or(|size| size == 0 || *site >= start.saturating_add(size))
                 })
             });
-        if (super::register_words(image.isa) > 0 && !complete) || unowned || !observed {
+        if (super::register_words(crate::lift::convention_of(image, target)) > 0 && !complete)
+            || unowned
+            || !observed
+        {
             evidence.pairs = 0;
         }
         Arc::new(evidence)
@@ -776,15 +788,7 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                         };
                         use_result(value, state.high_first, &mut out.high_results);
                     }
-                    let (pairs, sources) = if complete
-                        && matches!(
-                            convention,
-                            Convention::Cdecl
-                                | Convention::Aapcs32
-                                | Convention::O32
-                                | Convention::Ilp32
-                                | Convention::PowerPc
-                        ) {
+                    let (pairs, sources) = if complete && convention.splits_wide_arguments() {
                         argument_pairs(image, &state, *kind, *convention)
                     } else {
                         (0, Vec::new())

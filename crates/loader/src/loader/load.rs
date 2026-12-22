@@ -168,6 +168,7 @@ pub fn load(
     }
 
     let BranchRelocations {
+        fields: relocated_fields,
         mut relocations,
         relocation_symbols,
         outside: outside_symbols,
@@ -312,11 +313,14 @@ pub fn load(
         go_argument_sizes: Default::default(),
         go_abi0: Default::default(),
         i386_scans: Default::default(),
+        i386_register_callees: Default::default(),
+        global_functions: global_functions(&file, &bases, arm),
         stack_rows: Default::default(),
         landing_sites: Default::default(),
         relocations,
         relocation_symbols,
         relocated_addresses,
+        relocated_fields,
         relocated_distances,
         relocatable: file.kind() == object::ObjectKind::Relocatable,
         imports: plt::imports(&file).into_iter().collect(),
@@ -576,6 +580,7 @@ fn file_sections(
 }
 
 struct BranchRelocations {
+    fields: std::collections::BTreeSet<u64>,
     relocations: BTreeMap<u64, u64>,
     relocation_symbols: BTreeMap<u64, String>,
     outside: Vec<(String, u64)>,
@@ -593,6 +598,7 @@ fn branch_relocations(
     let x86 = matches!(isa, Isa::I386 | Isa::X86_64);
     let mut relocations = BTreeMap::new();
     let mut relocation_symbols = BTreeMap::new();
+    let mut fields = std::collections::BTreeSet::new();
     // A symbol the object calls and does not define gets a place past the
     // laid-out sections to stand for it, as a linkage stub of a linked
     // program does: the place of each, by name.
@@ -610,6 +616,7 @@ fn branch_relocations(
             .copied()
             .unwrap_or(section.address());
         for (offset, relocation) in section.relocations() {
+            fields.insert(base.wrapping_add(offset));
             if let object::RelocationTarget::Symbol(index) = relocation.target()
                 && let Ok(symbol) = file.symbol_by_index(index)
                 && let Some(name) = symbol_name(&symbol)
@@ -684,6 +691,7 @@ fn branch_relocations(
     }
 
     BranchRelocations {
+        fields,
         relocations,
         relocation_symbols,
         outside,
@@ -930,6 +938,24 @@ fn arm_modes(
 /// and is not part of it.
 fn physical(address: u64, arm: bool) -> u64 {
     if arm { address & !1 } else { address }
+}
+
+/// The addresses of the functions of a relocatable object that its symbols
+/// let other modules call.
+fn global_functions(
+    file: &ObjFile,
+    bases: &FxHashMap<object::SectionIndex, u64>,
+    arm: bool,
+) -> FxHashSet<u64> {
+    if file.kind() != object::ObjectKind::Relocatable {
+        return FxHashSet::default();
+    }
+    file.symbols()
+        .filter(|sym| {
+            sym.kind() == object::SymbolKind::Text && !sym.is_undefined() && !sym.is_local()
+        })
+        .map(|sym| physical(relocate::symbol_address(file, &sym, bases), arm))
+        .collect()
 }
 
 fn symbol_functions(

@@ -67,6 +67,7 @@ pub fn abbreviations() -> Vec<u8> {
         ),
         (16, 0x04, true, &[(0x03, 0x08), (0x49, 0x13)]),
         (17, 0x28, false, &[(0x03, 0x08), (0x1c, 0x0b)]),
+        (18, 0x05, false, &[(0x31, 0x13), (0x02, 0x18)]),
     ];
     for (code, tag, children, attributes) in entries {
         bytes.extend([*code, *tag, u8::from(*children)]);

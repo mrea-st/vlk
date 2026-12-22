@@ -218,8 +218,9 @@ pub(super) struct Placed {
 }
 
 /// The parameters of `ir` as its definition declares them, or None for a
-/// definition whose calls take what it declares some other way.
-fn placed_parameters(ir: &crate::ir::FunctionIr) -> Option<Placed> {
+/// definition whose calls take what it declares some other way. Its calls
+/// list the arguments in that order already when `as_declared`.
+fn placed_parameters(ir: &crate::ir::FunctionIr, as_declared: bool) -> Option<Placed> {
     if ir.variadic
         || matches!(
             ir.convention,
@@ -271,7 +272,9 @@ fn placed_parameters(ir: &crate::ir::FunctionIr) -> Option<Placed> {
         }
     }
     let mut passed: Vec<usize> = (0..declared.len()).collect();
-    passed.sort_by_key(|index| declared[*index].0);
+    if !as_declared {
+        passed.sort_by_key(|index| declared[*index].0);
+    }
     let types = passed
         .iter()
         .map(|index| declared[*index].1.clone())
@@ -443,12 +446,19 @@ fn apply_returns(analysis: &mut Analysis, parameters: &FxHashMap<u64, Placed>) {
 /// A function `left_out` names shares nothing: a linkage stub, whose
 /// import's own declaration types the calls, or a Go function, whose
 /// parameters Go's own metadata types.
-pub(super) fn share_parameters(functions: &mut [Analysis], left_out: &dyn Fn(u64) -> bool) {
+/// `as_declared` tells the functions whose calls list the arguments in the
+/// order of the declaration.
+pub(super) fn share_parameters(
+    functions: &mut [Analysis],
+    left_out: &dyn Fn(u64) -> bool,
+    as_declared: &dyn Fn(u64) -> bool,
+) {
     let placed: FxHashMap<u64, Placed> = functions
         .iter()
         .filter(|analysis| !left_out(analysis.ir.addr))
         .filter_map(|analysis| {
-            placed_parameters(&analysis.ir).map(|placed| (analysis.ir.addr, placed))
+            placed_parameters(&analysis.ir, as_declared(analysis.ir.addr))
+                .map(|placed| (analysis.ir.addr, placed))
         })
         .collect();
     let parameters: FxHashMap<u64, Placed> = functions
@@ -579,13 +589,16 @@ pub(super) fn shared(
         }
     }
     crate::analysis::indirect_result::settle(program, &mut functions, addr);
-    share_parameters(&mut functions, &|address| {
-        image.go_code(address)
-            || image
-                .functions
-                .get(&address)
-                .is_some_and(|function| function.sources.contains(&crate::loader::NameSource::Plt))
-    });
+    share_parameters(
+        &mut functions,
+        &|address| {
+            image.go_code(address)
+                || image.functions.get(&address).is_some_and(|function| {
+                    function.sources.contains(&crate::loader::NameSource::Plt)
+                })
+        },
+        &|address| crate::lift::pairs32::listed_as_declared(image, address),
+    );
     crate::analysis::declarations::recover(program, &mut functions);
     Ok(functions
         .into_iter()
@@ -1055,7 +1068,12 @@ impl Binary {
                 Ok(analysis) => {
                     let placed = defined
                         .contains(&addr)
-                        .then(|| placed_parameters(&analysis.ir))
+                        .then(|| {
+                            placed_parameters(
+                                &analysis.ir,
+                                crate::lift::pairs32::listed_as_declared(image, addr),
+                            )
+                        })
                         .flatten();
                     let callees = calls(&analysis.ir)
                         .filter(|target| defined.contains(target))

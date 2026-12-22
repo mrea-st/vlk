@@ -1,5 +1,6 @@
 mod declarations;
 mod definitions;
+mod layouts;
 mod prototypes;
 mod register_names;
 mod signature;
@@ -549,7 +550,8 @@ fn render_with(
         .collect::<FxHashMap<_, _>>();
     let go_groups =
         super::go_values::groups(ir, symbols, &mut variable_types, &mut machine_reserved);
-    let vector_groups = super::vector_values::groups(ir, &variable_types, &mut machine_reserved);
+    let vector_groups =
+        super::vector_values::groups(ir, &mut variable_types, &mut machine_reserved);
     for group in &vector_groups {
         for (index, name) in &group.fields {
             names.insert(*index, name);
@@ -738,7 +740,7 @@ fn render_with(
             }))
             .collect(),
         signed_locals: signed_locals(&locals.declarations, ir),
-        local_element_types: local_element_types(&locals.declarations),
+        local_element_types: local_element_types(&locals.declarations, ir),
         local_structures: local_structures(&locals.declarations),
         local_scaled: scaled_locals(&locals.declarations),
         wide_parameters,
@@ -755,6 +757,7 @@ fn render_with(
             globals.add_guids(references);
             globals
         },
+        numbers: ir.numbers.clone(),
         data_ranges,
         members,
         member_views,

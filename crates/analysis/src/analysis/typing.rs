@@ -1271,38 +1271,12 @@ pub(crate) fn apply_partial_return(ir: &mut FunctionIr) {
 
 /// Places a scalar declaration without changing aggregate physical inputs.
 fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut FunctionIr) {
-    use vlk_types::types::Convention;
     let convention = ir.convention;
-    if ir.isa == vlk_base::target::Isa::I386
-        && matches!(convention, Convention::Cdecl | Convention::Stdcall)
-        && types.params.iter().any(|(_, ty)| {
-            ty.as_ref()
-                .and_then(vlk_prototypes::prototypes::record_name)
-                .is_some_and(vlk_prototypes::prototypes::is_i386_com_interface)
-        })
-    {
+    if ir.isa == vlk_base::target::Isa::I386 {
         super::pairs32::place_parameters(types, ir);
         return;
     }
-    if matches!(
-        convention,
-        Convention::Cdecl
-            | Convention::Aapcs32
-            | Convention::O32
-            | Convention::Ilp32
-            | Convention::PowerPc
-    ) && types
-        .params
-        .iter()
-        .chain([&(None, types.ret.clone())])
-        .any(|(_, ty)| {
-            ty.as_ref().is_some_and(|ty| {
-                let passed = crate::lift::pairs32::passed_as(ty, ir.float_abi);
-                crate::lift::pairs32::wide(&passed)
-                    || crate::lift::pairs32::float_register(ir.isa, &passed).is_some()
-            })
-        })
-    {
+    if placed_in_words(types, ir) {
         super::pairs32::place_parameters(types, ir);
         return;
     }
@@ -1332,6 +1306,66 @@ fn place_parameters(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &mut F
     }
     ir.params = params;
     ir.stack_params = stack_params;
+    super::pairs32::settle_narrow_slots(ir);
+}
+
+/// Whether some parameter or the result of `types` takes two registers or
+/// slots of a word, or a float register of the 32-bit Arm conventions.
+fn placed_in_words(types: &vlk_loader::loader::dwarf::FunctionTypes, ir: &FunctionIr) -> bool {
+    ir.convention.splits_wide_arguments()
+        && types
+            .params
+            .iter()
+            .chain([&(None, types.ret.clone())])
+            .any(|(_, ty)| {
+                ty.as_ref().is_some_and(|ty| {
+                    let passed = crate::lift::pairs32::passed_as(ty, ir.float_abi);
+                    crate::lift::pairs32::wide(&passed)
+                        || crate::lift::pairs32::float_register(ir.isa, &passed).is_some()
+                        || crate::lift::pairs32::o32_float(ir.isa, &passed).is_some()
+                })
+            })
+}
+
+/// The stack slots of the parameters of a declaration whose every parameter
+/// has a scalar type the debug information reads: the offset of each from
+/// the stack pointer on entry, its size and the parameter's type.
+pub(crate) fn declared_stack_slots(
+    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    ir: &FunctionIr,
+) -> Vec<(i64, u64, CType)> {
+    use crate::lift::pairs32::{Location, locations};
+    if super::abi::has_aggregate(types) {
+        return Vec::new();
+    }
+    let Some(params) = types
+        .params
+        .iter()
+        .map(|(_, ty)| ty.clone())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return Vec::new();
+    };
+    if ir.isa == vlk_base::target::Isa::I386 || placed_in_words(types, ir) {
+        let abi = super::pairs32::named_float_abi(ir, types.variadic);
+        let Some(places) = locations(ir.isa, ir.convention, abi, &params) else {
+            return Vec::new();
+        };
+        return places
+            .into_iter()
+            .zip(params)
+            .filter_map(|((location, pair), ty)| match location {
+                Location::Stack(offset) => Some((offset, if pair { 8 } else { 4 }, ty)),
+                _ => None,
+            })
+            .collect();
+    }
+    placed_parameters(types, ir).map_or_else(Vec::new, |(_, stack)| {
+        stack
+            .into_iter()
+            .map(|param| (param.offset, param.size, param.ty))
+            .collect()
+    })
 }
 
 /// The register parameters, each by its place in the declaration, and the
@@ -1356,7 +1390,11 @@ fn placed_parameters(
     let floats = convention.float_arguments();
     let (mut next_int, mut next_float) = (0usize, 0usize);
     let mut stack = match convention {
-        Convention::Cdecl | Convention::Stdcall | Convention::Fastcall | Convention::Thiscall => {
+        Convention::Cdecl
+        | Convention::Stdcall
+        | Convention::Fastcall
+        | Convention::Thiscall
+        | Convention::Regparm => {
             return None;
         }
         Convention::SysV | Convention::PowerPc => 8,

@@ -26,6 +26,8 @@ mod mips_calls;
 pub mod navigation;
 mod optimization;
 mod pairs32;
+mod pointer_calls;
+mod realigned;
 pub mod refs;
 pub mod results;
 pub mod scales;

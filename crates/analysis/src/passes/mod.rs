@@ -78,7 +78,10 @@ pub(crate) fn checked_assuming<R>(
         && PRINTING.with(|printing| printing.borrow().is_some())
     {
         let before = ir.clone();
+        // The passes within this one are part of its rewrite, or of a copy it tries.
+        let steps = PRINTING.with(std::cell::RefCell::take);
         let result = run(ir);
+        PRINTING.with(|printing| printing.replace(steps));
         if (validation.changed)(&before, ir) {
             let step = Step {
                 site,

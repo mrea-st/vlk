@@ -152,6 +152,10 @@ pub struct Summary {
     /// an import nothing declares, how many every call of it passes.
     #[serde(default)]
     pub further_from: u8,
+    /// The argument positions, from the lowest bit, an import nothing declares takes
+    /// floats at, under a convention that counts both kinds together.
+    #[serde(default)]
+    pub float_positions: u16,
 
     pub noreturn: bool,
 }
@@ -169,7 +173,15 @@ pub struct ParameterKinds {
     pub strings: u32,
 }
 
-pub type I386Scan = (u8, Option<u16>);
+/// What the code of an i386 function shows of its convention.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct I386Scan {
+    /// The bytes of ecx, in the low four bits, and of edx it reads before
+    /// writing them.
+    pub inputs: u8,
+    /// The bytes its returns pop, when they all agree.
+    pub cleanup: Option<u16>,
+}
 
 /// A part of an image built of several, such as a kext of a kernel
 /// collection: its name and the address ranges of its segments.
@@ -298,9 +310,13 @@ pub struct Image {
     /// Go functions called through the assembly ABI: their callers zero
     /// xmm15 again right after each call. Built on first use.
     pub go_abi0: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
-    /// For i386 functions by address and size: the parts of ecx and edx
-    /// read on entry, and the bytes the returns pop. Filled on use.
+    /// For i386 functions by address and size. Filled on use.
     pub i386_scans: std::sync::Mutex<FxHashMap<(u64, u64), I386Scan>>,
+    /// The i386 functions that take their first argument in eax. Built on
+    /// first use.
+    pub i386_register_callees: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
+    /// The functions of a relocatable object that other modules can call.
+    pub global_functions: rustc_hash::FxHashSet<u64>,
     /// The unwind table's rows, by address. Built on first use.
     pub(super) stack_rows: std::sync::OnceLock<Vec<unwind::StackRow>>,
     /// The call ranges of `landing_pads` in address order, each with the
@@ -316,6 +332,9 @@ pub struct Image {
     /// value alone does not tell an address from a number. Those of MIPS and PowerPC start
     /// higher, and their relocations are not listed.
     pub relocated_addresses: BTreeMap<u64, u64>,
+    /// Every field in the code of an object that a relocation fills, branches and those of
+    /// MIPS and PowerPC included.
+    pub relocated_fields: BTreeSet<u64>,
     /// The words beside the ARM code of an object that relocations make the distance to an
     /// address from an instruction that adds its own.
     pub relocated_distances: BTreeSet<u64>,
@@ -534,6 +553,8 @@ impl Image {
             go_argument_sizes: Default::default(),
             go_abi0: Default::default(),
             i386_scans: Default::default(),
+            i386_register_callees: Default::default(),
+            global_functions: Default::default(),
             stack_rows: Default::default(),
             landing_sites: Default::default(),
             imports: BTreeMap::new(),
@@ -546,6 +567,7 @@ impl Image {
             relocations: BTreeMap::new(),
             relocation_symbols: BTreeMap::new(),
             relocated_addresses: BTreeMap::new(),
+            relocated_fields: BTreeSet::new(),
             relocated_distances: BTreeSet::new(),
             relocatable: false,
             go: false,

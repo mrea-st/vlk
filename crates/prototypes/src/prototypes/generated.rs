@@ -273,22 +273,6 @@ pub(super) fn linux_headers() -> &'static super::headers::Headers<'static> {
         .expect("the Linux dataset lists the declaring headers")
 }
 
-pub fn is_i386_com_interface(name: &str) -> bool {
-    if !name.starts_with("struct I") {
-        return false;
-    }
-    let libraries = WINDOWS.get_or_init(|| targets(include_str!("windows.json")));
-    libraries["i686-w64-mingw32"]
-        .library
-        .record(name)
-        .is_some_and(|record| {
-            record
-                .fields
-                .iter()
-                .any(|field| field.offset == 0 && field.name == "lpVtbl" && field.width == 4)
-        })
-}
-
 fn targets(text: &'static str) -> FxHashMap<&'static str, TargetLibrary> {
     let source: Targets<'static> =
         serde_json::from_str(text).expect("valid generated target libraries");

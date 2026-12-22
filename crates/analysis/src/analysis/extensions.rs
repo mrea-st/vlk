@@ -10,6 +10,10 @@
 //! registers so for the passes that reason about ranges, and [`forget`]
 //! reads them back as declared once they are done.
 //!
+//! A caller extends an argument it passes on the stack to the whole slot in
+//! the same way, and [`narrow_stack_reads`] has the code read the declared
+//! type's bytes of it.
+//!
 //! A type inferred from what the code does with a value gives nothing: it
 //! describes the value, and no caller extended a register because of it.
 
@@ -41,6 +45,161 @@ pub(super) fn entry(image: &Image, ir: &FunctionIr) -> BTreeMap<u16, Extension> 
             Some((param.index, extension))
         })
         .collect()
+}
+
+/// Has each read of more of a stack argument's slot than its declared
+/// integer type read that many bytes and extend them, as the caller did or
+/// as any code may take the slot to be where the ABI does not say. An
+/// argument whose slot the function writes, or whose address it hands out,
+/// is left as it is.
+pub(super) fn narrow_stack_reads(image: &Image, ir: &mut FunctionIr) {
+    let Some(types) = vlk_loader::loader::dwarf::function_types(image, ir.addr) else {
+        return;
+    };
+    let slots: Vec<Slot> = super::typing::declared_stack_slots(&types, ir)
+        .into_iter()
+        .filter_map(|(offset, size, ty)| {
+            let width = u8::try_from(size.checked_mul(8)?).ok()?;
+            let extension = ir.convention.slot_extension(&ty, width, image.format)?;
+            Some(Slot {
+                offset,
+                size: size as i64,
+                extension,
+            })
+        })
+        .collect();
+    if slots.is_empty() {
+        return;
+    }
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let narrow = pointer_bits(ir) == 32;
+    let Some(entries) = vlk_ir::ir::memory::frame_addresses(&ir.blocks, sp, narrow) else {
+        return;
+    };
+    let mut kept = vec![true; slots.len()];
+    each_statement(&mut ir.blocks, &entries, sp, |stmt, frame| {
+        let (written, handed_out): (Option<(i64, i64)>, Vec<&Expr>) = match &*stmt {
+            Stmt::Store {
+                addr, width, value, ..
+            } => (
+                frame.offset(addr).map(|at| (at, i64::from(*width))),
+                vec![value],
+            ),
+            Stmt::Assign { .. } => (None, Vec::new()),
+            other => (None, other.operands().into_iter().collect()),
+        };
+        let handed_out = handed_out
+            .into_iter()
+            .filter_map(|value| frame.offset(value))
+            .map(|at| (at, 1));
+        for (start, bytes) in written.into_iter().chain(handed_out) {
+            for (slot, kept) in slots.iter().zip(&mut kept) {
+                *kept &=
+                    start.saturating_add(bytes) <= slot.offset || slot.offset + slot.size <= start;
+            }
+        }
+    });
+    let slots: Vec<Slot> = slots
+        .into_iter()
+        .zip(kept)
+        .filter_map(|(slot, kept)| kept.then_some(slot))
+        .collect();
+    let big_endian = ir.big_endian;
+    each_statement(&mut ir.blocks, &entries, sp, |stmt, frame| {
+        for operand in stmt.operands_mut() {
+            narrow_reads(operand, frame, &slots, big_endian);
+        }
+    });
+}
+
+/// An argument's place on the stack, from the stack pointer on entry, and
+/// what its caller did to fill it.
+struct Slot {
+    offset: i64,
+    size: i64,
+    extension: Extension,
+}
+
+fn each_statement(
+    blocks: &mut [vlk_ir::ir::Block],
+    entries: &[vlk_ir::ir::memory::FrameAddresses],
+    sp: u16,
+    mut visit: impl FnMut(&mut Stmt, &vlk_ir::ir::memory::FrameAddresses),
+) {
+    for (block, entry) in blocks.iter_mut().zip(entries) {
+        let mut frame = entry.clone();
+        for stmt in &mut block.stmts {
+            let before = frame.clone();
+            // The entries were found by following every statement.
+            let _ = frame.step(stmt, sp);
+            visit(stmt, &before);
+        }
+    }
+}
+
+fn narrow_reads(
+    expr: &mut Expr,
+    frame: &vlk_ir::ir::memory::FrameAddresses,
+    slots: &[Slot],
+    big_endian: bool,
+) {
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        narrow_reads(child, frame, slots, big_endian);
+    }
+    let Expr::Load {
+        addr,
+        width,
+        signed,
+    } = expr
+    else {
+        return;
+    };
+    let Some(at) = frame.offset(addr) else {
+        return;
+    };
+    let read = i64::from(*width);
+    // The low end of the slot, where the value is.
+    let low = |slot: &&Slot| {
+        let start = if big_endian {
+            slot.offset + slot.size - read
+        } else {
+            slot.offset
+        };
+        at == start && read <= slot.size
+    };
+    let Some(slot) = slots.iter().find(low) else {
+        return;
+    };
+    let extension = slot.extension;
+    let bits = u8::saturating_mul(*width, 8);
+    if bits <= extension.bits || bits > extension.width {
+        return;
+    }
+    let skipped = if big_endian {
+        u64::from(*width - extension.bits / 8)
+    } else {
+        0
+    };
+    let addr = if skipped == 0 {
+        addr.as_ref().clone()
+    } else {
+        Expr::bin(BinOp::Add, addr.as_ref().clone(), Expr::Const(skipped))
+    };
+    let value = Expr::Load {
+        addr: Box::new(addr),
+        width: extension.bits / 8,
+        signed: extension.signed,
+    };
+    // The bits above the read ones are zero unless it extends their sign.
+    *expr = if extension.signed && !*signed && bits < 64 {
+        Expr::bin(
+            BinOp::And,
+            value,
+            Expr::Const(vlk_ir::ir::semantics::mask(u32::from(bits))),
+        )
+    } else {
+        value
+    };
 }
 
 /// The calls in `ir` whose callees are declared to return integers the

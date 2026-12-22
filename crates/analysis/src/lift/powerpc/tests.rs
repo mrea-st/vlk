@@ -118,6 +118,31 @@ fn update_forms_that_name_their_base_as_target_or_zero_do_not_decode() {
 }
 
 #[test]
+fn a_load_into_its_index_updates_the_base_with_the_address_it_read() {
+    // lwzux 4, 3, 4; blr: r3 becomes the address, not r3 plus the word.
+    let ir = lifted(&[0x7c83_206e, 0x4e80_0020]);
+    let registers = [
+        (0, 0x5000),
+        (1, 0x10),
+        (vlk_arch::arch::powerpc::SP, 0x7f00_0000),
+    ];
+    let setup = eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers: &registers,
+        memory: &[],
+        step_limit: 100,
+    };
+    match eval::run(&ir, &setup) {
+        eval::Outcome::Return { value, .. } => assert_eq!(value & 0xffff_ffff, 0x5010),
+        outcome => panic!("{outcome:?}\n{}", ir.render()),
+    }
+}
+
+#[test]
 fn a_division_that_records_overflow_sets_it_for_a_zero_or_negated_least_divisor() {
     let lifted_as = |isa: Isa, words: &[u32]| {
         if isa == Isa::PowerPc {

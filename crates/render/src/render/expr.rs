@@ -165,9 +165,11 @@ fn value_at(value: &Expr, ctx: &Ctx<'_>, bits: u32, integer: bool) -> Printed {
         // arithmetic can coincidentally equal a function address.
         Expr::Const(address)
             if *address != 0
-                // Small integers would match Thumb functions in the first page.
+                && !ctx.number(*address)
+                // Small integers would match Thumb functions in the first page, but in
+                // an object the numbers are known.
                 && let address = if address & 1 != 0
-                    && *address > 0x1000
+                    && *address > if ctx.numbers.is_some() { 1 } else { 0x1000 }
                     && ctx.symbols.thumb_functions.contains(&(address - 1))
                 {
                     address - 1
@@ -503,6 +505,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         // later in the page. Express the base through that data object.
         Expr::Const(page)
             if ctx.isa == Isa::AArch64
+                && !ctx.number(*page)
                 && *page >= 0x1000
                 && page.is_multiple_of(0x1000)
                 && let Some(start) = ctx

@@ -179,7 +179,12 @@ pub(super) fn parameters(
         params.push(ty.clone());
         next = offset + if pair { 8 } else { 4 };
     }
-    let placed = super::locations(Isa::Arm32, FloatAbi::Double, &params)?;
+    let placed = super::locations(
+        Isa::Arm32,
+        vlk_types::types::Convention::Aapcs32,
+        FloatAbi::Double,
+        &params,
+    )?;
     expected
         .iter()
         .all(|(index, location, pair)| {

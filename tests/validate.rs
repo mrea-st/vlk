@@ -154,6 +154,8 @@ struct Kept {
     /// Whole checks left undecided by any build of the checks, with the solver and
     /// limits of this run; none when they are to be run again.
     undecided: Mutex<FxHashMap<String, serde_json::Value>>,
+    /// Those a run that checks the undecided ones again found undecided.
+    again: FxHashSet<String>,
     undecided_file: Mutex<std::fs::File>,
     /// Statements the kept replies decided, whole checks not run again because a run
     /// left them undecided, and whole checks a build of the same checks proved.
@@ -279,6 +281,13 @@ impl Kept {
         let retry = std::env::var("VLK_VALIDATE_RETRY").is_ok_and(|retry| !retry.is_empty());
         let lines = read(&undecided_name);
         let undecided = carried(lines.iter().flat_map(|lines| lines.lines()), retry);
+        let again = if retry {
+            carried(lines.iter().flat_map(|lines| lines.lines()), false)
+                .into_keys()
+                .collect()
+        } else {
+            FxHashSet::default()
+        };
         if retry {
             let marks: String = undecided
                 .keys()
@@ -300,6 +309,7 @@ impl Kept {
             proved: Mutex::new(proved),
             proved_file: Mutex::new(proved_file),
             undecided: Mutex::new(undecided),
+            again,
             undecided_file: Mutex::new(undecided_file),
             reused: Default::default(),
         }
@@ -343,8 +353,12 @@ impl Kept {
         Some(verdict)
     }
 
-    /// Whether an earlier run proved the check in much of the time allowed.
+    /// Whether an earlier run proved the check in much of the time allowed, or left it
+    /// undecided and this run checks it again.
     fn marked(&self, key: &validate::Digest) -> bool {
+        if self.again.contains(&hex(key)) {
+            return true;
+        }
         let undecided = self.undecided.lock().expect("undecided checks");
         undecided
             .get(&hex(key))

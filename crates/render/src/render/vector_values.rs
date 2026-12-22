@@ -18,7 +18,7 @@ enum Use {
 
 pub(super) fn groups(
     ir: &FunctionIr,
-    types: &BTreeMap<u16, CType>,
+    types: &mut BTreeMap<u16, CType>,
     reserved: &mut super::names::Names<'_>,
 ) -> Vec<Group> {
     let origin = |index| ir.variable_registers.get(&index).copied().unwrap_or(index);
@@ -75,6 +75,16 @@ pub(super) fn groups(
                     || ir.params.iter().any(|param| param.index == *index)
             }) {
                 continue;
+            }
+            // A half that only ever holds a small value, as zero, still is a
+            // lane as wide as the other.
+            let lane = CType::int(8, false);
+            if indices.iter().any(|index| types[index] == lane) {
+                for index in &indices {
+                    if matches!(types[index].integer(), Some((_, false))) {
+                        types.insert(*index, lane.clone());
+                    }
+                }
             }
             let name = super::names::vacant_name("vector", reserved);
             let member = |index, half| {
@@ -276,7 +286,24 @@ mod tests {
                 },
             ],
         );
-        let types = [(18, CType::U64), (19, CType::U64)].into();
-        assert!(groups(&ir, &types, &mut crate::render::names::Names::default()).is_empty());
+        let mut types = [(18, CType::U64), (19, CType::U64)].into();
+        assert!(groups(&ir, &mut types, &mut crate::render::names::Names::default()).is_empty());
+    }
+
+    #[test]
+    fn a_zero_half_is_a_lane_as_wide_as_the_other() {
+        let assign = |index, value| Stmt::Assign {
+            dest: vlk_ir::ir::RegRef { index, width: 64 },
+            value,
+            at: None,
+        };
+        let ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![assign(18, Expr::Const(0)), assign(19, Expr::Const(1 << 40))],
+        );
+        let mut types = [(18, CType::int(1, false)), (19, CType::U64)].into();
+        let groups = groups(&ir, &mut types, &mut crate::render::names::Names::default());
+        assert_eq!(groups[0].fields[0].1, "vector.low.u64");
+        assert_eq!(types[&18], CType::U64);
     }
 }

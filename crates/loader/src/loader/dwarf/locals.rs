@@ -75,6 +75,65 @@ fn location(
     if covered >= end { result } else { None }
 }
 
+/// Where a parameter is when its function is entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EntryPlace {
+    /// In these registers, by their DWARF numbers, one bit each; none where
+    /// a number is too large.
+    Registers(u32),
+    Memory,
+}
+
+/// Where the parameter at `parameter` is on entry to its function at
+/// `start`; none where it has no place there, as one the compiler removed.
+pub(super) fn entry_place(
+    dwarf: &Dwarf<Reader<'_>>,
+    unit: &Unit<Reader<'_>>,
+    parameter: gimli::UnitOffset<usize>,
+    start: u64,
+) -> Option<EntryPlace> {
+    let entry = unit.entry(parameter).ok()?;
+    let value = attribute(&entry, gimli::DW_AT_location)?;
+    let data = if let AttributeValue::Exprloc(expression) = value {
+        expression
+    } else {
+        let mut list = dwarf.attr_locations(unit, value).ok()??;
+        std::iter::from_fn(|| list.next().ok().flatten())
+            .find(|entry| entry.range.begin <= start && start < entry.range.end)?
+            .data
+    };
+    let mut operations = data.operations(unit.encoding());
+    let mut found = None;
+    // A value in two registers is a piece in each.
+    while let Ok(Some(operation)) = operations.next() {
+        match operation {
+            Operation::Register { register } => {
+                let bit = 1u32.checked_shl(u32::from(register.0)).unwrap_or(0);
+                found = match found {
+                    Some(EntryPlace::Registers(before)) => {
+                        Some(EntryPlace::Registers(before | bit))
+                    }
+                    _ => Some(EntryPlace::Registers(bit)),
+                };
+            }
+            Operation::Piece { .. } => {}
+            Operation::FrameOffset { .. }
+            | Operation::RegisterOffset { .. }
+            | Operation::CallFrameCFA
+                if found.is_none() =>
+            {
+                // Not where the operations go on to compute a value.
+                return match operations.next() {
+                    Ok(None | Some(Operation::PlusConstant { .. })) => Some(EntryPlace::Memory),
+                    _ => None,
+                };
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
 fn stack_offset(
     image: &Image,
     location: Location,

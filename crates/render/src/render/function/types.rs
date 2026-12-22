@@ -308,14 +308,20 @@ pub(super) fn local_pointer_types(
         .collect()
 }
 
+/// What the locals and the parameters on the stack that are pointers point at.
 pub(super) fn local_element_types(
     locals: &[super::super::locals::Local],
+    ir: &FunctionIr,
 ) -> FxHashMap<String, CType> {
-    locals
+    let locals = locals
         .iter()
         .flat_map(|local| local.named())
-        .filter_map(|local| match &local.ty {
-            Some(CType::Pointer(target)) => Some((local.name.clone(), target.as_ref().clone())),
+        .filter_map(|local| Some((&local.name, local.ty.as_ref()?)));
+    let parameters = ir.stack_params.iter().map(|param| (&param.name, &param.ty));
+    locals
+        .chain(parameters)
+        .filter_map(|(name, ty)| match ty {
+            CType::Pointer(target) => Some((name.clone(), target.as_ref().clone())),
             _ => None,
         })
         .collect()
@@ -461,6 +467,15 @@ pub(super) fn structure_members(ir: &FunctionIr) -> StructureMembers {
                     });
             }
         }
+    }
+    let pointer = vlk_arch::arch::pointer_bytes(ir.isa);
+    for member in members.values_mut() {
+        if !super::layouts::called_by_name(ir.members.iter(), &member.structure) {
+            member.ty = super::layouts::held(&member.ty, pointer);
+        }
+    }
+    for (_, element) in array_members.values_mut().flatten() {
+        *element = super::layouts::held(element, pointer);
     }
     StructureMembers {
         members,

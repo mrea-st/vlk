@@ -38,28 +38,32 @@ pub(super) fn bare(kind: CallKind, image: &Image, target: Option<u64>) -> Stmt {
 /// The stack pointer's move past the arguments that the callee at `target`
 /// removes itself.
 fn cleanup(image: &Image, target: u64) -> Option<Stmt> {
-    let Some(bytes) = crate::lift::callee_cleanup(image, target).filter(|bytes| *bytes != 0) else {
-        return None;
-    };
-    let sp = vlk_arch::arch::stack_pointer(image.isa);
+    crate::lift::callee_cleanup(image, target)
+        .filter(|bytes| *bytes != 0)
+        .map(|bytes| stack_moved(image.isa, bytes))
+}
+
+/// The stack pointer's move up by `bytes`.
+pub(super) fn stack_moved(isa: Isa, bytes: u16) -> Stmt {
+    let sp = vlk_arch::arch::stack_pointer(isa);
     let moved = Expr::bin(
         BinOp::Add,
         Expr::reg(sp, 64),
         Expr::constant(u64::from(bytes)),
     );
-    let value = if vlk_arch::arch::pointer_bytes(image.isa) == 4 {
+    let value = if vlk_arch::arch::pointer_bytes(isa) == 4 {
         Expr::bin(BinOp::And, moved, Expr::constant(0xffff_ffff))
     } else {
         moved
     };
-    Some(Stmt::Assign {
+    Stmt::Assign {
         dest: vlk_ir::ir::RegRef {
             index: sp,
             width: 64,
         },
         value,
         at: None,
-    })
+    }
 }
 
 pub(super) struct Calls {
@@ -249,11 +253,6 @@ impl Calls {
                 candidates: Vec::new(),
             }));
         }
-        if image.isa.mips() && kind == CallKind::Invoke {
-            super::mips32::count_format(image, summaries, &mut call, |register| {
-                self.known.registers.get(&register).copied()
-            });
-        }
         apply(&mut self.known, &call, image, &self.rules);
         self.loaded.clear();
         let mut made = vec![call];
@@ -362,15 +361,7 @@ pub(super) fn count_formats(
         return;
     }
     let begins = super::constants::entries(image, blocks, extra_targets, rules);
-    let further = |stmt: &Stmt| {
-        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
-            if summaries(*target).further_from != 0)
-    };
-    let holds = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(further)
-        .then(|| Held::at_entries(convention, blocks));
+    let holds = Held::before_further(summaries, convention, blocks);
     for (position, block) in blocks.iter_mut().enumerate() {
         let mut known = begins.get(&block.start).cloned().unwrap_or_default();
         // The slots whose words registers were loaded from, where the
@@ -378,17 +369,6 @@ pub(super) fn count_formats(
         let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
         let mut held = holds.as_ref().map(|holds| holds[position].clone());
         for stmt in &mut block.stmts {
-            if matches!(
-                stmt,
-                Stmt::Call {
-                    kind: CallKind::Tail,
-                    ..
-                }
-            ) {
-                super::mips32::count_format(image, summaries, stmt, |register| {
-                    known.registers.get(&register).copied()
-                });
-            }
             let through = match stmt {
                 Stmt::Call {
                     through: Some(Expr::Reg { index, .. }),
@@ -461,6 +441,23 @@ impl Held {
         });
     }
 
+    /// What each block starts with, where a call to a function that takes further
+    /// arguments is not counted yet.
+    fn before_further(
+        summaries: Summaries<'_>,
+        convention: Convention,
+        blocks: &[vlk_ir::ir::Block],
+    ) -> Option<Vec<Self>> {
+        blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| {
+                matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
+                    if counted_by_call(summaries(*target)))
+            })
+            .then(|| Self::at_entries(convention, blocks))
+    }
+
     /// What each block starts with. A block no path reaches holds nothing.
     fn at_entries(convention: Convention, blocks: &[vlk_ir::ir::Block]) -> Vec<Self> {
         let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
@@ -507,6 +504,67 @@ impl Held {
     }
 }
 
+/// Whether each call of the function tells how many arguments it passes.
+fn counted_by_call(summary: vlk_loader::loader::Summary) -> bool {
+    summary.further_from != 0 || summary.floats.is_some_and(|floats| floats != 0)
+}
+
+/// The registers of the arguments of an import that takes floats at some positions,
+/// in the order of the positions.
+fn by_position(summary: vlk_loader::loader::Summary, convention: Convention) -> Vec<u16> {
+    let (integers, floats) = (convention.arguments(), convention.float_arguments());
+    let positions = summary.float_positions;
+    let last = (u16::BITS - positions.leading_zeros()) as usize;
+    let mut taken = 0;
+    (0..last.max(usize::from(summary.further_from)))
+        .filter_map(|position| {
+            if positions >> position & 1 == 0 {
+                return integers.get(position).copied();
+            }
+            let place = if convention == Convention::Elfv2 {
+                taken
+            } else {
+                position
+            };
+            taken += 1;
+            floats.get(place).copied()
+        })
+        .collect()
+}
+
+/// Counts the arguments of the calls that became calls to functions of the program
+/// after the blocks were lifted, by the formats their own blocks set.
+pub(crate) fn count_further_arguments(
+    image: &Image,
+    summaries: Summaries<'_>,
+    convention: Convention,
+    blocks: &mut [vlk_ir::ir::Block],
+) {
+    let Some(holds) = Held::before_further(summaries, convention, blocks) else {
+        return;
+    };
+    for (block, mut held) in blocks.iter_mut().zip(holds) {
+        let mut constants = FxHashMap::<u16, u64>::default();
+        for stmt in &mut block.stmts {
+            count_further(image, summaries, stmt, &held, |register| {
+                constants.get(&register).copied()
+            });
+            held.pass(stmt);
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                constants.remove(&register);
+            });
+            if let Stmt::Assign {
+                dest,
+                value: Expr::Const(value),
+                ..
+            } = stmt
+            {
+                constants.insert(dest.index, *value);
+            }
+        }
+    }
+}
+
 /// Gives a call to a function of the program that takes further arguments
 /// those its caller passes: what the last named one asks for, where it is a
 /// constant format that covers every argument register the caller sets, or
@@ -533,7 +591,7 @@ fn count_further(
     let registers = convention.arguments();
     let summary = summaries(*target);
     let named = usize::from(summary.further_from);
-    if named == 0 || registers.is_empty() {
+    if !counted_by_call(summary) || registers.is_empty() {
         return;
     }
     let sets_past = |registers: &[u16], count: usize| {
@@ -548,13 +606,31 @@ fn count_further(
             .sources
             .contains(&vlk_loader::loader::NameSource::Plt)
     }) {
-        if !sets_past(registers, named) {
+        if summary.float_positions != 0 {
+            let passed = by_position(summary, *convention);
+            if held.set.iter().all(|register| {
+                passed.contains(register)
+                    || !registers.contains(register)
+                        && !convention.float_arguments().contains(register)
+            }) {
+                *args = Some(
+                    passed
+                        .iter()
+                        .map(|register| Expr::reg(*register, 64))
+                        .collect(),
+                );
+                *floats_named = true;
+            }
+        } else if !sets_past(registers, named) {
             *args = arguments(*kind, *convention, image.isa, Some(named), 0);
             let floats = summary
                 .floats
                 .filter(|floats| !sets_past(convention.float_arguments(), *floats));
             *floats_named = append_float_arguments(args, *convention, floats);
         }
+        return;
+    }
+    if named == 0 {
         return;
     }
     let format = registers
@@ -581,7 +657,7 @@ fn count_further(
                 .all(|register| !held.set.contains(register) || passed.contains(register))
         {
             *args = placed;
-            *floats_named = !convention.splits_wide_arguments();
+            *floats_named = names_floats(*convention);
             return;
         }
     }
@@ -598,6 +674,12 @@ fn count_further(
             named + passed_on.count()
         });
     *args = arguments(*kind, *convention, image.isa, Some(count), 0);
+}
+
+/// Whether the arguments a format places name the float registers among
+/// them.
+fn names_floats(convention: Convention) -> bool {
+    !convention.splits_wide_arguments() || !convention.unnamed_floats_take_integer_places()
 }
 
 /// The prototype of the library function `call` makes, where it reads a
@@ -658,7 +740,7 @@ fn format_call_lifted(
         return;
     };
     *args = format_call_arguments(image, *kind, *convention, prototype, &format);
-    *floats_named = args.is_some() && !convention.splits_wide_arguments();
+    *floats_named = args.is_some() && names_floats(*convention);
 }
 
 /// The arguments of a call of the variadic `prototype` with the constant
@@ -928,13 +1010,11 @@ pub(crate) fn call(
             .is_some_and(|prototype| prototype.variadic)
     });
     // The callee's code shows how many arguments it names, not how many a
-    // call passes. MIPS calls count them as they are lifted.
+    // call passes.
     let summary = target
         .filter(|_| !variadic)
         .map(summaries)
-        .filter(|summary| {
-            summary.further_from == 0 || matches!(convention, Convention::O32 | Convention::N64)
-        });
+        .filter(|summary| summary.further_from == 0);
     let cleanup_slots = if convention == Convention::Stdcall {
         target
             .and_then(|target| crate::lift::callee_cleanup(image, target))
@@ -972,7 +1052,7 @@ pub(crate) fn call(
         let floats = summary
             .and_then(|summary| summary.floats)
             .is_some_and(|floats| floats != 0);
-        if convention == Convention::N64 && floats {
+        if matches!(convention, Convention::N64 | Convention::Win64) && floats {
             // Each argument has its place, in the general register of that
             // place or the float one: a float is passed where the general
             // register is not read.
@@ -1246,8 +1326,9 @@ mod tests;
 /// passes them all on the stack: the words the block stores from where the stack
 /// pointer is at the call upwards, each before the call and not read again, up to the
 /// first word it leaves alone. A store after the block's previous call is all that
-/// counts, as the callee could not see the stores before it. A call through a
-/// pointer is left to what the pointer's type says.
+/// counts, as the callee could not see the stores before it, and a register the
+/// function saves as it starts is no argument. A call through a pointer is left to
+/// what the pointer's type says.
 pub(super) fn guess_stack_arguments(
     isa: Isa,
     summaries: Summaries<'_>,
@@ -1284,7 +1365,19 @@ pub(super) fn guess_stack_arguments(
         }
     }
     let offset = |expr: &Expr| offset(expr, sp, mask);
-    for block in blocks {
+    let register = |expr: &Expr| match expr {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if matches!(rhs.as_ref(), Expr::Const(value) if *value == mask) => match lhs.as_ref() {
+            Expr::Reg { index, .. } => Some(*index),
+            _ => None,
+        },
+        Expr::Reg { index, .. } => Some(*index),
+        _ => None,
+    };
+    for (position, block) in blocks.iter_mut().enumerate() {
         for at in 0..block.stmts.len() {
             let Stmt::Call {
                 kind: CallKind::Invoke,
@@ -1305,7 +1398,16 @@ pub(super) fn guess_stack_arguments(
             let mut shift = 0i64;
             let mut stored: Vec<i64> = Vec::new();
             let mut read: Vec<i64> = Vec::new();
-            for stmt in block.stmts[..at].iter().rev() {
+            let saves = |before: &[Stmt], value: &Expr| {
+                position == 0
+                    && register(value).is_some_and(|register| {
+                        !convention.clobbered().contains(&register)
+                            && !before.iter().any(|stmt| {
+                                vlk_ir::ir::visit::statement_writes_register(stmt, register)
+                            })
+                    })
+            };
+            for (place, stmt) in block.stmts[..at].iter().enumerate().rev() {
                 if matches!(stmt, Stmt::Call { .. }) {
                     break;
                 }
@@ -1331,9 +1433,12 @@ pub(super) fn guess_stack_arguments(
                     _ => break,
                 }
                 match stmt {
-                    Stmt::Store { addr, width, .. } if i64::from(*width) == word => {
+                    Stmt::Store {
+                        addr, value, width, ..
+                    } if i64::from(*width) == word => {
                         if let Some(at) = offset(addr).map(|at| at + shift)
                             && !read.contains(&at)
+                            && !saves(&block.stmts[..place], value)
                         {
                             stored.push(at);
                         }

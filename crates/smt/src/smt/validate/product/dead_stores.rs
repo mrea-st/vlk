@@ -2,17 +2,22 @@
 //! assignments: no path reads what was removed before writing it again or returning.
 //! A store other than to the function's own frame is written over in its block.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::memory::{
-    FrameAddresses, FrameBases, frame_loads, frame_offset, split_offset, statement_frame_bases,
+    FrameAddresses, FrameBases, NARROW_FRAME, split_offset, statement_frame_bases,
+    unwound_frame_addresses,
 };
-use vlk_ir::ir::{Block, Expr, Stmt};
+use vlk_ir::ir::{BinOp, Block, Expr, Stmt};
 
 use super::Application;
 
 /// What [`dead`] takes on trust of a frame whose addresses escape.
 pub(super) const UNADDRESSABLE_SAVES: &str = "callee-save slots are not addressable: no address the function computes from its frame or hands out reaches them";
+
+/// What [`unpassed`] takes on trust of calls whose arguments are not known.
+pub(super) const UNPASSED_SAVES: &str =
+    "a callee of unknown arguments takes no saved register as a stack argument";
 
 /// What [`unspecified`] takes on trust of the registers' entry values.
 pub(super) const MEANINGLESS_SCRATCH: &str =
@@ -22,38 +27,42 @@ pub(super) const MEANINGLESS_SCRATCH: &str =
 /// through them.
 struct Frame {
     sp: u16,
-    bases: Vec<Vec<FrameBases>>,
+    states: Vec<Vec<FrameAddresses>>,
     loads: Vec<Vec<Vec<(i64, u8)>>>,
     /// Whether other addresses may reach the frame too.
     escaped: bool,
 }
 
 impl Frame {
-    fn of(
-        blocks: &[Block],
-        sp: u16,
-        entries: Option<&[FrameAddresses]>,
-        landing_pads: &[(u64, Vec<(u64, u64)>)],
-    ) -> Option<Self> {
-        // The frame addresses are followed from the entries into the landing pads only
-        // where no address but the bases' reaches the frame.
-        let (bases, escaped) = match statement_frame_bases(blocks, sp, landing_pads) {
-            Some(bases) => (bases, false),
-            None if landing_pads.is_empty() => (escaped_bases(blocks, sp, entries?)?, true),
-            None => return None,
+    /// The frame of the original, or of the rewritten side for 1.
+    fn of(application: &Application, side: usize) -> Option<Self> {
+        let sp = application.stack_entries.0;
+        let blocks = [&application.before, &application.after][side];
+        let landing_pads = &application.landing_pads;
+        let (states, escaped) = match statement_frame_bases(blocks, sp, landing_pads) {
+            Some(bases) => (kept_states(bases), false),
+            None if landing_pads.is_empty() => {
+                let entries = application.frame_addresses[side].as_deref()?;
+                (escaped_states(blocks, sp, entries)?, true)
+            }
+            None => {
+                let narrow = application.narrow_stack.is_some();
+                let entries = unwound_frame_addresses(blocks, sp, narrow, landing_pads)?;
+                (escaped_states(blocks, sp, &entries)?, true)
+            }
         };
         let loads = blocks
             .iter()
-            .zip(&bases)
-            .map(|(block, bases)| {
+            .zip(&states)
+            .map(|(block, states)| {
                 block
                     .stmts
                     .iter()
-                    .zip(bases)
-                    .map(|(stmt, bases)| {
+                    .zip(states)
+                    .map(|(stmt, state)| {
                         let mut loads = Vec::new();
                         for operand in stmt.operands() {
-                            frame_loads(operand, bases, &mut loads);
+                            loads_of(operand, state, &mut loads);
                         }
                         loads
                     })
@@ -62,7 +71,7 @@ impl Frame {
             .collect();
         Some(Self {
             sp,
-            bases,
+            states,
             loads,
             escaped,
         })
@@ -71,36 +80,100 @@ impl Frame {
     /// The distance from the stack pointer on entry of the byte an address
     /// names at a statement, when the address is in the frame.
     fn slot(&self, addr: &Expr, at: (usize, usize)) -> Option<i64> {
-        frame_offset(addr, &self.bases[at.0][at.1])
+        slot(addr, &self.states[at.0][at.1])
     }
 }
 
-/// The frame bases before each statement where [`FrameAddresses`] follows a 64-bit
-/// frame from `entries`.
-fn escaped_bases(
+/// How far past the stack pointer on entry an address points that is in the frame: 32-bit
+/// addresses that far apart by a turn of the address space are one.
+fn slot(addr: &Expr, state: &FrameAddresses) -> Option<i64> {
+    let offset = state.offset(addr)?;
+    Some(if state.narrow {
+        i64::from(offset as i32)
+    } else {
+        offset
+    })
+}
+
+fn loads_of(expr: &Expr, state: &FrameAddresses, loads: &mut Vec<(i64, u8)>) {
+    if let Expr::Load { addr, width, .. } = expr
+        && let Some(offset) = slot(addr, state)
+    {
+        loads.push((offset, *width));
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        loads_of(child, state, loads);
+    }
+}
+
+fn kept_states(bases: Vec<Vec<FrameBases>>) -> Vec<Vec<FrameAddresses>> {
+    let state = |bases| FrameAddresses {
+        bases,
+        others: BTreeSet::new(),
+        escaped: false,
+        narrow: false,
+    };
+    bases
+        .into_iter()
+        .map(|block| block.into_iter().map(state).collect())
+        .collect()
+}
+
+/// What is held of the frame before each statement where [`FrameAddresses`] follows it
+/// from `entries`.
+fn escaped_states(
     blocks: &[Block],
     sp: u16,
     entries: &[FrameAddresses],
-) -> Option<Vec<Vec<FrameBases>>> {
+) -> Option<Vec<Vec<FrameAddresses>>> {
+    // Past this distance an address read at 32 bits is not followed.
+    let followed = |state: &FrameAddresses| {
+        !state.narrow
+            || state
+                .bases
+                .values()
+                .all(|offset| offset.unsigned_abs() < NARROW_FRAME.unsigned_abs())
+    };
     blocks
         .iter()
         .zip(entries)
         .map(|(block, entry)| {
-            if entry.narrow {
-                return None;
-            }
             let mut state = entry.clone();
             block
                 .stmts
                 .iter()
                 .map(|stmt| {
-                    let before = state.bases.clone();
+                    let before = state.clone();
                     state.step(stmt, sp)?;
-                    Some(before)
+                    followed(&before).then_some(before)
                 })
                 .collect()
         })
         .collect()
+}
+
+/// The register a statement loads whole from memory, the address and the width, whether or
+/// not the bits past those loaded are masked.
+fn restored(stmt: &Stmt) -> Option<(u16, &Expr, u8)> {
+    let Stmt::Assign { dest, value, .. } = stmt else {
+        return None;
+    };
+    let load = match value {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } if matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Load { width, .. }, Expr::Const(kept))
+            if !kept & vlk_ir::ir::semantics::mask(8 * u32::from(*width)) == 0) =>
+        {
+            lhs
+        }
+        other => other,
+    };
+    match load {
+        Expr::Load { addr, width, .. } => Some((dest.index, addr, *width)),
+        _ => None,
+    }
 }
 
 /// Whether the store at `at` fills a callee-save slot: it stores a register the caller
@@ -127,14 +200,12 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
     let slot = frame.slot(addr, at);
     let reloaded = blocks.iter().enumerate().any(|(block, contents)| {
         contents.stmts.iter().enumerate().any(|(number, stmt)| {
-            matches!(stmt, Stmt::Assign {
-                dest,
-                value: Expr::Load { addr, width: read, .. },
-                ..
-            } if dest.index == register
-                && read == width
-                && slot.is_some()
-                && frame.slot(addr, (block, number)) == slot)
+            restored(stmt).is_some_and(|(restored, addr, read)| {
+                restored == register
+                    && read == *width
+                    && slot.is_some()
+                    && frame.slot(addr, (block, number)) == slot
+            })
         })
     });
     if !reloaded {
@@ -144,7 +215,11 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
     if blocks[at.0].stmts[..at.1].iter().any(writes) {
         return false;
     }
-    let successors = vlk_ir::ir::cfg::block_successors(blocks);
+    let unwound = vlk_ir::ir::cfg::Cfg::new(blocks, &application.landing_pads).successors;
+    let mut successors = vlk_ir::ir::cfg::block_successors(blocks);
+    for (normal, all) in successors.iter_mut().zip(unwound) {
+        normal.extend(all);
+    }
     let predecessors = vlk_ir::ir::cfg::predecessors(&successors);
     let mut before = vec![false; blocks.len()];
     let mut pending = predecessors[at.0].clone();
@@ -157,6 +232,101 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
         .iter()
         .zip(blocks)
         .any(|(&before, block)| before && block.stmts.iter().any(writes))
+}
+
+/// The blocks of the original without what [`check`] may show removed that the rewritten
+/// side has no store for, where the rewrite does more than remove statements: callee saves
+/// with their reloads, and stores to the frame that their block writes over or, where no
+/// address of the frame escapes, any. None where [`super::slots::separated`] tells the two
+/// frames apart, which needs no such step.
+#[must_use]
+pub fn thinned(application: &Application) -> Option<Vec<Block>> {
+    let sp = application.stack_entries.0;
+    let blocks = &application.before;
+    let original = Frame::of(application, 0)?;
+    if removed(blocks, &application.after).is_some() {
+        return None;
+    }
+    let rewritten = Frame::of(application, 1)?;
+    let stored = |frame: &Frame, at, stmt: &Stmt| match stmt {
+        Stmt::Store {
+            addr,
+            value: Expr::Reg { index, .. },
+            width,
+            ..
+        } => Some((*index, frame.slot(addr, at)?, *width)),
+        _ => None,
+    };
+    let kept: BTreeSet<(u16, i64, u8)> = statements(&application.after)
+        .filter_map(|(at, stmt)| stored(&rewritten, at, stmt))
+        .collect();
+    let gone: BTreeSet<(u16, i64, u8)> = statements(blocks)
+        .filter_map(|(at, stmt)| {
+            let slot = stored(&original, at, stmt)?;
+            (!kept.contains(&slot) && saves(application, &original, at, sp)).then_some(slot)
+        })
+        .collect();
+    let mut absent = BTreeSet::new();
+    let places = |frame: &Frame, blocks: &[Block]| {
+        let mut places: BTreeMap<(u64, i64, u8), Vec<(usize, usize)>> = BTreeMap::new();
+        for (at, stmt) in statements(blocks) {
+            if let Stmt::Store { addr, width, .. } = stmt
+                && let Some(slot) = frame.slot(addr, at)
+            {
+                let place = (blocks[at.0].start, slot, *width);
+                places.entry(place).or_default().push(at);
+            }
+        }
+        places
+    };
+    let left = places(&rewritten, &application.after);
+    for (place, stores) in places(&original, blocks) {
+        let mut surplus = stores
+            .len()
+            .saturating_sub(left.get(&place).map_or(0, Vec::len));
+        for overwriting in [true, false] {
+            if !overwriting && original.escaped {
+                break;
+            }
+            for &at in &stores {
+                if surplus > 0
+                    && !absent.contains(&at)
+                    && (!overwriting || overwritten(application, &absent, at))
+                {
+                    absent.insert(at);
+                    surplus -= 1;
+                }
+            }
+        }
+    }
+    if gone.is_empty() && absent.is_empty()
+        || !original.escaped && super::slots::separated(application).is_some()
+    {
+        return None;
+    }
+    let mut thinned = blocks.clone();
+    for (block, contents) in thinned.iter_mut().enumerate() {
+        let mut number = 0;
+        contents.stmts.retain(|stmt| {
+            let at = (block, number);
+            number += 1;
+            let slot = match restored(stmt) {
+                Some((register, addr, width)) => {
+                    original.slot(addr, at).map(|slot| (register, slot, width))
+                }
+                None => stored(&original, at, stmt),
+            };
+            !absent.contains(&at) && !slot.is_some_and(|slot| gone.contains(&slot))
+        });
+    }
+    Some(thinned)
+}
+
+fn statements(blocks: &[Block]) -> impl Iterator<Item = ((usize, usize), &Stmt)> {
+    blocks.iter().enumerate().flat_map(|(block, contents)| {
+        let stmts = contents.stmts.iter().enumerate();
+        stmts.map(move |(number, stmt)| ((block, number), stmt))
+    })
 }
 
 /// Whether the store at `at` keeps nothing: it is to the frame, and stores the value a
@@ -222,7 +392,6 @@ pub(super) fn assumes_meaningless_scratch(application: &Application) -> bool {
 /// Whether [`check`] takes [`UNADDRESSABLE_SAVES`] on trust: it removes stores from a
 /// frame whose addresses escape.
 pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
-    let sp = application.stack_entries.0;
     removed_for_good(application).is_some_and(|removed| {
         removed.iter().any(|(block, position)| {
             matches!(
@@ -230,8 +399,147 @@ pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
                 Stmt::Store { .. }
             )
         })
-    }) && statement_frame_bases(&application.before, sp, &application.landing_pads).is_none()
-        && application.frame_addresses[0].is_some()
+    }) && Frame::of(application, 0).is_some_and(|frame| frame.escaped)
+}
+
+/// Whether [`check`] takes [`UNPASSED_SAVES`] on trust: it removes a callee save that a call
+/// of unknown arguments finds in its slot.
+pub(super) fn assumes_unpassed_saves(application: &Application) -> bool {
+    matches!(walked(application), Some(Ok(true)))
+}
+
+/// The registers the convention keeps that Swift passes its context, error and self in.
+fn context_registers(convention: vlk_types::types::Convention) -> &'static [u16] {
+    use vlk_types::types::Convention;
+    match convention {
+        Convention::SysV | Convention::Win64 => &[12, 13, 14],
+        Convention::Aapcs64 => &[20, 21, 22],
+        Convention::Aapcs32 => &[8, 10],
+        _ => &[],
+    }
+}
+
+/// Whether the store at `at` fills a callee-save slot with a value no call may mean to pass:
+/// the caller's own in a register the convention keeps and that carries nothing into the
+/// function. Nothing else is stored in the slot, and the register is reloaded from it
+/// before each return, or tail call, that a path after the store writes it on the way to.
+fn unpassed(
+    application: &Application,
+    frame: &Frame,
+    index: &rustc_hash::FxHashMap<u64, usize>,
+    at: (usize, usize),
+) -> bool {
+    use vlk_types::types::Convention;
+    let (blocks, convention, sp) = (&application.before, application.convention, frame.sp);
+    let Stmt::Store {
+        addr,
+        value: Expr::Reg {
+            index: register, ..
+        },
+        width,
+        ..
+    } = &blocks[at.0].stmts[at.1]
+    else {
+        return false;
+    };
+    let (register, width) = (*register, *width);
+    let Some(start) = frame.slot(addr, at) else {
+        return false;
+    };
+    let carries = matches!(
+        convention,
+        Convention::GoAmd64 | Convention::GoArm64 | Convention::GoAbi0 | Convention::GoAbi0Arm64
+    ) || convention.clobbered().contains(&register)
+        || convention.arguments().contains(&register)
+        || convention.fixed().contains(&register)
+        || context_registers(convention).contains(&register)
+        || link_register(convention) == Some(register);
+    if carries || !saves(application, frame, at, sp) {
+        return false;
+    }
+    let disturbed = statements(blocks).any(|(other, stmt)| {
+        matches!(stmt, Stmt::Store { addr, value, width: written, .. }
+            if frame
+                .slot(addr, other)
+                .is_some_and(|slot| overlap(start, width, slot, *written))
+                && !(frame.slot(addr, other) == Some(start)
+                    && *written == width
+                    && matches!(value, Expr::Reg { index, .. } if *index == register)
+                    && saves(application, frame, other, sp)))
+    });
+    if disturbed {
+        return false;
+    }
+    let mut entered = BTreeSet::new();
+    let mut pending = vec![((at.0, at.1 + 1), false)];
+    while let Some(((block, from), mut written)) = pending.pop() {
+        if from == 0 && !entered.insert((block, written)) {
+            continue;
+        }
+        let mut ended = false;
+        for (number, stmt) in blocks[block].stmts.iter().enumerate().skip(from) {
+            let returns = matches!(
+                stmt,
+                Stmt::Ret { .. }
+                    | Stmt::Call {
+                        kind: vlk_types::types::CallKind::Tail,
+                        ..
+                    }
+            );
+            if returns && written {
+                return false;
+            }
+            if vlk_ir::ir::visit::statement_writes_register(stmt, register) {
+                written = !restored(stmt).is_some_and(|(_, addr, read)| {
+                    read == width && frame.slot(addr, (block, number)) == Some(start)
+                });
+            }
+            let mut next = Vec::new();
+            let Ok(over) = follow(application, (block, stmt), index, &mut next) else {
+                return false;
+            };
+            pending.extend(next.into_iter().map(|place| (place, written)));
+            ended = over;
+            if ended {
+                break;
+            }
+        }
+        if !ended {
+            if block + 1 >= blocks.len() {
+                return false;
+            }
+            pending.push(((block + 1, 0), written));
+        }
+    }
+    true
+}
+
+/// What a call of unknown arguments may read of the `width` bytes at `start` of the frame,
+/// going by the bytes of stack arguments known of it: nothing, or what it is passed there;
+/// none where nothing is known.
+fn passed(frame: &Frame, stmt: &Stmt, at: (usize, usize), start: i64, width: u8) -> Option<bool> {
+    let Stmt::Call {
+        pushed_args,
+        stack_depth,
+        argument_bytes,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    let sp = frame.states[at.0][at.1].bases.get(&frame.sp)?;
+    let bottom = sp.checked_sub_unsigned(*stack_depth)?;
+    let reaches = |bytes: u64| {
+        i64::try_from(bytes)
+            .ok()
+            .and_then(|bytes| bottom.checked_add(bytes))
+            .is_none_or(|limit| start < limit && bottom < start + i64::from(width))
+    };
+    if *pushed_args != 0 && reaches(*pushed_args) {
+        return Some(true);
+    }
+    // Go's callee finds its arguments past the return address, or the room for one.
+    argument_bytes.map(|bytes| reaches(u64::from(bytes) + 8))
 }
 
 /// An assignment of any width leaves the register holding nothing but what it wrote.
@@ -378,6 +686,11 @@ fn link_register(convention: vlk_types::types::Convention) -> Option<u16> {
 /// `None` when the application does not only remove stores and assignments, or removes
 /// assignments alone.
 pub(super) fn check(application: &Application) -> Option<Result<(), &'static str>> {
+    walked(application).map(|walked| walked.map(|_| ()))
+}
+
+/// As [`check`], with whether it rests on [`UNPASSED_SAVES`].
+fn walked(application: &Application) -> Option<Result<bool, &'static str>> {
     let sp = application.stack_entries.0;
     let removed = removed(&application.before, &application.after)?;
     // Removed assignments alone are for the solver: an assignment is not
@@ -391,6 +704,31 @@ pub(super) fn check(application: &Application) -> Option<Result<(), &'static str
         return None;
     }
     Some(dead(application, sp, &removed))
+}
+
+/// The address a machine instruction reads or writes memory at and the most bytes it
+/// reaches there, or no address where it reaches no memory; none for one that is not known
+/// to stay within so many bytes.
+fn machine_access(stmt: &Stmt) -> Option<Option<(&Expr, u8)>> {
+    use vlk_ir::ir::MachineInstruction as Machine;
+    let Stmt::Machine {
+        instruction,
+        inputs,
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    match instruction {
+        Machine::Atomic { width, .. }
+        | Machine::ArmLoadAcquire { width }
+        | Machine::ArmExclusive { width, .. } => {
+            // Two values lie side by side.
+            Some(Some((inputs.first()?, width.checked_mul(2)?)))
+        }
+        Machine::ArmCacheZero | Machine::VaStart(_) | Machine::VaArg(_) => None,
+        _ => Some(None),
+    }
 }
 
 /// The places to go on from after the statement at `number` of block
@@ -444,6 +782,7 @@ fn follow(
             }
             Ok(true)
         }
+        Stmt::Machine { .. } if machine_access(stmt).is_some() => Ok(false),
         Stmt::BrifFlags { .. }
         | Stmt::BrIndirect { .. }
         | Stmt::Machine { .. }
@@ -458,8 +797,9 @@ fn dead(
     application: &Application,
     sp: u16,
     removed: &[(usize, usize)],
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let blocks = &application.before;
+    let mut trusted = false;
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let removed: Vec<(usize, usize)> = removed
@@ -468,7 +808,7 @@ fn dead(
         .filter(|&at| !overwritten(application, &absent, at))
         .collect();
     if removed.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let unspecified: BTreeSet<(usize, usize)> = removed
         .iter()
@@ -479,14 +819,9 @@ fn dead(
     // Where other addresses do, none reaches a callee-save slot, so only the saves
     // may be removed.
     let unfollowed = "a store was removed from a frame whose addresses are not followed";
-    let Some(frame) = Frame::of(
-        blocks,
-        sp,
-        application.frame_addresses[0].as_deref(),
-        &application.landing_pads,
-    ) else {
+    let Some(frame) = Frame::of(application, 0) else {
         return if unspecified.len() == removed.len() {
-            Ok(())
+            Ok(false)
         } else {
             Err(unfollowed)
         };
@@ -559,6 +894,13 @@ fn dead(
                 {
                     return Err("a removed store is read");
                 }
+                // One at an address the frame's do not name reaches no slot, as a load.
+                if let Some(Some((addr, reached))) = machine_access(stmt)
+                    && let Some(other) = frame.slot(addr, (current, number))
+                    && overlap(start, *width, other, reached)
+                {
+                    return Err("a removed store is read");
+                }
                 match stmt {
                     Stmt::Store {
                         addr,
@@ -576,7 +918,21 @@ fn dead(
                     // arguments are not known may read anything passed on
                     // the stack.
                     Stmt::Call { args: None, .. } => {
-                        return Err("a removed store is followed by a call of unknown arguments");
+                        match passed(&frame, stmt, (current, number), start, *width) {
+                            Some(false) => {}
+                            None if unpassed(application, &frame, &index, (block, position)) => {
+                                trusted = true;
+                            }
+                            _ => {
+                                return Err(
+                                    "a removed store is followed by a call of unknown arguments",
+                                );
+                            }
+                        }
+                        match follow(application, (current, stmt), &index, &mut pending) {
+                            Ok(over) => ended = over,
+                            Err(reason) => return Err(reason),
+                        }
                     }
                     other => match follow(application, (current, other), &index, &mut pending) {
                         Ok(over) => ended = over,
@@ -595,7 +951,7 @@ fn dead(
             }
         }
     }
-    Ok(())
+    Ok(trusted)
 }
 
 /// Checks that no path from after `from` reads `register` before it is
@@ -620,7 +976,10 @@ fn unread(
             if absent.contains(&(current, number)) {
                 continue;
             }
-            if vlk_ir::ir::visit::statement_reads(stmt).contains(&register) {
+            // An output narrower than its register keeps the rest of it.
+            let kept = matches!(stmt, Stmt::Machine { .. })
+                && vlk_ir::ir::visit::statement_writes_register(stmt, register);
+            if kept || vlk_ir::ir::visit::statement_reads(stmt).contains(&register) {
                 return Err("a register whose reload was removed is read");
             }
             ended = match stmt {
@@ -655,7 +1014,7 @@ fn unframed(
         for (number, stmt) in contents.stmts.iter().enumerate() {
             let at = (block, number);
             if matches!(stmt, Stmt::Ret { .. })
-                && frame.bases[block][number].get(&frame.sp) != Some(&0)
+                && frame.states[block][number].bases.get(&frame.sp) != Some(&0)
             {
                 return Err("the stack pointer's moves were removed and do not cancel");
             }

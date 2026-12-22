@@ -2652,6 +2652,7 @@ impl State {
                 | vlk_types::types::Convention::Stdcall
                 | vlk_types::types::Convention::Fastcall
                 | vlk_types::types::Convention::Thiscall
+                | vlk_types::types::Convention::Regparm
         ) {
             return Err(invalid("unsupported stack argument convention"));
         }

@@ -14,8 +14,6 @@ mod steps;
 mod tables;
 pub mod text;
 
-pub(super) use formats::count_format;
-pub(crate) use formats::count_from_block_format;
 pub(super) use formats::split_shared_calls;
 pub(crate) use starts::{direct_transfers, function_starts};
 pub(super) use steps::decode_ordered;

@@ -106,6 +106,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         unset_on_entry: BTreeSet::new(),
         spills: None,
         unreached: BTreeSet::new(),
+        first: None,
     }
 }
 
@@ -157,6 +158,7 @@ fn assuming(
             unset_on_entry: BTreeSet::new(),
             spills: None,
             unreached: BTreeSet::new(),
+            first: None,
         },
         50_000_000,
         1_000_000_000,
@@ -202,6 +204,7 @@ fn aligned(
             unset_on_entry: BTreeSet::new(),
             spills: None,
             unreached: BTreeSet::new(),
+            first: None,
         },
         50_000_000,
         1_000_000_000,
@@ -1068,6 +1071,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 unset_on_entry: BTreeSet::new(),
                 spills: None,
                 unreached: BTreeSet::new(),
+                first: None,
             },
             50_000_000,
             1_000_000_000,
@@ -1123,6 +1127,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 unset_on_entry: BTreeSet::new(),
                 spills: None,
                 unreached: BTreeSet::new(),
+                first: None,
             },
             50_000_000,
             1_000_000_000,
@@ -1851,6 +1856,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             unset_on_entry: BTreeSet::new(),
             spills: None,
             unreached: BTreeSet::new(),
+            first: None,
         };
         application.without_result_address = without;
         check(&application, 50_000_000, 1_000_000_000)
@@ -8055,6 +8061,240 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
 }
 
 #[test]
+fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    let undefined = || Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let low = |upper: Expr| {
+        raw_bin(
+            BinOp::Or,
+            raw_bin(BinOp::And, upper, Expr::Const(!0xff)),
+            Expr::Const(1),
+        )
+    };
+    let unchecked =
+        Verdict::Unchecked("a statement other than an assignment hands on an undefined value");
+    let checked = |before: Vec<Stmt>, after: Vec<Stmt>| {
+        check(
+            &application(vec![block(0, before)], vec![block(0, after)]),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    let stored = |addr: Expr, value: Expr| vec![store(addr, value), ret(Expr::Const(0))];
+    let at = || Expr::Const(0x4000);
+    let copied = |value: Expr| {
+        vec![
+            assign(2, plus(1, 8)),
+            store(r(2), value),
+            ret(Expr::Const(0)),
+        ]
+    };
+    assert_eq!(
+        checked(
+            copied(low(undefined())),
+            stored(plus(1, 8), low(undefined()))
+        ),
+        Verdict::Proved
+    );
+    assert_eq!(
+        checked(
+            copied(low(undefined())),
+            stored(plus(1, 16), low(undefined()))
+        ),
+        unchecked
+    );
+    // A value the function computes is no undefined one.
+    assert_eq!(
+        checked(stored(at(), low(r(2))), stored(at(), low(undefined()))),
+        unchecked
+    );
+    // What a call leaves in a register it changes is.
+    let call = || call_of(Convention::SysV, Some(Vec::new()));
+    let after_call = |value: Expr| [vec![call()], stored(at(), value)].concat();
+    assert_eq!(
+        checked(after_call(low(r(1))), after_call(low(undefined()))),
+        Verdict::Proved
+    );
+    assert_eq!(
+        checked(after_call(low(r(3))), after_call(low(undefined()))),
+        unchecked
+    );
+}
+
+#[test]
+fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
+    let atomic = |addr: Expr, output: u16| Stmt::Machine {
+        at: None,
+        instruction: vlk_ir::ir::MachineInstruction::Atomic {
+            op: vlk_ir::ir::AtomicOp::Add,
+            width: 4,
+            ordering: vlk_ir::ir::Ordering::SeqCst,
+        },
+        inputs: vec![addr, Expr::Const(1)],
+        outputs: vec![vlk_ir::ir::RegRef {
+            index: output,
+            width: 32,
+        }],
+    };
+    let checked = |between: Stmt| {
+        let kept = vec![assign(3, plus(1, 1)), between];
+        let around = [
+            vec![store(plus(4, 8), r(3))],
+            kept.clone(),
+            vec![assign(3, frame_load(8))],
+        ];
+        let (before, after) = (in_frame(around.concat()), in_frame(kept));
+        let application = Application {
+            frame_addresses: [&before, &after]
+                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
+            ..framed_unfollowed(before, after)
+        };
+        super::dead_stores::check(&application)
+    };
+    assert_eq!(checked(atomic(r(1), 0)), Some(Ok(())));
+    assert_eq!(checked(atomic(Expr::Const(0x5000), 0)), Some(Ok(())));
+    assert_eq!(checked(atomic(plus(4, 16), 0)), Some(Ok(())));
+    for past in [8, 12, 4, 1] {
+        assert_eq!(
+            checked(atomic(plus(4, past), 0)),
+            Some(Err("a removed store is read")),
+            "at {past}"
+        );
+    }
+    let cleared = Stmt::Machine {
+        at: None,
+        instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero,
+        inputs: vec![r(1)],
+        outputs: Vec::new(),
+    };
+    assert_eq!(
+        checked(cleared),
+        Some(Err(
+            "a removed statement is followed by one that may read anything"
+        ))
+    );
+}
+
+#[test]
+fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
+    let unknown = |pushed: u64, bytes: Option<u32>| {
+        let mut call = call_of(Convention::SysV, None);
+        if let Stmt::Call {
+            pushed_args,
+            argument_bytes,
+            ..
+        } = &mut call
+        {
+            (*pushed_args, *argument_bytes) = (pushed, bytes);
+        }
+        call
+    };
+    let slot = || plus(4, 8);
+    let checked = |convention, before: Vec<Block>, after: Vec<Block>| {
+        let application = Application {
+            convention,
+            ..framed(before, after)
+        };
+        let assumed = application
+            .assumptions()
+            .contains(&"a callee of unknown arguments takes no saved register as a stack argument");
+        let verdict = check(&application, 50_000_000, 1_000_000_000);
+        (verdict == Verdict::Proved, assumed)
+    };
+    let saving = |convention, register: u16, between: Vec<Stmt>| {
+        let kept = [vec![assign(register, plus(1, 1))], between].concat();
+        let around = [
+            vec![store(slot(), r(register))],
+            kept.clone(),
+            vec![assign(register, frame_load(8))],
+        ];
+        checked(convention, in_frame(around.concat()), in_frame(kept))
+    };
+    let plain = || vec![unknown(0, None)];
+    assert_eq!(saving(Convention::SysV, 3, plain()), (true, true));
+    assert_eq!(saving(Convention::SysV, 3, vec![call()]), (true, false));
+
+    // Registers that may carry something in, and conventions that keep none.
+    for (convention, register) in [
+        (Convention::SysV, 12),
+        (Convention::SysV, 13),
+        (Convention::SysV, 7),
+        (Convention::Aapcs64, 20),
+        (Convention::Aapcs64, 21),
+        (Convention::Aapcs64, 30),
+        (Convention::GoAmd64, 5),
+        (Convention::GoAmd64, 3),
+    ] {
+        assert_eq!(
+            saving(convention, register, plain()),
+            (false, false),
+            "{convention:?} r{register}"
+        );
+    }
+
+    // The slot holds something else at the call.
+    for other in [store(slot(), r(1)), store_of(plus(4, 12), r(1), 4)] {
+        let written = [vec![other], plain()].concat();
+        let (_, assumed) = saving(Convention::SysV, 3, written);
+        assert!(!assumed);
+    }
+    let late = |saved: bool| {
+        let mut stmts = vec![assign(3, plus(1, 1))];
+        if saved {
+            stmts.push(store(slot(), r(3)));
+        }
+        stmts.extend(plain());
+        if saved {
+            stmts.push(assign(3, frame_load(8)));
+        }
+        in_frame(stmts)
+    };
+    assert_eq!(
+        checked(Convention::SysV, late(true), late(false)),
+        (false, false)
+    );
+
+    // One of two returns has no reload.
+    let returning = |saved: bool, reloads: bool| {
+        let leave = |reload: bool| {
+            let reload = reload.then(|| assign(3, frame_load(8)));
+            let rest = [assign(4, plus(4, 32)), ret(r(0))];
+            reload.into_iter().chain(rest).collect::<Vec<_>>()
+        };
+        let mut first = vec![assign(4, plus(4, -32))];
+        first.extend(saved.then(|| store(slot(), r(3))));
+        first.push(assign(3, plus(1, 1)));
+        first.extend(plain());
+        first.push(when(Cond::Eq, r(0), 0, 0x20));
+        vec![
+            block(0, first),
+            block(0x10, leave(saved)),
+            block(0x20, leave(saved && reloads)),
+        ]
+    };
+    let ways = |reloads| {
+        checked(
+            Convention::SysV,
+            returning(true, reloads),
+            returning(false, reloads),
+        )
+    };
+    assert_eq!(ways(true), (true, true));
+    assert_eq!(ways(false), (false, false));
+
+    // What the call says of its stack arguments decides alone.
+    let told = |pushed, bytes| {
+        let call = unknown(pushed, bytes);
+        saving(Convention::SysV, 3, vec![call])
+    };
+    assert_eq!(told(0, Some(0)), (true, false));
+    assert_eq!(told(0, Some(8)), (false, false));
+    assert_eq!(told(16, None), (false, false));
+}
+
+#[test]
 fn a_mask_on_a_whole_lane_is_compared_on_both_sides() {
     if !crate::smt::z3_available("product validation") {
         return;
@@ -8276,6 +8516,65 @@ fn a_removed_store_is_followed_into_the_landing_pads_its_calls_unwind_into() {
     assert_eq!(
         checked(vec![assign(3, r(4))], vec![assign(0, through_rbx)]),
         read
+    );
+}
+
+#[test]
+fn a_save_may_go_from_a_frame_that_escapes_where_the_landing_pads_leave_its_slot() {
+    let mut call = call_of(Convention::SysV, Some(vec![plus(4, 16)]));
+    if let Stmt::Call { at, .. } = &mut call {
+        *at = Some(0x10);
+    }
+    let (saved, reload) = (store(plus(4, 8), r(3)), assign(3, frame_load(8)));
+    let body = assign(3, plus(1, 1));
+    let leave = || vec![assign(4, plus(4, 32)), ret(r(0))];
+    let checked = |before: Vec<Block>| {
+        let mut after = before.clone();
+        for block in &mut after {
+            block.stmts.retain(|stmt| *stmt != saved && *stmt != reload);
+        }
+        let mut application = framed_unfollowed(before, after);
+        application.landing_pads = vec![(0x40, vec![(0, 0x20)])];
+        let verdict = check(&application, 50_000_000, 1_000_000_000);
+        (verdict, application.assumptions().len())
+    };
+    let entered = |stmts: Vec<Stmt>| [vec![assign(4, plus(4, -32))], stmts].concat();
+    let unwinding = |pad: Vec<Stmt>| {
+        let entry = vec![saved.clone(), body.clone(), call.clone(), reload.clone()];
+        vec![
+            block(0, [entered(entry), leave()].concat()),
+            block(0x40, [pad, vec![reload.clone()], leave()].concat()),
+        ]
+    };
+    assert_eq!(
+        checked(unwinding(vec![assign(0, Expr::Const(0))])),
+        (Verdict::Proved, 1)
+    );
+    assert_eq!(
+        checked(unwinding(vec![assign(0, frame_load(8))])).0,
+        Verdict::Unchecked("a removed store is read")
+    );
+    // The landing pad writes the register before it is stored.
+    let store_after_pad = vec![
+        block(0, entered(vec![call.clone()])),
+        block(
+            0x20,
+            [vec![saved.clone(), reload.clone()], leave()].concat(),
+        ),
+        block(
+            0x40,
+            vec![
+                body.clone(),
+                Stmt::Br {
+                    at: None,
+                    target: Some(0x20),
+                },
+            ],
+        ),
+    ];
+    assert_eq!(
+        checked(store_after_pad).0,
+        Verdict::Unchecked("a store was removed from a frame whose addresses are not followed")
     );
 }
 
@@ -9141,6 +9440,48 @@ fn a_hint_chooses_what_is_tried_first_and_never_the_verdict() {
     }
 }
 
+/// What else a check reads changes while the equations that prove it stay.
+#[test]
+fn a_changed_application_is_tried_with_the_last_hint_of_its_place() {
+    if !crate::smt::z3_available("kept hints") {
+        return;
+    }
+    const VALUE: u64 = 0x1234_5678_9abc;
+    let step = raw_bin(BinOp::Sub, r(2), Expr::Const(u64::MAX));
+    let rewritten = |result: u64| {
+        application(
+            entered_for_one_value(VALUE, plus(2, 1), r(6)),
+            entered_for_one_value(VALUE, step.clone(), Expr::Const(result)),
+        )
+    };
+    let first = rewritten(VALUE);
+    let changed = Application {
+        narrow_registers: [9].into(),
+        ..first.clone()
+    };
+    assert_ne!(first.key(), changed.key());
+    let kept = std::sync::Arc::new(Kept::default());
+    assert_eq!(checked_keeping(&first, &kept).0, Verdict::Proved);
+    let hints_of = |application: &Application| {
+        let again = std::sync::Arc::new(Kept::default());
+        for key in [hints::key(&first), hints::place(&first)] {
+            again.keep(&key, &kept.recall(&key).expect("a hint"));
+        }
+        let (verdict, queries) = checked_keeping(application, &again);
+        (verdict, queries, again)
+    };
+    let (_, without) = checked_keeping(&changed, &std::sync::Arc::default());
+    let (verdict, with, again) = hints_of(&changed);
+    assert_eq!(verdict, Verdict::Proved);
+    assert!(
+        with < without,
+        "{with} queries with the hint, {without} without"
+    );
+    assert!(again.recall(&hints::key(&changed)).is_some());
+    let (verdict, ..) = hints_of(&rewritten(VALUE + 1));
+    assert!(not_proved(&verdict), "{verdict:?}");
+}
+
 /// A check whose every reply is kept asks for nothing the run that kept them did not.
 #[test]
 fn a_check_repeats_the_run_whose_replies_are_kept() {
@@ -9256,4 +9597,26 @@ fn an_application_proved_in_a_later_model_is_tried_in_it_first() {
     forged.keep(&hints::key(&wrong), &hint);
     let (verdict, _) = checked_keeping(&wrong, &forged);
     assert!(!matches!(verdict, Verdict::Proved), "{verdict:?}");
+}
+
+#[test]
+fn an_entry_alignment_the_convention_does_not_promise_is_counted() {
+    use vlk_types::types::{Convention, EntryAlignment};
+    let counted = |convention, alignment: Option<(u64, u64)>| {
+        let blocks = vec![block(0, vec![ret(r(0))])];
+        let application = Application {
+            convention,
+            entry_alignment: alignment
+                .map(|(residue, modulus)| (4, EntryAlignment { residue, modulus })),
+            ..application(blocks.clone(), blocks)
+        };
+        application.assumptions().iter().any(|assumption| {
+            assumption.starts_with("a function that rounds its stack pointer works the same")
+        })
+    };
+    assert!(counted(Convention::Cdecl, Some((12, 16))));
+    assert!(!counted(Convention::Cdecl, Some((0, 4))));
+    assert!(!counted(Convention::Cdecl, None));
+    assert!(!counted(Convention::SysV, Some((8, 16))));
+    assert!(!counted(Convention::SysV, Some((0, 16))));
 }

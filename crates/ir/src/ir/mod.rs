@@ -1010,8 +1010,10 @@ pub enum Stmt {
         /// The arguments, when the number the callee takes is known; else the
         /// call reads every argument register of its convention.
         args: Option<Vec<Expr>>,
-        /// `args` lists the floating-point arguments too, after the integer
-        /// ones, so the call reads no other floating-point register.
+        /// `args` lists the floating-point arguments too, so the call reads no
+        /// other floating-point register. They come after the integer ones,
+        /// or, in a call of a declared function under a convention that
+        /// splits wide arguments, where the declaration has them.
         floats_named: bool,
         outputs: Vec<CallOutput>,
         /// The registers the callee may leave changed, when its summary
@@ -1349,6 +1351,10 @@ pub struct FunctionIr {
     /// The constants the function uses as addresses of data the image
     /// holds, such as its string literals, whatever their magnitude.
     pub addresses: std::collections::BTreeSet<u64>,
+    /// The constants of an object's code that are numbers though a function or a page
+    /// of data is at that address, as the sections of an object start low. None for a
+    /// linked file.
+    pub numbers: Option<std::collections::BTreeSet<u64>>,
     /// The frame slots, by offset from the stack pointer on entry, where the
     /// prologue saves registers that each return restores: no local of the
     /// function reaches into them.
@@ -1371,6 +1377,9 @@ pub struct FunctionIr {
     /// their debug information, where every parameter and the result is an
     /// integer or a pointer passed whole as the convention orders.
     pub callee_signatures: std::collections::BTreeMap<u64, DeclaredSignature>,
+    /// The parameters that the functions called directly declare as pointers to void, by
+    /// function and position.
+    pub untyped_parameters: std::collections::BTreeSet<(u64, usize)>,
     /// The declarations of functions called directly on 32-bit ARM that
     /// take or return a structure or union, whose words the calls pass.
     pub callee_composites: std::collections::BTreeMap<u64, DeclaredSignature>,
@@ -1400,7 +1409,8 @@ pub struct FunctionIr {
     pub callee_floats: std::collections::BTreeMap<u64, usize>,
     /// For each function called directly that takes or returns floats as
     /// their bits, in integer registers or in ARM's float registers, the
-    /// precision of each such argument and of the result.
+    /// precision of each such argument and of the result; for an import nothing
+    /// declares, those of its arguments in floating-point registers.
     pub callee_float_bits:
         std::collections::BTreeMap<u64, (Vec<Option<Precision>>, Option<Precision>)>,
     /// The types the prototypes of the library functions the body calls
@@ -1442,6 +1452,7 @@ impl FunctionIr {
             landing_pads: Vec::new(),
             pointer_values: Vec::new(),
             addresses: Default::default(),
+            numbers: Default::default(),
             saved_slots: Vec::new(),
             slot_types: Default::default(),
             frame_bottom: 0,
@@ -1449,6 +1460,7 @@ impl FunctionIr {
             entry_extensions: Default::default(),
             result_extensions: Default::default(),
             callee_signatures: Default::default(),
+            untyped_parameters: Default::default(),
             callee_composites: Default::default(),
             big_endian: false,
             float_abi: vlk_base::target::FloatAbi::default(),

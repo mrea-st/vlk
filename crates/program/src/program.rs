@@ -47,7 +47,7 @@ pub struct Program {
     /// argument points to, as a constructor does, filled on demand.
     pub installs: std::sync::Mutex<FxHashMap<u64, Option<u64>>>,
     /// What the calls of each import that nothing declares show of its
-    /// arguments. Built on first use.
+    /// arguments and of its result. Built on first use.
     pub import_arguments: std::sync::OnceLock<FxHashMap<u64, Summary>>,
 }
 

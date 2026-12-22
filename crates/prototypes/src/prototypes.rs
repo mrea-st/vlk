@@ -81,8 +81,7 @@ pub fn record(name: &str, image: &Image) -> Option<LibraryRecord> {
 }
 
 pub use generated::{
-    apply_records, i386_import, is_i386_com_interface, is_library_record, library_functions,
-    record_name,
+    apply_records, i386_import, is_library_record, library_functions, record_name,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -455,7 +454,8 @@ pub fn scalar_call_output<'a>(stmt: &'a Stmt, ret: &CType) -> Option<&'a vlk_ir:
             vlk_types::types::Convention::Cdecl
             | vlk_types::types::Convention::Stdcall
             | vlk_types::types::Convention::Fastcall
-            | vlk_types::types::Convention::Thiscall => vlk_arch::arch::x86::X87_RESULT,
+            | vlk_types::types::Convention::Thiscall
+            | vlk_types::types::Convention::Regparm => vlk_arch::arch::x86::X87_RESULT,
             vlk_types::types::Convention::Aapcs64 => vlk_arch::arch::aarch64::V0,
             vlk_types::types::Convention::Aapcs32 => vlk_arch::arch::arm32::D0,
             vlk_types::types::Convention::Lp64 | vlk_types::types::Convention::Ilp32 => {
@@ -811,12 +811,9 @@ pub fn conversions(format: &str, scans: bool, dialect: Dialect) -> Option<Vec<Co
 }
 
 /// The arguments of the conversions of `format` that a call under
-/// `convention` passes where its arguments can be placed, in their order:
-/// all of them where floating-point ones take integer places, and on
-/// System V x86-64 and `AArch64`, which pass them in vector registers or on
-/// the stack, but none of the floating ones elsewhere. On 32-bit RISC-V,
-/// where the caller passes the address of a `long double`, it is a
-/// pointer. `None` where a conversion is unknown.
+/// `convention` passes, in their order. On 32-bit RISC-V, where the caller
+/// passes the address of a `long double`, it is a pointer. `None` where a
+/// conversion is unknown.
 #[must_use]
 pub fn placed_conversions(
     format: &str,
@@ -826,12 +823,6 @@ pub fn placed_conversions(
     model: vlk_arch::arch::DataModel,
 ) -> Option<Vec<Conversion>> {
     let mut found = conversions(format, scans, dialect)?;
-    if !convention.unnamed_floats_take_integer_places()
-        && !matches!(convention, Convention::SysV | Convention::Aapcs64)
-    {
-        found.retain(|conversion| !conversion.floating());
-        return Some(found);
-    }
     if convention == Convention::Ilp32 && model.long_double > 8 {
         for conversion in &mut found {
             if conversion.width == Width::LongDouble {

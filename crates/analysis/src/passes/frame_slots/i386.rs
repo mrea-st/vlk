@@ -1,5 +1,6 @@
 use super::{
-    block_entry_frame_offsets, canonical_frame, frame_slot, rewrite_frame, substitute_frame_pointer,
+    Stack, Step, block_entry_frame_offsets, canonical_frame, frame_slot, rewrite_frame,
+    substitute_frame_pointer,
 };
 use rustc_hash::FxHashMap;
 use vlk_arch::arch::stack_pointer;
@@ -72,6 +73,7 @@ fn settle_unchecked(ir: &mut FunctionIr) {
         }
     }
     let sp = stack_pointer(ir.isa);
+    let stack = Stack::of(ir);
     let mut candidate = ir.clone();
     crate::passes::simplify::simplify(&mut candidate);
     let statements = candidate
@@ -132,8 +134,18 @@ fn settle_unchecked(ir: &mut FunctionIr) {
             if let Stmt::Assign { dest, value, .. } = stmt
                 && dest.index == sp
             {
-                let Some(next) = frame_slot(value, frame, sp) else {
-                    return;
+                let next = match (frame_slot(value, frame, sp), stack.step(frame, value)) {
+                    (Some(next), _) => next,
+                    // Rounded down, by what the entry alignment says.
+                    (None, Step::Moves(next)) => {
+                        let Some(delta) = next.checked_sub(frame) else {
+                            return;
+                        };
+                        *value =
+                            Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::constant(delta as u64));
+                        next
+                    }
+                    _ => return,
                 };
                 frame = next;
             }

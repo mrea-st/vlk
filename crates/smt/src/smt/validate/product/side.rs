@@ -33,6 +33,31 @@ pub(super) struct Side {
     /// What the registers and memory hold of the frame, where the side's
     /// frame addresses are followed.
     pub(super) frame: Option<FrameAddresses>,
+    /// The registers that take variable arguments, which lie apart from the list they are
+    /// read through.
+    pub(super) arguments: Rc<BTreeSet<u16>>,
+}
+
+/// The accesses that `expr` loads a variable argument by, each with one its address loads
+/// from the list.
+fn through_lists<'e>(expr: &'e Expr, found: &mut Vec<[(&'e Expr, u8); 2]>) {
+    fn within<'e>(expr: &'e Expr, found: &mut Vec<(&'e Expr, u8)>) {
+        if let Expr::Load { addr, width, .. } = expr {
+            found.push((addr, *width));
+        }
+        for child in vlk_ir::ir::visit::children(expr) {
+            within(child, found);
+        }
+    }
+    if let Expr::Load { addr, width, .. } = expr {
+        let mut lists = Vec::new();
+        within(addr, &mut lists);
+        found.extend(lists.into_iter().map(|list| [(&**addr, *width), list]));
+        return;
+    }
+    for child in vlk_ir::ir::visit::children(expr) {
+        through_lists(child, found);
+    }
 }
 
 /// A change of memory from `inner` to `memory`, with what it may write.
@@ -148,6 +173,7 @@ impl Side {
             defined: "true".to_owned(),
             layers: Rc::clone(layers),
             frame: None,
+            arguments: Rc::default(),
         }
     }
 
@@ -592,6 +618,32 @@ impl Side {
         if let Some(frame) = &mut self.frame {
             frame.assign(dest, value);
         }
+    }
+
+    /// That the variable argument `dest = value` loads, if it loads one, shares no byte with
+    /// the list.
+    pub(super) fn apart(&mut self, script: &mut Script, dest: RegRef, value: &Expr) -> Vec<String> {
+        let mut pairs = Vec::new();
+        if self.arguments.contains(&dest.index) {
+            through_lists(value, &mut pairs);
+        }
+        let mut found = Vec::new();
+        for [(argument, width), (list, list_width)] in pairs {
+            let [argument, list] = [argument, list].map(|addr| {
+                let address = self.evaluate(script, addr, &[]);
+                script.define(BITS, address.term)
+            });
+            let clear = |from: &str, to: &str, width: u8| {
+                let distance = wrapped(&format!("(bvsub {to} {from})"), self.pointer_bits);
+                format!("(bvuge {distance} {})", constant(width.into()))
+            };
+            found.push(format!(
+                "(and {} {})",
+                clear(&argument, &list, width),
+                clear(&list, &argument, list_width)
+            ));
+        }
+        found
     }
 
     /// Follows the frame addresses past a statement other than an assignment.

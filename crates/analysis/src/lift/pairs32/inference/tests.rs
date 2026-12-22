@@ -91,6 +91,7 @@ fn floats_or_doubles_in_a_row_come_back_as_a_homogeneous_aggregate() {
 fn evidence() -> Evidence {
     Evidence {
         isa: Isa::I386,
+        convention: Convention::Cdecl,
         high_first: false,
         used: 0,
         reads: 0,
@@ -98,6 +99,7 @@ fn evidence() -> Evidence {
         parameter_pairs: 0,
         carry_pairs: 0,
         values: 0,
+        numbers: FxHashMap::default(),
         carried: FxHashSet::default(),
         floats: None,
     }
@@ -241,6 +243,35 @@ fn two_words_of_one_load_are_the_words_after_one_another() {
 }
 
 #[test]
+fn words_loaded_at_an_index_lie_beside_each_other() {
+    // base + (index << 3), computed once for each load.
+    let mut evidence = evidence();
+    let mut state = State::default();
+    state.registers.insert(4, Value::input(0));
+    state.registers.insert(5, Value::input(1));
+    let register = |index: u16| word(Expr::reg(index, 64));
+    let at = |index: u16, shift: u64| {
+        word(Expr::bin(
+            BinOp::Add,
+            register(4),
+            Expr::bin(BinOp::Shl, register(index), Expr::constant(shift)),
+        ))
+    };
+    let after = |address: Expr| load(word(Expr::bin(BinOp::Add, address, Expr::constant(4))));
+    let low = evidence.eval(&load(at(5, 3)), &state);
+    let high = evidence.eval(&after(at(5, 3)), &state);
+    let (first, second) = (low.place.unwrap(), high.place.unwrap());
+    assert_eq!(first.0, second.0);
+    assert_eq!((first.1, second.1), (0, 4));
+    // Another scale, or an index that changed, is another place.
+    let scaled = evidence.eval(&after(at(5, 2)), &state);
+    assert_ne!(scaled.place.unwrap().0, first.0);
+    evidence.assigned(5, &register(4), &mut state);
+    let moved = evidence.eval(&after(at(5, 3)), &state);
+    assert_ne!(moved.place.unwrap().0, first.0);
+}
+
+#[test]
 fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
     let (a, b) = (word(Expr::reg(4, 64)), word(Expr::reg(6, 64)));
     let ones = Expr::constant(0xffff_ffff);
@@ -253,6 +284,9 @@ fn a_carry_computed_from_the_operands_belongs_to_their_sum() {
     let difference = Sum::carried_by(&Expr::truth(Cond::Cs, b.clone(), a.clone())).unwrap();
     assert!(difference.is(BinOp::Sub, &b, &a));
     assert!(!difference.is(BinOp::Sub, &a, &b));
+    let zero = Expr::Const(0);
+    let negation = Sum::carried_by(&Expr::truth(Cond::Cs, zero.clone(), a.clone())).unwrap();
+    assert!(negation.is(BinOp::Sub, &zero, &a));
     // A comparison that tells no carry, or of something else than registers.
     assert_eq!(
         Sum::carried_by(&Expr::truth(Cond::Hi, a.clone(), b.clone())),
@@ -298,6 +332,7 @@ fn a_carry_from_the_operands_joins_words_once_their_sum_is_computed() {
     };
     let powerpc = || Evidence {
         isa: Isa::PowerPc,
+        convention: Convention::PowerPc,
         high_first: true,
         ..evidence()
     };

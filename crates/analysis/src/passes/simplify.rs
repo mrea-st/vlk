@@ -291,6 +291,8 @@ pub fn join_words(ir: &mut FunctionIr) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) struct Layout<'a> {
     big: bool,
+    /// Whether addresses wrap at 32 bits.
+    narrow: bool,
     stack: u16,
     /// The registers that hold the address of the result.
     result: &'a [u16],
@@ -347,6 +349,7 @@ impl Layout<'_> {
     pub(crate) fn new(ir: &FunctionIr, stack: u16) -> Self {
         Self {
             big: ir.big_endian,
+            narrow: vlk_arch::arch::register_pairs(ir.isa),
             stack,
             result: &[],
         }
@@ -355,7 +358,7 @@ impl Layout<'_> {
     /// The address of the 64-bit value whose low word is at `low` and high
     /// word at `high`, where the two are its words.
     pub(crate) fn whole<'a>(self, low: &'a Expr, high: &'a Expr) -> Option<&'a Expr> {
-        let ((base, offset), (next, next_offset)) = (split_offset(low), split_offset(high));
+        let ((base, offset), (next, next_offset)) = (self.place(low), self.place(high));
         if base != next {
             return None;
         }
@@ -365,6 +368,25 @@ impl Layout<'_> {
         let kept = matches!(base, Expr::Reg { index, .. }
             if *index == self.stack || self.result.contains(index));
         (kept && offset.wrapping_sub(next_offset) == 4).then_some(high)
+    }
+
+    /// The base `addr` is an offset from, and the offset. Where addresses
+    /// wrap at 32 bits, a base and its low 32 bits are the same place.
+    pub(crate) fn place(self, addr: &Expr) -> (&Expr, i64) {
+        let (mut base, mut offset) = split_offset(addr);
+        while self.narrow
+            && let Expr::Bin {
+                op: BinOp::And,
+                lhs,
+                rhs,
+            } = base
+            && **rhs == Expr::Const(WORD)
+        {
+            let (inner, more) = split_offset(lhs);
+            base = inner;
+            offset = offset.wrapping_add(more);
+        }
+        (base, offset)
     }
 }
 
@@ -1267,11 +1289,12 @@ fn combined(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
     Some(Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale)))
 }
 
-/// `x - (x / d) * d` as `x % d`, where only the low 32 bits count: the
-/// product and the difference wrap alike, and so does the quotient of the
-/// least value by minus one, which leaves zero.
-fn word_remainder(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
-    let (quotient, scale) = multiple(rhs, true);
+/// `x - (x / d) * d` as `x % d`, for a division of 64 bits or, where only
+/// the low 32 bits count, `word`, of 32 or more: the product and the
+/// difference wrap alike, and so does the quotient of the least value by
+/// minus one, which leaves zero.
+fn whole_remainder(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
+    let (quotient, scale) = multiple(rhs, word);
     let scale = if op == BinOp::Add {
         scale.wrapping_neg()
     } else {
@@ -1288,11 +1311,16 @@ fn word_remainder(op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<Expr> {
     let Expr::Const(by) = divisor.as_ref() else {
         return None;
     };
+    let (counted, narrowest, same) = if word {
+        (WORD, 32, same_word(dividend, lhs))
+    } else {
+        (u64::MAX, 64, dividend.as_ref() == lhs)
+    };
     // Each read of memory stays, as it may be volatile.
-    if (by ^ scale) & WORD != 0
-        || by & WORD == 0
-        || vlk_ir::ir::semantics::operand_width(dividend, divisor) < 32
-        || !same_word(dividend, lhs)
+    if (by ^ scale) & counted != 0
+        || by & counted == 0
+        || vlk_ir::ir::semantics::operand_width(dividend, divisor) < narrowest
+        || !same
         || vlk_ir::ir::visit::reads_memory(lhs)
     {
         return None;
@@ -1321,7 +1349,9 @@ fn combined_words(expr: &Expr) -> Option<Expr> {
     else {
         return None;
     };
-    if let Some(whole) = combined(*op, lhs, rhs, true).or_else(|| word_remainder(*op, lhs, rhs)) {
+    if let Some(whole) =
+        combined(*op, lhs, rhs, true).or_else(|| whole_remainder(*op, lhs, rhs, true))
+    {
         return Some(whole);
     }
     let (left, right) = (combined_words(lhs), combined_words(rhs));
@@ -1341,9 +1371,10 @@ pub fn algebraic(expr: Expr) -> Expr {
         lhs,
         rhs,
     } = &expr
-        && let Some(product) = combined(*op, lhs, rhs, false)
+        && let Some(whole) =
+            combined(*op, lhs, rhs, false).or_else(|| whole_remainder(*op, lhs, rhs, false))
     {
-        return product;
+        return whole;
     }
     if let Expr::Bin {
         op: BinOp::And,

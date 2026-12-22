@@ -82,6 +82,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) declared_bindings: rustc_hash::FxHashSet<u16>,
     pub(in crate::render) symbols: &'a super::super::FunctionSymbols<'a>,
     pub(in crate::render) globals: crate::render::globals::Globals<'a>,
+    /// The constants that are numbers though a function is at that address, where the
+    /// function is of an object.
+    pub(in crate::render) numbers: Option<std::collections::BTreeSet<u64>>,
     /// Non-executable `(start, size)` ranges: a constant address inside one is a global.
     pub(in crate::render) data_ranges: &'a [(u64, u64)],
     /// Structure fields the debug info names, by struct and byte offset.
@@ -128,6 +131,13 @@ pub(crate) struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Whether `value` is known to be a number though a function is at that address.
+    pub(in crate::render) fn number(&self, value: u64) -> bool {
+        self.numbers
+            .as_ref()
+            .is_some_and(|numbers| numbers.contains(&value))
+    }
+
     /// Whether a register read at `width` bits reads a whole address: all
     /// 64 bits, or as many as the target's pointers have.
     pub(in crate::render) fn whole_address(&self, width: u8) -> bool {

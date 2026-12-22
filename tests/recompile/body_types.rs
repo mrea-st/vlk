@@ -206,7 +206,7 @@ fn i386_stack_protected_register_inputs_preserve_bytes() {
             definitions.push(code);
         }
         let code = vlk::render::combine(&definitions.join("\n"));
-        let assertions = "unsigned char *s=mmap((void *)0x10000000,0x10000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_FIXED,-1,0); if(s==MAP_FAILED) return 2; for(unsigned i=0;i<65536;++i) {s[0]=i;s[1]=i>>8;s[2]=i;s[3]=i>>8; int a=s[0]==70 && s[1]==76; int b=s[2]==65 && s[3]==71; if(first((uintptr_t)s)!=a || last((uintptr_t)s)!=b || check((uintptr_t)s)!=(a&&b)) return 1;} memcpy(s,\"FLAG\",4); return check((uintptr_t)s)!=1;";
+        let assertions = "unsigned char *s=mmap((void *)0x10000000,0x10000,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON|MAP_FIXED,-1,0); if(s==MAP_FAILED) return 2; for(unsigned i=0;i<65536;++i) {s[0]=i;s[1]=i>>8;s[2]=i;s[3]=i>>8; int a=s[0]==70 && s[1]==76; int b=s[2]==65 && s[3]==71; if(first((uintptr_t)s)!=a || last((uintptr_t)s)!=b || check(s)!=(a&&b)) return 1;} memcpy(s,\"FLAG\",4); return check(s)!=1;";
         let program = Program {
             text: format!(
                 "{HEADER}#include <sys/mman.h>\n#include <string.h>\n{code}\nint main(void) {{ {assertions} }}"

@@ -122,6 +122,7 @@ fn import_parameters(
                 continue;
             };
             if !unknown_import(image, *target)
+                || analysis.ir.callee_float_bits.contains_key(target)
                 || !crate::analysis::results::callers(program, *target)
                     .iter()
                     .all(|caller| available.contains(caller))

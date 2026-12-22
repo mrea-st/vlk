@@ -248,15 +248,13 @@ fn unknown_call_arguments_remain_visible_and_compile() {
 /// format's type.
 #[test]
 fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
-    use std::process::Command;
-
     let directory = common::root().join("target/i386-format-arguments");
     std::fs::create_dir_all(&directory).expect("fixture directory");
     let source = directory.join("show.c");
     for level in ["-O0", "-O2"] {
         let object = directory.join(format!("show{level}.o"));
         common::compiler::compile_file(
-            Command::new("clang")
+            std::process::Command::new("clang")
                 .args(["--target=i386-linux-gnu", level, "-c"])
                 .arg(&source)
                 .arg("-o")
@@ -283,5 +281,39 @@ fn arguments_passed_on_to_a_format_function_are_read_where_they_arrive() {
         );
         assert!(call.ends_with(", a3);"), "{level}\n{code}");
         assert!(!code.contains("local_"), "{level}\n{code}");
+    }
+}
+
+/// A parameter copied from the stack into a variable keeps its declared structure, and one
+/// without a declaration takes the structure found behind the variable.
+#[test]
+fn a_structure_behind_a_stack_parameter_is_read_by_its_members() {
+    let directory = common::root().join("target/i386-structures");
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    let source = directory.join("list.c");
+    for (name, options, expected) in [
+        ("declared", &["-g"][..], "->tail = "),
+        ("recovered", &[][..], "->f_8 = "),
+    ] {
+        let object = directory.join(format!("{name}.o"));
+        common::compiler::compile_file(
+            std::process::Command::new("clang")
+                .args(["--target=i386-linux-gnu", "-O2", "-fno-pic", "-c"])
+                .args(options)
+                .arg(&source)
+                .arg("-o")
+                .arg(&object),
+            &source,
+            "struct list { int *head; int count; int *tail; };\n\
+             void move(struct list *a, struct list *b) {\n\
+               a->head = b->head; a->tail = b->tail; b->head = b->tail = 0; }\n",
+        );
+        let mut binary = vlk::service::Binary::open(&object).expect("list fixture");
+        let address = binary.find("move").expect("move").addr;
+        let code = binary.decompile(address, None, None).expect("decompiled");
+        assert!(code.contains(expected), "{name}\n{code}");
+        assert!(!code.contains("0xffffffff"), "{name}\n{code}");
+        let signature = code.lines().find(|line| line.contains("move(struct "));
+        assert!(signature.is_some(), "{name}\n{code}");
     }
 }

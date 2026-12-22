@@ -375,7 +375,7 @@ fn build<M: Machine>(
     }
     let pulled = exits::resolve_exits(image, summaries, start, &mut blocks, &ends);
     if image.isa.mips() {
-        super::mips32::split_shared_calls(image, summaries, extra_targets, &mut blocks);
+        super::mips32::split_shared_calls(summaries, extra_targets, &mut blocks);
     }
     calls::count_formats(
         image,

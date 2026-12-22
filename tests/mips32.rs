@@ -149,3 +149,57 @@ fn mips32_calls_through_the_table_pass_what_the_format_asks_for() {
         );
     }
 }
+
+/// A function that reads its further arguments itself takes them after any text; one
+/// that hands their list to another takes what the text asks for as a format.
+#[test]
+fn mips_calls_pass_further_arguments_after_a_text_that_is_no_format() {
+    let scratch = common::root().join("target/mips-further");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("further.c");
+    std::fs::write(
+        &source,
+        "#include <stdarg.h>\n\
+         int vprintf(const char *, va_list);\n\
+         __attribute__((noinline)) int total(const char *name, ...) {\n\
+           va_list list; int sum = name[0], value; va_start(list, name);\n\
+           while ((value = va_arg(list, int))) sum += value;\n\
+           va_end(list); return sum; }\n\
+         __attribute__((noinline)) int report(const char *format, ...) {\n\
+           va_list list; va_start(list, format); int count = vprintf(format, list);\n\
+           va_end(list); return count + 1; }\n\
+         int add(int x, int y) { return total(\"sum\", x, y, 0) + 1; }\n\
+         int tell(int x, int y) { return report(\"done\") + x + y; }\n",
+    )
+    .unwrap();
+    for target in ["mipsel-linux-gnu", "mips64el-linux-gnuabi64"] {
+        for level in ["-O0", "-O2"] {
+            let object = scratch.join(format!("{target}{level}.o"));
+            let compiled = Command::new("clang")
+                .arg(format!("--target={target}"))
+                .args([level, "-fPIC", "-c"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .output();
+            if !compiled.is_ok_and(|output| output.status.success()) {
+                vlk_base::skip_test("the further argument check: no compiler for the target");
+                return;
+            }
+            let mut binary = Binary::open(&object).unwrap();
+            let mut arguments = |caller: &str, callee: &str| {
+                let address = binary.find(caller).unwrap().addr;
+                let code = binary.decompile(address, None, None).unwrap();
+                let call = code
+                    .lines()
+                    .find_map(|line| Some(line.split_once(&format!("{callee}("))?.1.to_owned()))
+                    .unwrap_or_else(|| panic!("{target} {level}\n{code}"));
+                (call.matches(", ").count(), code)
+            };
+            let (further, code) = arguments("add", "total");
+            assert!(further >= 3, "{target} {level}\n{code}");
+            let (further, code) = arguments("tell", "report");
+            assert_eq!(further, 0, "{target} {level}\n{code}");
+        }
+    }
+}

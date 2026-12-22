@@ -76,6 +76,7 @@ mod soft_float;
 mod string_arguments;
 mod string_decoding;
 mod string_functions;
+mod structure_layouts;
 mod symbolic;
 mod targets;
 mod unpack;

@@ -611,6 +611,10 @@ fn a_stack_argument_follows_every_general_argument_register() {
         read_on_stack(Isa::Arm32, Convention::Aapcs32, vec![Expr::reg(1, 64)]),
         (named(&[0, 1, 2, 3]), vec![0])
     );
+    assert_eq!(
+        read_on_stack(Isa::Mips64, Convention::N64, vec![Expr::reg(4, 64)]),
+        (named(Convention::N64.arguments()), vec![0])
+    );
     // With more than x7 free, no argument of two doublewords explains the
     // stack argument.
     let (params, _) = read_on_stack(
@@ -1866,4 +1870,29 @@ fn an_eight_byte_read_of_two_i386_slots_reads_both_arguments() {
     }];
     let frame = super::stack_arguments(&blocks, &[], Isa::I386, Convention::Cdecl);
     assert_eq!(frame.offsets, vec![4, 8, 12, 16]);
+}
+
+#[test]
+fn a_windows_stack_argument_follows_the_four_register_places() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::X86_64);
+    let read = |offset| {
+        let mut signature = recover(
+            &[Block {
+                start: 0,
+                stmts: vec![Stmt::Ret {
+                    value: Expr::bin(BinOp::Add, Expr::reg(1, 64), stack_load(sp, offset, 4)),
+                    at: None,
+                }],
+            }],
+            Isa::X86_64,
+            Convention::Win64,
+            false,
+        );
+        super::declare_registers_before_stack(&mut signature, Isa::X86_64, Convention::Win64);
+        let registers: Vec<u16> = signature.params.iter().map(|param| param.index).collect();
+        (registers, signature.stack)
+    };
+    assert_eq!(read(40), (Convention::Win64.arguments().to_vec(), vec![40]));
+    // The space reserved for the register arguments holds none of the others.
+    assert_eq!(read(16), (vec![1], Vec::new()));
 }

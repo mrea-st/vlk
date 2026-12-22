@@ -485,15 +485,12 @@ fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
 /// for those the checks do not relate to the function's meaning.
 fn unrelated(site: &str) -> Option<&'static str> {
     match site {
-        "passes::signature::standard_main"
-        | "passes::signature::physical_float_parameters"
-        | "passes::abi_objects::prepare" => {
+        "passes::signature::physical_float_parameters" => {
             Some("the parameters' relation to the entry state is not stated")
         }
         "passes::signature::call_pointer_types" => {
             Some("the declarations of the called functions changed")
         }
-        "passes::va_list::recover" => Some("variadic arguments are not modeled as read"),
         vlk_analysis::passes::UNREPORTED => Some("rewritten to print outside a reported pass"),
         _ => None,
     }
@@ -537,6 +534,181 @@ fn applied(
             reads.clone(),
         );
     });
+}
+
+/// What the whole-function check reads of the application that made `ir` of `original`.
+fn whole(
+    (site, application, tag): (&'static str, ApplicationKey, &String),
+    (original, ir): (&FunctionIr, &FunctionIr),
+    unmodeled: Option<&'static str>,
+    callees: &vlk_analysis::passes::Callees,
+    constant_reads: &BTreeMap<u64, u8>,
+) -> product::Application {
+    let (meaning, after_meaning) = (Meaning::of(original), Meaning::of(ir));
+    let before = &original.blocks;
+    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let private_frame = product::private_frame(before, &original.landing_pads, sp);
+    let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        matches!(
+            stmt,
+            vlk_ir::ir::Stmt::Machine {
+                instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero
+                    | vlk_ir::ir::MachineInstruction::ArmExclusive { .. },
+                ..
+            }
+        )
+    });
+    // A function that never moves its stack pointer has it on entry
+    // everywhere, in a landing pad too; one that moves it is followed
+    // along its edges, on an architecture with 64-bit addresses and
+    // without unwinding.
+    let offsets = |function: &FunctionIr| {
+        let blocks = &function.blocks;
+        let moved = blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp));
+        if !moved {
+            Some(
+                blocks
+                    .iter()
+                    .map(|block| vec![Some(0); block.stmts.len()])
+                    .collect(),
+            )
+        } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
+            && function.landing_pads.is_empty()
+        {
+            vlk_ir::ir::memory::stack_offsets(blocks, sp, &[])
+        } else {
+            None
+        }
+    };
+    let frames = (private_frame.is_some() && !exclusive)
+        .then(|| {
+            Some(product::Frames {
+                before: offsets(original)?,
+                after: offsets(ir)?,
+            })
+        })
+        .flatten();
+    let stack_entries = [
+        (before, &original.landing_pads),
+        (&ir.blocks, &ir.landing_pads),
+    ]
+    .map(|(blocks, landing_pads)| {
+        vlk_ir::ir::memory::stack_offsets(blocks, sp, landing_pads)
+            .map(|offsets| {
+                offsets
+                    .iter()
+                    .map(|block| block.first().copied().flatten())
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
+    let frame_addresses =
+        [before, &ir.blocks].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp, narrow));
+    let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
+    let frame_disputed = private_frame.is_none()
+        && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
+            || vlk_ir::ir::memory::frame_kept(before, sp, narrow));
+    // A parameter's index says which registers it enters in, so both sides
+    // read one meaning of it.
+    let parameters: BTreeSet<u16> = meaning
+        .parameters
+        .union(&after_meaning.parameters)
+        .copied()
+        .collect();
+    let entry_pairs: BTreeMap<u16, (u16, u16)> = parameters
+        .iter()
+        .filter_map(|&index| {
+            let first = index
+                .checked_sub(vlk_ir::ir::PARAMETER_BASE)
+                .filter(|first| *first < 16)?;
+            // The first register holds the high word where
+            // memory holds a value's high bytes first.
+            let after = original.convention.register_after(first);
+            Some((
+                index,
+                if original.big_endian {
+                    (after, first)
+                } else {
+                    (first, after)
+                },
+            ))
+        })
+        .collect();
+    let entry_halves: BTreeMap<u16, (u16, u32)> = parameters
+        .iter()
+        .filter_map(|&index| {
+            // Two floats share an ARM double register, the even
+            // one in its low half.
+            use vlk_arch::arch::arm32::D0;
+            let single = index
+                .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
+                .filter(|single| *single < 16 && original.isa == vlk_base::target::Isa::Arm32)?;
+            Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
+        })
+        .collect();
+    // A caller passes nothing in an argument register the declaration
+    // takes no parameter in, unless further arguments go unnamed.
+    let taken: BTreeSet<u16> = parameters
+        .iter()
+        .copied()
+        .chain(entry_pairs.values().flat_map(|&(low, high)| [low, high]))
+        .chain(entry_halves.values().map(|&(register, _)| register))
+        .collect();
+    let unset_on_entry: BTreeSet<u16> = if original.variadic || ir.variadic {
+        BTreeSet::new()
+    } else {
+        original
+            .convention
+            .arguments()
+            .iter()
+            .copied()
+            .filter(|register| !taken.contains(register))
+            .collect()
+    };
+    product::Application {
+        site,
+        tag: tag.clone(),
+        index: application,
+        before: before.clone(),
+        after: ir.blocks.clone(),
+        unmodeled,
+        result_narrowed: after_meaning.returned < meaning.returned,
+        frame_disputed,
+        landing_pads: original.landing_pads.clone(),
+        spills: spills(original),
+        unreached: BTreeSet::new(),
+        first: None,
+        separated: None,
+        narrow_stack: (pointer_bits(original.isa) == 32).then_some(sp),
+        big_endian: original.big_endian,
+        stack_entries: (sp, stack_entries),
+        private_frame,
+        frame_addresses,
+        frames,
+        convention: original.convention,
+        entry_alignment: original.entry_alignment.map(|alignment| (sp, alignment)),
+        narrow_results: callees.narrow_results.iter().copied().collect(),
+        without_result_address: callees.without_result_address.iter().copied().collect(),
+        scratch_reads,
+        narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
+            .chain(vlk_arch::arch::word_registers(original.isa))
+            .filter(|register| !vlk_arch::arch::frame_registers(original.isa).contains(register))
+            .collect(),
+        entry_pairs,
+        entry_halves,
+        entry_extensions: original.entry_extensions.clone(),
+        result_extensions: original.result_extensions.clone(),
+        // The bits the original returns, of those the rewritten one still
+        // returns.
+        returned: meaning.returned.min(after_meaning.returned),
+        constant_reads: constant_reads.clone(),
+        loaded: LOADED.read().expect("loaded sections").clone(),
+        unset_on_entry,
+    }
 }
 
 fn record(
@@ -592,173 +764,33 @@ fn record(
                 Some(((original, ir), unreached)) => (original, ir, unreached.clone()),
                 None => (&original, ir, BTreeSet::new()),
             };
-            let before = &original.blocks;
-            let sp = vlk_arch::arch::stack_pointer(ir.isa);
-            let private_frame = product::private_frame(before, &original.landing_pads, sp);
-            let exclusive = before.iter().flat_map(|block| &block.stmts).any(|stmt| {
-                matches!(
-                    stmt,
-                    vlk_ir::ir::Stmt::Machine {
-                        instruction: vlk_ir::ir::MachineInstruction::ArmCacheZero
-                            | vlk_ir::ir::MachineInstruction::ArmExclusive { .. },
-                        ..
-                    }
+            let of = |original: &FunctionIr, ir: &FunctionIr| {
+                whole(
+                    (site, application, &tag),
+                    (original, ir),
+                    unmodeled,
+                    callees,
+                    &constant_reads,
                 )
-            });
-            // A function that never moves its stack pointer has it on entry
-            // everywhere, in a landing pad too; one that moves it is followed
-            // along its edges, on an architecture with 64-bit addresses and
-            // without unwinding.
-            let offsets = |function: &FunctionIr| {
-                let blocks = &function.blocks;
-                let moved = blocks
-                    .iter()
-                    .flat_map(|block| &block.stmts)
-                    .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, sp));
-                if !moved {
-                    Some(
-                        blocks
-                            .iter()
-                            .map(|block| vec![Some(0); block.stmts.len()])
-                            .collect(),
-                    )
-                } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
-                    && function.landing_pads.is_empty()
-                {
-                    vlk_ir::ir::memory::stack_offsets(blocks, sp, &[])
-                } else {
-                    None
-                }
             };
-            let frames = (private_frame.is_some() && !exclusive)
-                .then(|| {
-                    Some(product::Frames {
-                        before: offsets(original)?,
-                        after: offsets(ir)?,
-                    })
-                })
+            let mut whole = of(original, ir);
+            // A pass that drops callee saves or overwritten stores among other changes is
+            // checked as one that drops them and one that makes the others.
+            let thinned = unreached
+                .is_empty()
+                .then(|| product::thinned(&whole))
                 .flatten();
-            let stack_entries = [
-                (before, &original.landing_pads),
-                (&ir.blocks, &ir.landing_pads),
-            ]
-            .map(|(blocks, landing_pads)| {
-                vlk_ir::ir::memory::stack_offsets(blocks, sp, landing_pads)
-                    .map(|offsets| {
-                        offsets
-                            .iter()
-                            .map(|block| block.first().copied().flatten())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            });
-            let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
-            let frame_addresses = [before, &ir.blocks]
-                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp, narrow));
-            let scratch_reads =
-                product::scratch_reads(before, &original.landing_pads, original.isa);
-            let frame_disputed = private_frame.is_none()
-                && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
-                    || vlk_ir::ir::memory::frame_kept(before, sp, narrow));
-            // A parameter's index says which registers it enters in, so both sides
-            // read one meaning of it.
-            let parameters: BTreeSet<u16> = meaning
-                .parameters
-                .union(&after_meaning.parameters)
-                .copied()
-                .collect();
-            let entry_pairs: BTreeMap<u16, (u16, u16)> = parameters
-                .iter()
-                .filter_map(|&index| {
-                    let first = index
-                        .checked_sub(vlk_ir::ir::PARAMETER_BASE)
-                        .filter(|first| *first < 16)?;
-                    // The first register holds the high word where
-                    // memory holds a value's high bytes first.
-                    Some((
-                        index,
-                        if original.big_endian {
-                            (first + 1, first)
-                        } else {
-                            (first, first + 1)
-                        },
-                    ))
-                })
-                .collect();
-            let entry_halves: BTreeMap<u16, (u16, u32)> = parameters
-                .iter()
-                .filter_map(|&index| {
-                    // Two floats share an ARM double register, the even
-                    // one in its low half.
-                    use vlk_arch::arch::arm32::D0;
-                    let single = index
-                        .checked_sub(vlk_ir::ir::SINGLE_PARAMETER_BASE)
-                        .filter(|single| {
-                            *single < 16 && original.isa == vlk_base::target::Isa::Arm32
-                        })?;
-                    Some((index, (D0 + single / 2, 32 * u32::from(single % 2))))
-                })
-                .collect();
-            // A caller passes nothing in an argument register the declaration
-            // takes no parameter in, unless further arguments go unnamed.
-            let taken: BTreeSet<u16> = parameters
-                .iter()
-                .copied()
-                .chain(entry_pairs.values().flat_map(|&(low, high)| [low, high]))
-                .chain(entry_halves.values().map(|&(register, _)| register))
-                .collect();
-            let unset_on_entry: BTreeSet<u16> = if original.variadic {
-                BTreeSet::new()
-            } else {
-                original
-                    .convention
-                    .arguments()
-                    .iter()
-                    .copied()
-                    .filter(|register| !taken.contains(register))
-                    .collect()
-            };
-            let whole = product::Application {
-                site,
-                tag,
-                index: application,
-                before: before.clone(),
-                after: ir.blocks.clone(),
-                unmodeled,
-                result_narrowed: after_meaning.returned < meaning.returned,
-                frame_disputed,
-                landing_pads: original.landing_pads.clone(),
-                spills: spills(original),
-                unreached,
-                separated: None,
-                narrow_stack: (pointer_bits(original.isa) == 32).then_some(sp),
-                big_endian: original.big_endian,
-                stack_entries: (sp, stack_entries),
-                private_frame,
-                frame_addresses,
-                frames,
-                convention: original.convention,
-                entry_alignment: original.entry_alignment.map(|alignment| (sp, alignment)),
-                narrow_results: callees.narrow_results.iter().copied().collect(),
-                without_result_address: callees.without_result_address.iter().copied().collect(),
-                scratch_reads,
-                narrow_registers: vlk_arch::arch::narrow_registers(original.isa)
-                    .chain(vlk_arch::arch::word_registers(original.isa))
-                    .filter(|register| {
-                        !vlk_arch::arch::frame_registers(original.isa).contains(register)
-                    })
-                    .collect(),
-                entry_pairs,
-                entry_halves,
-                entry_extensions: original.entry_extensions.clone(),
-                result_extensions: original.result_extensions.clone(),
-                // The bits the original returns, of those the rewritten one still
-                // returns.
-                returned: meaning.returned.min(after_meaning.returned),
-                constant_reads,
-                loaded: LOADED.read().expect("loaded sections").clone(),
-                unset_on_entry,
-            };
+            if let Some(blocks) = thinned {
+                let middle = FunctionIr {
+                    blocks,
+                    ..original.clone()
+                };
+                whole = product::Application {
+                    first: Some(Box::new(of(original, &middle))),
+                    ..of(&middle, ir)
+                };
+            }
+            whole.unreached = unreached;
             if let Some((_, each)) = &mut state.revisit {
                 each(whole);
             }
