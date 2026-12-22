@@ -564,6 +564,10 @@ fn check_model(
     if quickly_proved(&mut product, solver) {
         return Verdict::Proved;
     }
+    // The turned runs may have broken a candidate that a branch keeps.
+    if product.keep_read() && quickly_proved(&mut product, solver) {
+        return Verdict::Proved;
+    }
     // The candidates left out may have related those kept.
     let related = product.relate_every(application);
     if (product.keep_unbroken() || related) && quickly_proved(&mut product, solver) {
@@ -793,6 +797,14 @@ impl Product {
         for (kept, turned) in self.kept.iter_mut().zip(&turned) {
             kept.retain(|candidate| !turned.contains(candidate));
         }
+    }
+
+    /// Starts the blocks with the candidates they read that no run of the function breaks, and
+    /// tells whether any were left out before.
+    fn keep_read(&mut self) -> bool {
+        let more = self.kept != self.read;
+        self.kept.clone_from(&self.read);
+        more
     }
 
     /// Takes in the candidates left out of these, unless all are too many.

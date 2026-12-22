@@ -315,9 +315,9 @@ a time, the application is checked as a whole:
   block. Registers joined by renaming are related at first only where a block enters with one to
   be read on the first side and the other on the second, and a candidate that runs taking every
   way out of each block break is left out as well, though it may need what a branch says. So when
-  the inference with a tenth of the limits fails, it is made again with every candidate that no
-  run of the function breaks, and so is the rest of the check; what the first inference proved is
-  not asked again. Only a check with all of them reports a counterexample to the equations: where
+  the inference with a tenth of the limits fails, it is made again with the candidates those runs
+  break, then with every candidate that no run of the function breaks, and so is the rest of the
+  check; what an earlier inference proved is not asked again. Only a check with all of them reports a counterexample to the equations: where
   they are too many, the application is undecided. Registers that equations of a block's
   entry state make equal across the two sides, the same register or one the rewrite renamed,
   directly or through a chain of such equations, are one symbol on both sides, in the inference
