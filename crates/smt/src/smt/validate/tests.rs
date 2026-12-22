@@ -1467,3 +1467,31 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
         assert_ne!(verdict, product::Verdict::Proved, "{instruction:?}");
     }
 }
+
+/// Each load writes its address eight times over: twelve of them, one from the other,
+/// would take a term of 8^12 copies of the first address.
+#[test]
+fn loads_from_loaded_addresses_are_written_by_name() {
+    let chain = |last: u64| {
+        (0..12).fold(Expr::reg(2, 64), |addr, level| Expr::Load {
+            addr: Box::new(raw_bin(
+                BinOp::Add,
+                addr,
+                Expr::Const(if level == 11 { last } else { 8 }),
+            )),
+            width: 8,
+            signed: false,
+        })
+    };
+    let written = |expr: Expr| assign(1, 64, expr);
+    let added = raw_bin(BinOp::Add, Expr::Const(0), chain(16));
+    assert_eq!(
+        answer(&[], &written(chain(16)), &written(added)),
+        Some(Answer::Proved)
+    );
+    assert!(refuted(answer(
+        &[],
+        &written(chain(16)),
+        &written(chain(24))
+    )));
+}

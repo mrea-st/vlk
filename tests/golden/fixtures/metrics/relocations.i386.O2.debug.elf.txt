@@ -14,22 +14,22 @@ uint64_t add_bias();
 == 0x12f0 add_bias
 -- decompile
 /* vlk pseudo-C: add_bias @ 0x12f0 */
-int add_bias(uint32_t a0) {
-    return a0 + 7;
+int add_bias(int x) {
+    return (uint32_t)x + 7;
 }
 
 == 0x1300 imported
 -- decompile
 /* vlk pseudo-C: imported @ 0x1300 */
-int imported(int a0) {
-    return (uint32_t)abs(a0) + 3;
+int imported(int x) {
+    return (uint32_t)abs(x) + 3;
 }
 
 == 0x1330 via_plt
 -- decompile
 /* vlk pseudo-C: via_plt @ 0x1330 */
-int via_plt(uint32_t a0) {
-    return ((int32_t)(add_bias(a0)));
+int via_plt(int x) {
+    return add_bias(x);
 }
 
 == 0x1370 add_bias

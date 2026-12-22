@@ -38,8 +38,8 @@ int large_frame(int index) {
 /* ref: 0x1800020a0 .rdata */
 double saved_xmm(double value) {
     double v1 = value;
-    uint32_t v3 = imported_value(7);
-    return v1 + (int32_t)v3;
+    uint32_t v2 = imported_value(7);
+    return v1 + (int32_t)v2;
 }
 -- references
 0x1800020a0 .rdata

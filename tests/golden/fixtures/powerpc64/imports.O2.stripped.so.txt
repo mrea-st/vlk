@@ -18,7 +18,7 @@
 
 extern uint32_t sink; /* address: 0x30828 */
 
-int64_t sub_10510();
+int32_t sub_10510();
 uint64_t sub_105e0();
 /* end vlk prelude */
 
@@ -36,7 +36,7 @@ int32_t report(const char *s) {
 -- decompile
 /* vlk pseudo-C: sub_10510 @ 0x10510 */
 /* ref: 0x30828 .bss */
-int64_t sub_10510(uint8_t *a0, int32_t a1) {
+int32_t sub_10510(uint8_t *a0, int32_t a1) {
     int32_t v1 = *a0;
     int32_t result = 0;
     if (v1 != 0) {
@@ -62,7 +62,7 @@ int forward(const char *s) {
 == 0x105b0 chain
 -- decompile
 /* vlk pseudo-C: chain @ 0x105b0 */
-int64_t chain(int32_t a0) {
+int32_t chain(int32_t a0) {
     return sub_105e0((int32_t)((uint64_t)a0 << 1 & 0xfffffffe));
 }
 
@@ -70,9 +70,9 @@ int64_t chain(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_105e0 @ 0x105e0 */
 /* ref: 0x30828 .bss */
-int64_t sub_105e0(int32_t a0) {
+int32_t sub_105e0(int32_t a0) {
     sink = a0;
-    return (int32_t)((uint32_t)a0 + 1);
+    return (uint32_t)a0 + 1;
 }
 -- references
 0x30828 .bss
@@ -80,25 +80,11 @@ int64_t sub_105e0(int32_t a0) {
 == 0x10610 copy
 -- decompile
 /* vlk pseudo-C: copy @ 0x10610 */
-/* ref: 0x30828 .bss */
-int64_t copy(uint8_t *a0, const char *s) {
-    uint8_t *dst = a0;
+int32_t copy(void *dst, const char *s) {
     size_t len = strlen(s);
     memcpy(dst, s, len + 1);
-    int32_t v5 = *dst;
-    int32_t result = 0;
-    if (v5 != 0) {
-        do {
-            result = (uint32_t)(1 * v5) + result;
-            sink = result;
-            v5 = dst[1];
-            ++dst;
-        } while (v5 != 0);
-    }
-    return result;
+    return sub_10510(dst, 1);
 }
--- references
-0x30828 .bss
 
 == 0x10684 -
 -- decompile

@@ -44,10 +44,11 @@ width, C storage type or stride alone does not prove a source declaration. Overl
 describe access views and do not establish a source union. `structures` retains
 the generated C declarations. See `docs/STRUCTURES.md` for measurement scope.
 
-Open ELF, PE/COFF or Mach-O files. A universal Mach-O file opens the slice for this
+Open ELF, PE/COFF, Mach-O or WebAssembly files. A universal Mach-O file opens the slice for this
 machine; pass `{arch: "x86_64"}` (or `"arm64"`, `"arm64e"`) to `vlk.open` for another.
 A static library or ZIP file opens the member named by `{member: "lib/arm64-v8a/libx.so"}`;
-`b.container` lists the executables and objects it holds.
+`b.container` lists the executables and objects it holds. A dyld shared cache opens the image
+`member` names by its install path.
 Use an absolute binary path when the MCP client's working directory is unknown.
 
 MCP script responses default to 4,000 Unicode characters, including errors and any truncation notice.

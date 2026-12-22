@@ -7,6 +7,7 @@ mod accesses;
 mod buffers;
 mod debug;
 mod indexed;
+mod kept;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,8 @@ pub use accesses::{
 };
 use buffers::{buffer_extents, indexed_end, indexed_start, lowest_frame};
 pub use debug::candidates;
+
+use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_arch::arch::stack_pointer;
@@ -138,7 +141,15 @@ pub fn layout(
         }
     }
     debug::extend(ir, &mut slot_names);
-    let (extents, reaches) = buffer_extents(ir, sp, call_names, &accesses);
+    let origins = if ir.blocks.is_empty() {
+        None
+    } else {
+        crate::passes::stack_origins::origins(ir, &BTreeMap::from([(sp, Some(0))]))
+    };
+    let (extents, reaches) = origins
+        .as_deref()
+        .map(|entries| buffer_extents(ir, entries, call_names, &accesses))
+        .unwrap_or_default();
     let indexed_extents = indexed::extents(ir, sp);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
         .iter()
@@ -158,6 +169,26 @@ pub fn layout(
         i64::min,
     );
     let mut merged_ranges: Vec<(i64, i64)> = objects.to_vec();
+    if let Some(entries) = &origins {
+        let end_of = |slot| {
+            indexed_end(
+                slot,
+                None,
+                &accesses,
+                &buffers,
+                &Default::default(),
+                &ir.saved_slots,
+            )
+        };
+        merged_ranges.extend(kept::ranges(ir, entries, &end_of).into_iter().filter(
+            |(start, end)| {
+                // A slot reached only as it is accessed by name is no wider for it.
+                slot_names
+                    .get(start)
+                    .is_none_or(|local| end - start > i64::from(local.width))
+            },
+        ));
+    }
     let argument_accesses = stack_arguments(ir, sp, frames_ref);
     let in_parameter = |slot: i64| {
         ir.stack_params.iter().any(|param| {

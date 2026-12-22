@@ -200,7 +200,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
             if (v4 >= v2) {
                 struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
                 v8 = a0 & 0x7ffffffc;
-                struct vlk_vector vector_2 = { .low.u8 = 0, .high.u64 = 0xc00000000 };
+                struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0xc00000000 };
                 v11 = v1 + (v8 << 2);
                 uint32_t v22 = v8;
                 while (true) {
@@ -208,7 +208,7 @@ int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
                     v1 = (uint32_t)v1 + 16;
                     v23 = vlk_add_lanes32(vector_3.high.u64, vector_2.high.u64);
                     v22 -= 4;
-                    struct S1 *v16 = (struct S1 *)vlk_add_lanes32(vector_3.low.u64, vector_2.low.u8);
+                    struct S1 *v16 = (struct S1 *)vlk_add_lanes32(vector_3.low.u64, vector_2.low.u64);
                     vector.low.u64 = vlk_add_lanes32(v16->f_0, vector.low.u64);
                     vector.high.u64 = vlk_add_lanes32(v16->f_8, vector.high.u64);
                     if (v22 == 0) break;

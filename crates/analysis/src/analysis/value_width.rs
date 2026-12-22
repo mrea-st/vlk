@@ -135,7 +135,8 @@ pub fn value_width_in(expr: &Expr, known: &FxHashMap<u16, u32>) -> u32 {
             | Operation::PopCount(_)
             | Operation::ReverseBits(_)
             | Operation::Crc32 { .. }
-            | Operation::FloatToInt { .. } => vlk_ir::ir::semantics::width(expr),
+            | Operation::FloatToInt { .. }
+            | Operation::WideDivide { .. } => vlk_ir::ir::semantics::width(expr),
             _ => 64,
         },
     }

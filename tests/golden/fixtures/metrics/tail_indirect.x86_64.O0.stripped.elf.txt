@@ -8,7 +8,7 @@
 == 0x201180 -
 -- decompile
 /* vlk pseudo-C: sub_201180 @ 0x201180 */
-int32_t sub_201180(void *a0, uint32_t a1) {
+int64_t sub_201180(void *a0, uint32_t a1) {
     return ((uint64_t (*)())a0)(a1 + 1);
 }
 

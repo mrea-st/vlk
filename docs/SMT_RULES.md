@@ -416,6 +416,13 @@ a time, the application is checked as a whole:
   exact clauses admit too: their proofs are taken, but finding no relation reports no path, as
   that path may not exist. On four applications of a Rust fixture whose clauses ran out of memory
   in seconds, the abstracted clauses are answered in about a second.
+- Where only the bounded strategy is left for an obligation of a block, the block is first checked
+  in steps: for each place both sides assign, in order, the solver is asked whether the two values
+  are equal, given what the block starts with, and where they are, the rewritten side goes on with
+  the original's term. The obligations are then asked again of the block run so. A long computation
+  that both sides make alike, but for how each writes an operand, thus becomes one question for each
+  operand. A pair that differs or stays undecided keeps its two terms. These questions write a
+  product by a power of two as a left shift, which lets the solver compare the low bits of a sum.
 - An undefined value, such as a register a call leaves without a value, may be any value, chosen
   independently at each place. When both sides assign one alike at the same place, it has the same
   value on both sides. Where the rewritten side has an undefined value in place of an expression
@@ -511,10 +518,13 @@ The whole-function check assumes the following:
 - A callee whose arguments are not known takes no saved register as a stack argument. The slot
   holds the value the function's own caller left in the register, which the C of the function
   cannot name. This is assumed only of a register the function's convention keeps and that carries
-  nothing into the function, so of none under Go's conventions and not of those Swift passes its
-  self, error and context in; only while the slot holds nothing else; and only where the register
+  nothing into the function, so not of those Swift passes its self, error and context in, and not
+  of Go's; only while the slot holds nothing else; and only where the register
   is reloaded before every return and tail call that comes after a write of it. Where the call
   says how many bytes of stack arguments it takes, that decides instead.
+- The same is assumed, under the same limits, of two registers that carry no argument under any
+  convention vlk lifts, each counted apart: the return address register, which the call that
+  entered the function wrote, and the register Go keeps its frame pointer in.
 - `main` takes the parameters the C standard gives it, and returns an `int`: the pass that names
   them leaves the function's statements as they are, which is checked.
 - A function that rounds its stack pointer down works the same from any alignment on entry. An

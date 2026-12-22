@@ -124,7 +124,7 @@ struct S5 *abi_hfa4_adjust(struct S5 *a0, int32_t a1, int32_t a2, int32_t a3, ui
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x20278 */
 uint64_t abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    return (a1 << 1) + a1 + a0 + ((a2 << 2) + a2) + ((a3 << 3) - a3) + ((a4 << 3) + ((a4 << 1) + a4)) + ((a5 << 4) - ((a5 << 1) + a5)) + ((a7 << 4) + ((a7 << 1) + a7)) + ((a6 << 4) + a6);
+    return a1 * 3 + a0 + ((a2 << 2) + a2) + ((a3 << 3) - a3) + ((a4 << 3) + ((a4 << 1) + a4)) + ((a5 << 4) - ((a5 << 1) + a5)) + ((a7 << 4) + ((a7 << 1) + a7)) + ((a6 << 4) + a6);
 }
 
 == 0x204b4 abi_exhaust_seven
@@ -228,7 +228,7 @@ struct S6 *abi_indirect_make(struct S6 *a0, uint64_t a1, uint32_t a2, uint32_t a
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x20800 */
 uint64_t abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
-    return (a1 << 1) + a1 + a0 + ((a2 << 2) + a2) + ((a3 << 3) - a3) + ((a4 << 3) + ((a4 << 1) + a4)) + ((a5 << 4) - ((a5 << 1) + a5)) + ((a7 << 4) + ((a7 << 1) + a7)) + ((a6 << 4) + a6);
+    return a1 * 3 + a0 + ((a2 << 2) + a2) + ((a3 << 3) - a3) + ((a4 << 3) + ((a4 << 1) + a4)) + ((a5 << 4) - ((a5 << 1) + a5)) + ((a7 << 4) + ((a7 << 1) + a7)) + ((a6 << 4) + a6);
 }
 
 == 0x20a3c abi_exhaust_seven_aligned

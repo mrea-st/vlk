@@ -46,63 +46,64 @@ void sub_2014d0();
 /* ref: 0x200158 .rodata */
 /* ref: 0x20250c .bss */
 int32_t sub_201330(int32_t a0) {
-    uint64_t v1 = (uint32_t)a0 - 10;
-    if (v1 > 15) {
+    uint32_t v1 = (uint32_t)a0 - 10;
+    if (v1 <= 15) {
+        switch (v1 + 10) {
+        case 10:
+            sub_2013e0();
+            return g_20250c;
+        case 11:
+            sub_2013f0();
+            return g_20250c;
+        case 12:
+            sub_201400();
+            return g_20250c;
+        case 13:
+            sub_201410();
+            return g_20250c;
+        case 14:
+            sub_201420();
+            return g_20250c;
+        case 15:
+            sub_201430();
+            return g_20250c;
+        case 16:
+            sub_201440();
+            return g_20250c;
+        case 17:
+            sub_201450();
+            return g_20250c;
+        case 18:
+            sub_201460();
+            return g_20250c;
+        case 19:
+            sub_201470();
+            return g_20250c;
+        case 20:
+            sub_201480();
+            return g_20250c;
+        case 21:
+            sub_201490();
+            return g_20250c;
+        case 22:
+            sub_2014a0();
+            return g_20250c;
+        case 23:
+            sub_2014b0();
+            return g_20250c;
+        case 24:
+            sub_2014c0();
+            return g_20250c;
+        case 25:
+            sub_2014d0();
+            return g_20250c;
+        default:
+            break;
+        }
         g_20250c = 0;
         return g_20250c;
     }
-    switch (v1 + 10) {
-    case 10:
-        sub_2013e0();
-        return g_20250c;
-    case 11:
-        sub_2013f0();
-        return g_20250c;
-    case 12:
-        sub_201400();
-        return g_20250c;
-    case 13:
-        sub_201410();
-        return g_20250c;
-    case 14:
-        sub_201420();
-        return g_20250c;
-    case 15:
-        sub_201430();
-        return g_20250c;
-    case 16:
-        sub_201440();
-        return g_20250c;
-    case 17:
-        sub_201450();
-        return g_20250c;
-    case 18:
-        sub_201460();
-        return g_20250c;
-    case 19:
-        sub_201470();
-        return g_20250c;
-    case 20:
-        sub_201480();
-        return g_20250c;
-    case 21:
-        sub_201490();
-        return g_20250c;
-    case 22:
-        sub_2014a0();
-        return g_20250c;
-    case 23:
-        sub_2014b0();
-        return g_20250c;
-    case 24:
-        sub_2014c0();
-        return g_20250c;
-    case 25:
-        sub_2014d0();
-        return g_20250c;
-    default:
-        __builtin_unreachable();
-    }
+    g_20250c = 0;
     return g_20250c;
 }
 -- references

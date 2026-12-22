@@ -27,7 +27,7 @@ int32_t tail_direct(int32_t a0) {
 == 0x111f2 tail_indirect
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x111f2 */
-int32_t tail_indirect(void *a0, uint32_t a1) {
+int64_t tail_indirect(void *a0, uint32_t a1) {
     return ((uint64_t (*)())a0)((int32_t)(a1 + 1));
 }
 

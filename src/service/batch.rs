@@ -63,7 +63,7 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn new(requested: impl Iterator<Item = u64>, callers: impl Fn(u64) -> Vec<u64>) -> Self {
+    fn new(requested: impl Iterator<Item = u64>, callers: impl Fn(u64) -> Arc<[u64]>) -> Self {
         let mut asked: FxHashMap<u64, Vec<u64>> =
             requested.map(|addr| (addr, Vec::new())).collect();
         let requested: Vec<u64> = asked.keys().copied().collect();
@@ -73,8 +73,8 @@ impl Wanted {
             // callees, so no caller after that many.
             let near = callers.iter().take(NEIGHBORS).copied();
             asked.get_mut(&callee).expect("requested").extend(near);
-            for caller in callers {
-                if let Some(asked) = asked.get_mut(&caller) {
+            for caller in callers.iter() {
+                if let Some(asked) = asked.get_mut(caller) {
                     asked.push(callee);
                 }
             }
@@ -195,8 +195,8 @@ pub(super) fn neighbors(program: &Program, analysis: &Analysis) -> Vec<u64> {
     }
     if ir.params.iter().any(|param| param.ty.is_pointer()) {
         let callers = analysis::results::callers(program, addr);
-        neighbors.extend(&callers);
-        required.extend(callers);
+        neighbors.extend(callers.iter());
+        required.extend(callers.iter());
     }
     neighbors.remove(&addr);
     // Prune after the limit so skipped callees do not change the sharing neighborhood.
@@ -558,7 +558,7 @@ fn result_dependencies(program: &Program, functions: &[Analysis], root: u64) -> 
         if takes(addr) {
             let callers = analysis::results::callers(program, addr);
             if callers.len() <= crate::analysis::indirect_result::READ_CALLERS {
-                wanted.extend(callers);
+                wanted.extend(callers.iter());
             }
         }
     }

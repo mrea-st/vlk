@@ -79,7 +79,9 @@ pub(super) fn optimize(
         ir.addresses = refs::addresses(&references);
     }
     simplification.add(changes);
-    passes::dce::drop_unread_state(&mut ir);
+    passes::checked("dce::drop_unread_state", &mut ir, |ir| {
+        passes::dce::drop_unread_state(ir);
+    });
     record_callees(&mut ir, program);
     ir.constant_tables = super::constant_tables::constant_tables(&ir, image);
     ir.numbers = refs::numbers(&ir, program);
@@ -759,21 +761,17 @@ fn record_callees(ir: &mut FunctionIr, program: &Program) {
         .blocks
         .iter()
         .flat_map(|block| &block.stmts)
-        .filter_map(|stmt| match stmt {
-            vlk_ir::ir::Stmt::Call {
-                target: Some(target),
-                through: None,
-                args: Some(_),
-                ..
-            } => Some(*target),
-            _ => None,
-        })
+        .filter(|stmt| matches!(stmt, vlk_ir::ir::Stmt::Call { args: Some(_), .. }))
+        .filter_map(|stmt| crate::lift::called(&program.image, stmt))
         .filter_map(|target| {
-            let bits = crate::lift::soft_float::bits(program, target)
+            let bits = Some(target)
+                .filter(|target| program.image.functions.contains_key(target))
+                .and_then(|target| crate::lift::soft_float::bits(program, target))
                 .or_else(|| super::import_arguments::floats(program, target, &*ir))?;
             Some((target, bits))
         })
         .collect();
+    ir.undecided_calls = super::import_arguments::undecided_calls(program, &*ir);
 }
 
 fn cleanup_before_split(

@@ -38,7 +38,7 @@ int32_t square(int32_t a0) {
 == 0xc pick_op
 -- decompile
 /* vlk pseudo-C: pick_op @ 0xc */
-int32_t pick_op(int64_t a0) {
+uint64_t pick_op(int64_t a0) {
     if (a0 == 0) {
         return 0;
     }
@@ -88,7 +88,7 @@ int32_t factorial(int64_t a0) {
 == 0x88 is_odd
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x88 */
-int32_t is_odd(int64_t a0) {
+int64_t is_odd(int64_t a0) {
     if (a0 == 0) {
         return 0;
     }
@@ -98,7 +98,7 @@ int32_t is_odd(int64_t a0) {
 == 0x96 is_even
 -- decompile
 /* vlk pseudo-C: is_even @ 0x96 */
-int32_t is_even(int64_t a0) {
+int64_t is_even(int64_t a0) {
     if (a0 == 0) {
         return 1;
     }
@@ -116,7 +116,7 @@ int64_t sum9(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0xba */
 int64_t call_sum9(int64_t a0) {
-    return sum9(a0, 1, 2, 3, 4, 5, square, 7, 8);
+    return sum9(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0xde sum_varargs

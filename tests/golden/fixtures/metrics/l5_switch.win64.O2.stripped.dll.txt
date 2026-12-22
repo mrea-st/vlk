@@ -46,63 +46,62 @@ void sub_1800011a0();
 /* ref: 0x180002000 .rdata */
 /* ref: 0x180003000 .data */
 int32_t sub_180001000(int32_t a0) {
-    uint64_t v1 = (uint32_t)a0 - 10;
-    if (v1 > 15) {
-        g_180003000 = 0;
-        return g_180003000;
+    uint32_t v1 = (uint32_t)a0 - 10;
+    if (v1 <= 15) {
+        switch (v1 + 10) {
+        case 10:
+            sub_1800010b0();
+            return g_180003000;
+        case 11:
+            sub_1800010c0();
+            return g_180003000;
+        case 12:
+            sub_1800010d0();
+            return g_180003000;
+        case 13:
+            sub_1800010e0();
+            return g_180003000;
+        case 14:
+            sub_1800010f0();
+            return g_180003000;
+        case 15:
+            sub_180001100();
+            return g_180003000;
+        case 16:
+            sub_180001110();
+            return g_180003000;
+        case 17:
+            sub_180001120();
+            return g_180003000;
+        case 18:
+            sub_180001130();
+            return g_180003000;
+        case 19:
+            sub_180001140();
+            return g_180003000;
+        case 20:
+            sub_180001150();
+            return g_180003000;
+        case 21:
+            sub_180001160();
+            return g_180003000;
+        case 22:
+            sub_180001170();
+            return g_180003000;
+        case 23:
+            sub_180001180();
+            return g_180003000;
+        case 24:
+            sub_180001190();
+            return g_180003000;
+        case 25:
+            sub_1800011a0();
+            return g_180003000;
+        default:
+            break;
+        }
     }
-    switch (v1 + 10) {
-    case 10:
-        sub_1800010b0();
-        return g_180003000;
-    case 11:
-        sub_1800010c0();
-        return g_180003000;
-    case 12:
-        sub_1800010d0();
-        return g_180003000;
-    case 13:
-        sub_1800010e0();
-        return g_180003000;
-    case 14:
-        sub_1800010f0();
-        return g_180003000;
-    case 15:
-        sub_180001100();
-        return g_180003000;
-    case 16:
-        sub_180001110();
-        return g_180003000;
-    case 17:
-        sub_180001120();
-        return g_180003000;
-    case 18:
-        sub_180001130();
-        return g_180003000;
-    case 19:
-        sub_180001140();
-        return g_180003000;
-    case 20:
-        sub_180001150();
-        return g_180003000;
-    case 21:
-        sub_180001160();
-        return g_180003000;
-    case 22:
-        sub_180001170();
-        return g_180003000;
-    case 23:
-        sub_180001180();
-        return g_180003000;
-    case 24:
-        sub_180001190();
-        return g_180003000;
-    case 25:
-        sub_1800011a0();
-        return g_180003000;
-    default:
-        __builtin_unreachable();
-    }
+    g_180003000 = 0;
     return g_180003000;
 }
 -- references

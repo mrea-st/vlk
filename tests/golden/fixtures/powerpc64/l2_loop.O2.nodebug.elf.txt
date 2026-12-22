@@ -14,7 +14,7 @@ extern uint32_t sink; /* address: 0x10030560 */
 -- decompile
 /* vlk pseudo-C: sum_while @ 0x10010240 */
 /* ref: 0x10030560 .bss */
-int64_t sum_while(int32_t a0) {
+int32_t sum_while(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }
@@ -110,7 +110,7 @@ int64_t count_down(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sum_skip_odd @ 0x10010410 */
 /* ref: 0x10030560 .bss */
-int64_t sum_skip_odd(int32_t a0) {
+int32_t sum_skip_odd(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }

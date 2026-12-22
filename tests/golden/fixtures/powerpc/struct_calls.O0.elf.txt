@@ -16,8 +16,8 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* vlk pseudo-C: state_tally @ 0x1001015c */
 struct counts { unsigned short freq; unsigned short len; };
 struct state {
-    struct stream *owner;
-    unsigned char *window;
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -41,8 +41,8 @@ void state_tally(struct state *s, unsigned char symbol) {
 /* vlk pseudo-C: state_fill @ 0x100101a8 */
 struct counts { unsigned short freq; unsigned short len; };
 struct state {
-    struct stream *owner;
-    unsigned char *window;
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -53,7 +53,12 @@ struct state {
     int valid;
     int32_t start;
 };
-struct stream { unsigned char *next; unsigned int avail; struct state *state; int32_t total; };
+struct stream {
+    uint32_t next; /* unsigned char * */
+    unsigned int avail;
+    uint32_t state; /* struct state * */
+    int32_t total;
+};
 int state_fill(struct state *s, int flush) {
     uintptr_t v2;
     uint32_t local_0; /* [sp-c] */
@@ -64,10 +69,10 @@ int state_fill(struct state *s, int flush) {
             return flush;
         }
         struct stream *v1 = (struct stream *)(uintptr_t)*(uint32_t *)(uintptr_t)local_0;
-        v2 = *(uint32_t *)v1;
-        *(uint32_t *)v1 = v2 + 1;
+        v2 = v1->next;
+        v1->next = v2 + 1;
         struct state *v3 = (struct state *)(uintptr_t)local_0;
-        *(uint8_t *)(uintptr_t)(*(uint32_t *)((uint8_t *)v3 + 0x4) + (v3->position + v3->lookahead)) = *(uint8_t *)v2;
+        *(uint8_t *)(uintptr_t)(v3->window + (v3->position + v3->lookahead)) = *(uint8_t *)v2;
         struct stream *v6 = (struct stream *)(uintptr_t)*(uint32_t *)(uintptr_t)local_0;
         v6->avail -= 1;
         struct state *v7 = (struct state *)(uintptr_t)local_0;
@@ -81,8 +86,8 @@ int state_fill(struct state *s, int flush) {
 /* vlk pseudo-C: state_step @ 0x1001026c */
 struct counts { unsigned short freq; unsigned short len; };
 struct state {
-    struct stream *owner;
-    unsigned char *window;
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -100,7 +105,7 @@ int state_step(struct state *s, int flush) {
     int32_t v1 = state_fill(s, flush);
     if (v1 == 0 && *(uint32_t *)(uintptr_t)(local_0 + 16) != 0) {
         struct state *v2 = (struct state *)(uintptr_t)local_0;
-        state_tally(v2, *(uint8_t *)(uintptr_t)(*(uint32_t *)((uint8_t *)v2 + 0x4) + v2->position));
+        state_tally(v2, *(uint8_t *)(uintptr_t)(v2->window + v2->position));
         struct state *v5 = (struct state *)(uintptr_t)local_0;
         v5->position += 1;
         struct state *v6 = (struct state *)(uintptr_t)local_0;
@@ -119,15 +124,34 @@ int state_step(struct state *s, int flush) {
 == 0x10010354 stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x10010354 */
-struct stream { unsigned char *next; unsigned int avail; struct state *state; int32_t total; };
+struct counts { unsigned short freq; unsigned short len; };
+struct stream {
+    uint32_t next; /* unsigned char * */
+    unsigned int avail;
+    uint32_t state; /* struct state * */
+    int32_t total;
+};
+struct state {
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
 int stream_run(struct stream *strm, int flush) {
     uint32_t local_0; /* [sp-c] */
     uint32_t local_1; /* [sp-14] */
 
     local_0 = (uintptr_t)strm;
-    struct state *v1 = (struct state *)(uintptr_t)*(uint32_t *)((uint8_t *)strm + 0x8);
+    struct state *v1 = (struct state *)(uintptr_t)strm->state;
     local_1 = (uintptr_t)v1;
-    if (v1 != 0 && *(uint32_t *)v1 == (uint32_t)(uintptr_t)strm) {
+    if (v1 != 0 && v1->owner == (uint32_t)(uintptr_t)strm) {
         int32_t v2 = state_step(v1, flush);
         struct stream *v3 = (struct stream *)(uintptr_t)local_0;
         v3->total += *(uint32_t *)(uintptr_t)(local_1 + 8);

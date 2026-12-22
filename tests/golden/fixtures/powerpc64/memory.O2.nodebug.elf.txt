@@ -158,7 +158,7 @@ int64_t fill_bytes(int64_t a0, int64_t a1, int64_t a2) {
 == 0x100104a0 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x100104a0 */
-int32_t string_length(void) {
+int64_t string_length(void) {
     return sub_100104b4();
 }
 
@@ -194,8 +194,8 @@ int64_t pointer_distance(int64_t a0, int64_t a1) {
 == 0x10010560 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x10010560 */
-int64_t read_volatile(uint32_t *a0) {
-    return (int32_t)(*a0 + *a0);
+int32_t read_volatile(uint32_t *a0) {
+    return *a0 + *a0;
 }
 
 == 0x10010580 swap_ints

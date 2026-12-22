@@ -42,8 +42,8 @@ double saved_xmm(double value) {
     double local_0; /* [sp-10] */
 
     local_0 = value;
-    uint32_t v2 = imported_value(7);
-    return local_0 + (int32_t)v2;
+    uint32_t v1 = imported_value(7);
+    return local_0 + (int32_t)v1;
 }
 -- references
 0x1800020a0 .rdata

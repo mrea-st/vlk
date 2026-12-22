@@ -27,6 +27,23 @@ pub(super) struct Run {
     pub(super) edges: Vec<Edge>,
     /// What each obligation compares, and the assertion that it differs.
     pub(super) obligations: Vec<(String, String)>,
+    pub(super) meetings: Vec<Meeting>,
+}
+
+/// Two assignments of one place, one on each side, whose values are other terms.
+pub(super) struct Meeting {
+    /// Its place among the pairs of assignments the block makes.
+    pub(super) number: usize,
+    /// The assertion that the values differ.
+    pub(super) mismatch: String,
+}
+
+/// The pairs of assignments of a block so far, and those of them shown to assign one value,
+/// after which the rewritten side goes on with the original's term.
+struct Meetings<'a> {
+    met: &'a BTreeSet<usize>,
+    count: usize,
+    open: Vec<Meeting>,
 }
 
 /// What both sides' entry symbols in `script` meet when the function starts:
@@ -422,7 +439,7 @@ pub(super) fn run(
     (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
     registers: &[u16],
     shared: &Shared,
-    left: &BTreeSet<u16>,
+    (left, met): (&BTreeSet<u16>, &BTreeSet<usize>),
 ) -> Result<Run, &'static str> {
     let masked = &poison::masked(registers);
     let old = &application.before[index].stmts;
@@ -514,6 +531,11 @@ pub(super) fn run(
     };
     let mut edges: Vec<(usize, String, Side, Side)> = Vec::new();
     let mut obligations = Vec::new();
+    let mut meetings = Meetings {
+        met,
+        count: 0,
+        open: Vec::new(),
+    };
     let mut path = "true".to_owned();
     let (mut next_old, mut next_new) = (0, 0);
     let mut ended = false;
@@ -531,7 +553,7 @@ pub(super) fn run(
             &mut after,
             &old[next_old..at_old],
             &new[next_new..at_new],
-            &left_by_calls,
+            (&left_by_calls, &path, &mut meetings),
             masked,
         );
         (next_old, next_new) = (at_old + 1, at_new + 1);
@@ -1221,7 +1243,7 @@ pub(super) fn run(
             &mut after,
             &old[next_old..],
             &new[next_new..],
-            &left_by_calls,
+            (&left_by_calls, &path, &mut meetings),
             masked,
         );
         if index + 1 < application.before.len() {
@@ -1288,6 +1310,7 @@ pub(super) fn run(
         facts,
         edges,
         obligations,
+        meetings: meetings.open,
     })
 }
 
@@ -1321,7 +1344,7 @@ fn assign_stretch<'a>(
     after: &mut Side,
     old: &'a [Stmt],
     new: &'a [Stmt],
-    left_by_calls: &BTreeSet<String>,
+    (left_by_calls, path, meetings): (&BTreeSet<String>, &str, &mut Meetings),
     masked: &BTreeSet<u16>,
 ) {
     type Key<'a> = (Option<u64>, RegRef, &'a Expr);
@@ -1421,6 +1444,8 @@ fn assign_stretch<'a>(
             }
         }
     }
+    // What each place is assigned on the original side, in order.
+    let mut assigned: BTreeMap<(Option<u64>, u16, u8), Vec<String>> = BTreeMap::new();
     let mut chosen: Vec<(&Expr, Vec<String>)> = Vec::new();
     // What the original's undefined values took, which the rewritten side may take too.
     let mut undefined_terms: BTreeSet<String> = BTreeSet::new();
@@ -1500,8 +1525,14 @@ fn assign_stretch<'a>(
                 );
                 poison::set(before, after, dest.index, &term);
             }
+            if !masked.contains(&dest.index) {
+                let term = before.term(script, dest.index);
+                let place = (stmt.origin(), dest.index, dest.width);
+                assigned.entry(place).or_default().push(term);
+            }
         }
     }
+    let mut seen: BTreeMap<(Option<u64>, u16, u8), usize> = BTreeMap::new();
     for (position, stmt) in new.iter().enumerate() {
         if let Stmt::Assign { dest, value, .. } = stmt {
             let terms = chosen
@@ -1523,6 +1554,23 @@ fn assign_stretch<'a>(
                 after.assume(script, &apart);
             }
             after.assign(script, *dest, value, &terms);
+            let place = (stmt.origin(), dest.index, dest.width);
+            let nth = seen.entry(place).or_default();
+            if let Some(old) = assigned.get(&place).and_then(|terms| terms.get(*nth)) {
+                let number = meetings.count;
+                meetings.count += 1;
+                let new = after.term(script, dest.index);
+                if meetings.met.contains(&number) {
+                    after.registers.insert(dest.index, old.clone());
+                } else if new != *old {
+                    let mismatch = format!(
+                        "(and {path} {} {} (not (= {old} {new})))",
+                        before.defined, after.defined
+                    );
+                    meetings.open.push(Meeting { number, mismatch });
+                }
+            }
+            *nth += 1;
         }
     }
 }

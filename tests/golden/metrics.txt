@@ -26,7 +26,7 @@ parameter count | i386.O2 | 10/10
 parameter count | win32.O0 | 13/13
 parameter count | win32.O2 | 13/13
 parameter count | win64.O0 | 166/170
-parameter count | win64.O2 | 160/168
+parameter count | win64.O2 | 161/168
 parameter count | x86_64.O0 | 155/165
 parameter count | x86_64.O2 | 155/165
 parameter pointer | aarch64.O0 | 211/213
@@ -36,7 +36,7 @@ parameter pointer | i386.O2 | 15/15
 parameter pointer | win32.O0 | 23/23
 parameter pointer | win32.O2 | 23/23
 parameter pointer | win64.O0 | 232/236
-parameter pointer | win64.O2 | 227/229
+parameter pointer | win64.O2 | 228/230
 parameter pointer | x86_64.O0 | 195/197
 parameter pointer | x86_64.O2 | 194/197
 parameter width | aarch64.O0 | 170/177
@@ -46,7 +46,7 @@ parameter width | i386.O2 | 14/14
 parameter width | win32.O0 | 22/22
 parameter width | win32.O2 | 22/22
 parameter width | win64.O0 | 187/200
-parameter width | win64.O2 | 178/194
+parameter width | win64.O2 | 178/195
 parameter width | x86_64.O0 | 155/161
 parameter width | x86_64.O2 | 153/161
 parameter sign | aarch64.O0 | 121/170
@@ -69,16 +69,16 @@ return void | win64.O0 | 164/171
 return void | win64.O2 | 165/169
 return void | x86_64.O0 | 159/166
 return void | x86_64.O2 | 161/166
-return width | aarch64.O0 | 125/129
-return width | aarch64.O2 | 125/129
+return width | aarch64.O0 | 122/129
+return width | aarch64.O2 | 122/129
 return width | i386.O0 | 10/10
 return width | i386.O2 | 10/10
 return width | win32.O0 | 13/13
 return width | win32.O2 | 13/13
-return width | win64.O0 | 129/132
-return width | win64.O2 | 126/130
-return width | x86_64.O0 | 125/129
-return width | x86_64.O2 | 126/129
+return width | win64.O0 | 126/132
+return width | win64.O2 | 125/130
+return width | x86_64.O0 | 122/129
+return width | x86_64.O2 | 123/129
 float type | aarch64.O0 | 11/15
 float type | aarch64.O2 | 11/12
 float type | i386.O0 | 0/0
@@ -195,7 +195,7 @@ arith_mixed.x86_64.O2 0x2011e0 sum_arr: ok
 calls.aarch64.O0 0x21031c twice: parameter 0 signedness differs
 calls.aarch64.O0 0x210334 square: parameter 0 signedness differs
 calls.aarch64.O0 0x210350 pick_op: ok
-calls.aarch64.O0 0x21037c apply_table: ok
+calls.aarch64.O0 0x21037c apply_table: returns 8 bytes, expected 4
 calls.aarch64.O0 0x2103c4 apply_pointer: ok
 calls.aarch64.O0 0x2103f4 factorial: ok
 calls.aarch64.O0 0x210454 is_odd: parameter 0 signedness differs
@@ -206,7 +206,7 @@ calls.aarch64.O0 0x2105b0 sum_varargs: ok
 calls.aarch64.O2 0x2102c4 twice: parameter 0 signedness differs
 calls.aarch64.O2 0x2102cc square: parameter 0 signedness differs
 calls.aarch64.O2 0x2102d4 pick_op: ok
-calls.aarch64.O2 0x2102f0 apply_table: ok
+calls.aarch64.O2 0x2102f0 apply_table: returns 8 bytes, expected 4
 calls.aarch64.O2 0x21031c apply_pointer: ok
 calls.aarch64.O2 0x21033c factorial: ok
 calls.aarch64.O2 0x2103dc is_odd: parameter 0 signedness differs
@@ -217,7 +217,7 @@ calls.aarch64.O2 0x210468 sum_varargs: ok
 calls.win64.O0 0x180001000 twice: parameter 0 signedness differs
 calls.win64.O0 0x180001010 square: parameter 0 signedness differs
 calls.win64.O0 0x180001020 pick_op: ok
-calls.win64.O0 0x180001040 apply_table: ok
+calls.win64.O0 0x180001040 apply_table: returns 8 bytes, expected 4
 calls.win64.O0 0x180001080 apply_pointer: ok
 calls.win64.O0 0x1800010a0 factorial: ok
 calls.win64.O0 0x1800010f0 is_odd: parameter 0 signedness differs
@@ -239,7 +239,7 @@ calls.win64.O2 0x180001260 sum_varargs: ok
 calls.x86_64.O0 0x201310 twice: parameter 0 signedness differs
 calls.x86_64.O0 0x201320 square: parameter 0 signedness differs
 calls.x86_64.O0 0x201330 pick_op: ok
-calls.x86_64.O0 0x201360 apply_table: ok
+calls.x86_64.O0 0x201360 apply_table: returns 8 bytes, expected 4
 calls.x86_64.O0 0x2013a0 apply_pointer: ok
 calls.x86_64.O0 0x2013d0 factorial: ok
 calls.x86_64.O0 0x201420 is_odd: parameter 0 signedness differs
@@ -250,7 +250,7 @@ calls.x86_64.O0 0x201540 sum_varargs: ok
 calls.x86_64.O2 0x2012f0 twice: parameter 0 signedness differs
 calls.x86_64.O2 0x201300 square: parameter 0 signedness differs
 calls.x86_64.O2 0x201310 pick_op: ok
-calls.x86_64.O2 0x201330 apply_table: ok
+calls.x86_64.O2 0x201330 apply_table: returns 8 bytes, expected 4
 calls.x86_64.O2 0x201360 apply_pointer: ok
 calls.x86_64.O2 0x201370 factorial: ok
 calls.x86_64.O2 0x201460 is_odd: parameter 0 signedness differs
@@ -890,17 +890,17 @@ l5_switch.x86_64.O2 0x2014d0 c15: ok
 l5_switch.x86_64.O2 0x2014e0 sparse: ok
 l6_abi.aarch64.O0 0x2101d4 tail_target: parameter 0 signedness differs
 l6_abi.aarch64.O0 0x2101fc tail_direct: parameter 0 signedness differs
-l6_abi.aarch64.O0 0x210224 tail_indirect: parameter 1 signedness differs
+l6_abi.aarch64.O0 0x210224 tail_indirect: parameter 1 signedness differs; returns 8 bytes, expected 4
 l6_abi.aarch64.O0 0x210254 six_args: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
 l6_abi.aarch64.O0 0x2102a4 wide_add: ok
 l6_abi.aarch64.O2 0x2101a4 tail_target: parameter 0 signedness differs
 l6_abi.aarch64.O2 0x2101c0 tail_direct: parameter 0 signedness differs
-l6_abi.aarch64.O2 0x2101c8 tail_indirect: parameter 1 signedness differs
+l6_abi.aarch64.O2 0x2101c8 tail_indirect: parameter 1 signedness differs; returns 8 bytes, expected 4
 l6_abi.aarch64.O2 0x2101d4 six_args: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
 l6_abi.aarch64.O2 0x2101ec wide_add: ok
 l6_abi.win64.O0 0x180001000 tail_target: parameter 0 signedness differs
 l6_abi.win64.O0 0x180001020 tail_direct: parameter 0 signedness differs
-l6_abi.win64.O0 0x180001040 tail_indirect: parameter 1 signedness differs
+l6_abi.win64.O0 0x180001040 tail_indirect: parameter 1 signedness differs; returns 8 bytes, expected 4
 l6_abi.win64.O0 0x180001070 six_args: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 is 8 bytes, expected 4; parameter 5 is 8 bytes, expected 4
 l6_abi.win64.O0 0x1800010b0 wide_add: ok
 l6_abi.win64.O2 0x180001000 tail_target: parameter 0 signedness differs
@@ -910,12 +910,12 @@ l6_abi.win64.O2 0x180001030 six_args: parameter 0 signedness differs; parameter 
 l6_abi.win64.O2 0x180001050 wide_add: ok
 l6_abi.x86_64.O0 0x2011e0 tail_target: parameter 0 signedness differs
 l6_abi.x86_64.O0 0x201200 tail_direct: parameter 0 signedness differs
-l6_abi.x86_64.O0 0x201220 tail_indirect: parameter 1 signedness differs
+l6_abi.x86_64.O0 0x201220 tail_indirect: parameter 1 signedness differs; returns 8 bytes, expected 4
 l6_abi.x86_64.O0 0x201250 six_args: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
 l6_abi.x86_64.O0 0x201280 wide_add: ok
 l6_abi.x86_64.O2 0x2011b0 tail_target: parameter 0 signedness differs
 l6_abi.x86_64.O2 0x2011c0 tail_direct: parameter 0 signedness differs
-l6_abi.x86_64.O2 0x2011d0 tail_indirect: parameter 1 signedness differs
+l6_abi.x86_64.O2 0x2011d0 tail_indirect: parameter 1 signedness differs; returns 8 bytes, expected 4
 l6_abi.x86_64.O2 0x2011e0 six_args: parameter 0 signedness differs; parameter 1 signedness differs; parameter 2 signedness differs; parameter 3 signedness differs; parameter 4 signedness differs; parameter 5 signedness differs
 l6_abi.x86_64.O2 0x2011f0 wide_add: ok
 loops.aarch64.O0 0x21019c count_bits: parameter 0 signedness differs
@@ -1126,17 +1126,17 @@ tail_calls.x86_64.O0 0x2011e0 tail_three: parameter 0 signedness differs
 tail_calls.x86_64.O2 0x201180 tail_one: parameter 0 signedness differs
 tail_calls.x86_64.O2 0x201190 tail_two: parameter 0 signedness differs
 tail_calls.x86_64.O2 0x2011a0 tail_three: parameter 0 signedness differs
-tail_indirect.aarch64.O0 0x21017c via_ptr: parameter 1 signedness differs
+tail_indirect.aarch64.O0 0x21017c via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.aarch64.O0 0x2101ac after_ptr: parameter 0 signedness differs
-tail_indirect.aarch64.O2 0x210164 via_ptr: parameter 1 signedness differs
+tail_indirect.aarch64.O2 0x210164 via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.aarch64.O2 0x210170 after_ptr: parameter 0 signedness differs
-tail_indirect.win64.O0 0x180001000 via_ptr: parameter 1 signedness differs
+tail_indirect.win64.O0 0x180001000 via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.win64.O0 0x180001030 after_ptr: parameter 0 signedness differs
-tail_indirect.win64.O2 0x180001000 via_ptr: parameter 1 signedness differs
+tail_indirect.win64.O2 0x180001000 via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.win64.O2 0x180001010 after_ptr: parameter 0 signedness differs
-tail_indirect.x86_64.O0 0x201180 via_ptr: parameter 1 signedness differs
+tail_indirect.x86_64.O0 0x201180 via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.x86_64.O0 0x2011b0 after_ptr: parameter 0 signedness differs
-tail_indirect.x86_64.O2 0x201170 via_ptr: parameter 1 signedness differs
+tail_indirect.x86_64.O2 0x201170 via_ptr: parameter 1 signedness differs; returns 8 bytes, expected 4
 tail_indirect.x86_64.O2 0x201180 after_ptr: parameter 0 signedness differs
 windows.win64.O0 0x180001150 extra function
 windows.win64.O0 0x180001160 extra function
@@ -1147,7 +1147,7 @@ windows.win64.O0 0x1800010b0 make_triple: ok
 windows.win64.O0 0x1800010f0 stack_arguments: ok
 windows.win64.O2 0x1800010f0 extra function
 windows.win64.O2 0x180001100 extra function
-windows.win64.O2 0x180001000 call_import: 0 parameters, expected 1
+windows.win64.O2 0x180001000 call_import: parameter 0 is 8 bytes, expected 4
 windows.win64.O2 0x180001020 large_frame: ok
 windows.win64.O2 0x180001050 saved_xmm: ok
 windows.win64.O2 0x180001090 make_triple: 2 parameters, expected 1

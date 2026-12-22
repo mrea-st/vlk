@@ -482,7 +482,12 @@ static double call_clamped(double x, double y, double z) { return clamped(x, y, 
                     assert!(!body(&code).contains(helper), "{level}\n{code}");
                 }
                 // The names of a Windows program start with an underscore.
-                format!("#define {name} _{name}\n").repeat(usize::from(system == "windows")) + &code
+                let renamed = if system == "windows" {
+                    format!("#define {name} _{name}\n")
+                } else {
+                    String::new()
+                };
+                format!("{renamed}{code}")
             })
             .collect();
         let program = format!(

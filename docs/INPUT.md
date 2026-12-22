@@ -1,8 +1,8 @@
 # Raw bytes, archives and packed executables
 
-vlk recognizes ELF, PE, Mach-O and WebAssembly files by their headers. This page covers code without a
-recognized header, static libraries and ZIP files, dyld shared caches and kernel collections, and
-UPX-packed executables. Other packed Linux ELF and Windows PE files can be
+vlk recognizes ELF, PE, Mach-O and WebAssembly files by their headers. This page covers code
+without a recognized header, static libraries and ZIP files, dyld shared caches and kernel
+collections, and UPX-packed executables. Other packed Linux ELF and Windows PE files can be
 unpacked by bounded emulation; see [running loaded code](EMULATION.md).
 
 ## Headerless code
@@ -14,17 +14,19 @@ vlk -D --raw-arch x86_64 --load-address 0x7000 code.bin 0x7000
 ```
 
 `--raw-arch` accepts `x86_64`, `i386`, `aarch64`, `arm32` (A32), `thumb` (T32), `riscv32`
-(RV32GC), `riscv64` (RV64GC), `mips32` (MIPS32), `mips64` (MIPS64), `powerpc` (32-bit PowerPC) and `powerpc64` (64-bit PowerPC). The file must have no recognized object header. Its bytes occupy
-one readable, executable region named `raw`, starting at `--load-address`. Repeat
-`--entry ADDRESS` to supply function entries; without entries, the load address is the entry.
-Prologue discovery also runs. ARM entries with bit zero set select Thumb. ARM, AArch64, RISC-V
-MIPS and PowerPC load addresses must be instruction-aligned, and a 32-bit mapping must fit the 32-bit
-address space.
+(RV32GC), `riscv64` (RV64GC), `mips32` and `mips64` (release 2), `powerpc` (32-bit PowerPC) and
+`powerpc64` (64-bit PowerPC). MIPS release 6 code is read from ELF files only, whose header names
+the release. The file must have no recognized object header. Its bytes occupy one readable,
+executable region named `raw`, starting at `--load-address`. Repeat `--entry ADDRESS` to supply
+function entries; without entries, the load address is the entry. Prologue discovery also runs.
+ARM entries with bit zero set select Thumb. ARM, AArch64, RISC-V, MIPS and PowerPC load addresses
+must be instruction-aligned, and a 32-bit mapping must fit the 32-bit address space.
 
 The default byte order is little endian; `--raw-byte-order big` is accepted for `mips32`,
 `mips64`, `powerpc` and `powerpc64`. 32-bit PowerPC code is always read big-endian.
 Calling conventions are System V on x86-64, cdecl on i386, AAPCS64 on AArch64, AAPCS32 on
-ARM32 and Thumb, ILP32D on RV32, LP64D on RV64, o32 on MIPS32, n64 on MIPS64, the System V ABI on 32-bit PowerPC and the ELF v2 ABI on 64-bit PowerPC. No operating system or import table is
+ARM32 and Thumb, ILP32D on RV32, LP64D on RV64, o32 on MIPS32, n64 on MIPS64, the System V ABI
+on 32-bit PowerPC and the ELF v2 ABI on 64-bit PowerPC. No operating system or import table is
 inferred, so relocations and external code and data must already be resolved in the image.
 
 Scripts use the same options through `vlk.open`:
@@ -99,8 +101,13 @@ entry's identifier keeps listings to that entry:
 vlk --functions kernelcache --member com.apple.kernel
 ```
 
-Calls between entries are followed as in any image. A kernelcache wrapped for the boot loader
-(IMG4 or IM4P, usually compressed) must be unwrapped to the Mach-O first.
+Calls between entries are followed as in any image.
+
+## Image4 files
+
+An Image4 file (IM4P, or an IMG4 that holds one), the form kernelcaches and other firmware come
+in, is opened by its payload, as if that were the input. The payload may be stored, or compressed
+with LZSS or LZFSE. An encrypted payload and one larger than 1 GiB are refused.
 
 ## UPX recovery
 

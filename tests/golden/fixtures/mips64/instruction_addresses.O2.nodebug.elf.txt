@@ -52,6 +52,6 @@ int32_t address_branch(uint32_t *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: address_call @ 0x20268 */
 int32_t address_call(int32_t a0) {
-    address_effect(a0 & 0xffffffff);
+    address_effect((uint64_t)(a0 & 0xffffffff));
     return (uint32_t)a0 + 7;
 }

@@ -18,8 +18,8 @@ void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
 /* vlk pseudo-C: state_tally @ 0x200fc */
 struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
 struct state {
-    __attribute__((aligned(4))) struct stream *owner;
-    unsigned char *window;
+    __attribute__((aligned(4))) uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
     uint32_t pending;
     int level;
     unsigned int lookahead;
@@ -94,10 +94,24 @@ int state_step(struct state *s, int flush) {
 == 0x202f0 stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x202f0 */
+struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct state {
+    __attribute__((aligned(4))) uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
 struct stream {
-    __attribute__((aligned(4))) unsigned char *next;
+    __attribute__((aligned(4))) uint32_t next; /* unsigned char * */
     unsigned int avail;
-    struct state *state;
+    uint32_t state; /* struct state * */
     int32_t total;
 };
 int stream_run(struct stream *strm, int flush) {
@@ -106,7 +120,7 @@ int stream_run(struct stream *strm, int flush) {
     uint32_t local_1; /* [sp-18] */
 
     local_0 = (uintptr_t)strm;
-    local_1 = *(uint32_t *)((uint8_t *)strm + 0x8);
+    local_1 = strm->state;
     if (local_1 != 0 && *(uint32_t *)(uintptr_t)local_1 == (uint32_t)(uintptr_t)strm) {
         int32_t v1 = (uint32_t)(state_step(local_1, flush));
         v2 = local_0;

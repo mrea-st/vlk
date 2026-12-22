@@ -691,7 +691,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
                     end += 1;
                 }
                 let values: Vec<i64> = cases[start..end].iter().map(|(value, _)| *value).collect();
-                for label in case_labels(&values, printed.ty.signed) {
+                for label in case_labels(&values, printed.ty) {
                     text.push_str(&format!(
                         "    {label}: {}\n",
                         super::jumps::branch(target, ctx)

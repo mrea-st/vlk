@@ -18,7 +18,7 @@ export UV_CACHE_DIR=target/uv-cache
 cargo build --release
 cargo test --workspace
 cargo fmt -- --check
-cargo clippy --release --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --features validate -- -D warnings
 BIN=target/release/vlk bash tests/scripts/smoke.sh
 BIN=target/release/vlk bash tests/scripts/ladder.sh
 ```

@@ -45,63 +45,62 @@ void sub_210558();
 /* vlk pseudo-C: sub_210334 @ 0x210334 */
 /* ref: 0x2205e8 .bss */
 int32_t sub_210334(int32_t a0) {
-    uint64_t v1 = (uint32_t)a0 - 10;
-    if (v1 > 15) {
-        g_2205e8 = 0;
-        return g_2205e8;
+    uint32_t v1 = (uint32_t)a0 - 10;
+    if (v1 <= 15) {
+        switch (v1 + 10) {
+        case 10:
+            sub_210418();
+            return g_2205e8;
+        case 11:
+            sub_21042c();
+            return g_2205e8;
+        case 12:
+            sub_210444();
+            return g_2205e8;
+        case 13:
+            sub_210458();
+            return g_2205e8;
+        case 14:
+            sub_21046c();
+            return g_2205e8;
+        case 15:
+            sub_210480();
+            return g_2205e8;
+        case 16:
+            sub_210498();
+            return g_2205e8;
+        case 17:
+            sub_2104ac();
+            return g_2205e8;
+        case 18:
+            sub_2104c0();
+            return g_2205e8;
+        case 19:
+            sub_2104d4();
+            return g_2205e8;
+        case 20:
+            sub_2104ec();
+            return g_2205e8;
+        case 21:
+            sub_210500();
+            return g_2205e8;
+        case 22:
+            sub_210518();
+            return g_2205e8;
+        case 23:
+            sub_21052c();
+            return g_2205e8;
+        case 24:
+            sub_210544();
+            return g_2205e8;
+        case 25:
+            sub_210558();
+            return g_2205e8;
+        default:
+            break;
+        }
     }
-    switch (v1 + 10) {
-    case 10:
-        sub_210418();
-        return g_2205e8;
-    case 11:
-        sub_21042c();
-        return g_2205e8;
-    case 12:
-        sub_210444();
-        return g_2205e8;
-    case 13:
-        sub_210458();
-        return g_2205e8;
-    case 14:
-        sub_21046c();
-        return g_2205e8;
-    case 15:
-        sub_210480();
-        return g_2205e8;
-    case 16:
-        sub_210498();
-        return g_2205e8;
-    case 17:
-        sub_2104ac();
-        return g_2205e8;
-    case 18:
-        sub_2104c0();
-        return g_2205e8;
-    case 19:
-        sub_2104d4();
-        return g_2205e8;
-    case 20:
-        sub_2104ec();
-        return g_2205e8;
-    case 21:
-        sub_210500();
-        return g_2205e8;
-    case 22:
-        sub_210518();
-        return g_2205e8;
-    case 23:
-        sub_21052c();
-        return g_2205e8;
-    case 24:
-        sub_210544();
-        return g_2205e8;
-    case 25:
-        sub_210558();
-        return g_2205e8;
-    default:
-        __builtin_unreachable();
-    }
+    g_2205e8 = 0;
     return g_2205e8;
 }
 -- references

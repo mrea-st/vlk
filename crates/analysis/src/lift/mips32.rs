@@ -15,7 +15,7 @@ mod tables;
 pub mod text;
 
 pub(super) use formats::split_shared_calls;
-pub(crate) use starts::{direct_transfers, function_starts};
+pub(crate) use starts::{direct_transfers, function_loads, function_starts};
 pub(super) use steps::decode_ordered;
 pub(crate) use tables::{drop_global_pointer_saves, fold_fixed_entries, fold_table_slots};
 

@@ -598,7 +598,7 @@ fn collect(program: &Program, target: u64) -> Option<Arc<CallEvidence>> {
     let mut found: Option<CallEvidence> = None;
     let mut complete = true;
     let mut observed = true;
-    for caller in &callers {
+    for caller in callers.iter() {
         let calls = calls(program, *caller);
         complete &= calls.complete;
         let Some(evidence) = calls.calls.get(&target) else {
@@ -659,8 +659,8 @@ fn high_result(program: &Program, target: u64, seen: &mut FxHashSet<u64>) -> boo
         return false;
     }
     crate::analysis::results::callers(program, target)
-        .into_iter()
-        .any(|caller| {
+        .iter()
+        .any(|&caller| {
             let calls = calls(program, caller);
             calls.high_results.contains(&target)
                 || calls.returned.contains(&target) && high_result(program, caller, seen)

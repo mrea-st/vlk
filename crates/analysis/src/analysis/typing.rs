@@ -379,40 +379,34 @@ fn low_bits(bits: u32) -> u64 {
     }
 }
 
-fn definitions(ir: &FunctionIr, index: u16) -> impl Iterator<Item = &vlk_ir::ir::Expr> {
+/// The values assigned to `index`, each with the width it is kept to.
+fn definitions(ir: &FunctionIr, index: u16) -> impl Iterator<Item = (u8, &vlk_ir::ir::Expr)> {
     ir.blocks
         .iter()
         .flat_map(|block| &block.stmts)
         .filter_map(move |stmt| match stmt {
-            vlk_ir::ir::Stmt::Assign { dest, value, .. } if dest.index == index => Some(value),
+            vlk_ir::ir::Stmt::Assign { dest, value, .. } if dest.index == index => {
+                Some((dest.width, value))
+            }
             _ => None,
         })
 }
 
-/// Whether `expr` is a sum, difference, product or left shift at 64 bits that may
-/// pass bit 31 though its operands fit below it, or chooses or joins such a value.
+/// Whether `expr`, computed at 64 bits, is a sum, difference, product or left shift
+/// that may pass bit 31 though its operands fit below it, or is made of such a value
+/// and may still pass it. A 32-bit operation is masked, and so never does.
 fn carries(expr: &vlk_ir::ir::Expr) -> bool {
     use vlk_ir::ir::{BinOp, Expr};
-    match expr {
-        Expr::Select { then, els, .. } => carries(then) || carries(els),
-        // Two words joined carry into bit 32 by the shift of the upper one.
-        Expr::Bin {
-            op: BinOp::Or | BinOp::Xor,
-            lhs,
-            rhs,
-        } => carries(lhs) || carries(rhs),
-        Expr::Bin {
-            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl),
-            rhs,
-            ..
-        } => {
-            // Only a 64-bit shift moves by 32 or more, whatever it shifts.
-            let past_word = *op == BinOp::Shl && matches!(**rhs, Expr::Const(32..));
-            (past_word || vlk_ir::ir::semantics::width(expr) > 32)
-                && crate::ssa::ranges::of(expr).possible() >> 32 != 0
-        }
+    let from_operands = match expr {
+        Expr::Select { then, els, .. } => return carries(then) || carries(els),
+        Expr::Bin { op, lhs, rhs } => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl => true,
+            BinOp::And | BinOp::Or | BinOp::Xor => carries(lhs) || carries(rhs),
+            _ => carries(lhs),
+        },
         _ => false,
-    }
+    };
+    from_operands && crate::ssa::ranges::of(expr).possible() >> 32 != 0
 }
 
 /// Returns an address the output names, such as that of a string, at the
@@ -422,7 +416,7 @@ pub(crate) fn widen_returned_address(ir: &mut FunctionIr) {
         super::value_width::address(value, &ir.addresses)
             || matches!(value, vlk_ir::ir::Expr::Reg { index, .. }
                 if definitions(ir, *index)
-                    .any(|value| super::value_width::address(value, &ir.addresses)))
+                    .any(|(_, value)| super::value_width::address(value, &ir.addresses)))
     });
     if named && vlk_arch::arch::pointer_bytes(ir.isa) == 8 && ir.ret_type.is_32_bit_int() {
         ir.ret_type = CType::U64;
@@ -436,10 +430,17 @@ fn returns_wide(
     entry: Option<&rustc_hash::FxHashMap<u16, u64>>,
     demands: &std::cell::OnceCell<Option<rustc_hash::FxHashMap<u16, u64>>>,
 ) -> bool {
-    use vlk_ir::ir::{BinOp, Expr};
-    // Any return of the function's own is enough: one returning a constant
-    // that fits says nothing of another returning a pointer.
-    vlk_ir::ir::cfg::own_returns(&ir.blocks).any(|value| {
+    use vlk_ir::ir::{BinOp, Expr, Stmt};
+    // A result passed on from a call is as wide as the callee's.
+    let passed_on = ir.blocks.iter().any(|block| {
+        vlk_ir::ir::cfg::returns_call(&block.stmts)
+            && matches!(block.stmts.as_slice(),
+                [.., Stmt::Call { target, .. }, Stmt::Ret { value: Expr::Reg { width, .. }, .. }]
+                    if *width > 32 && !target.is_some_and(narrow_return))
+    });
+    // Any return is enough: one returning a constant that fits says nothing
+    // of another returning a pointer.
+    passed_on || vlk_ir::ir::cfg::own_returns(&ir.blocks).any(|value| {
         // Look through a wide register read to what it is assigned: a 32-bit
         // division is not wide just because it lands in a 64-bit register.
         // Which assignment reaches the return is not followed, so any counts.
@@ -447,7 +448,7 @@ fn returns_wide(
             Expr::Reg { index, width } if *width > 32 => Some(*index),
             _ => None,
         };
-        let mut values: Vec<&Expr> = returned
+        let mut values: Vec<(u8, &Expr)> = returned
             .map(|index| definitions(ir, index).collect())
             .unwrap_or_default();
         let mut wide: Vec<u16> = Vec::new();
@@ -465,13 +466,13 @@ fn returns_wide(
                 .any(|output| output.dest.index == index)
         });
         if values.is_empty() || from_call {
-            values.push(value);
+            values.push((64, value));
         }
         // A constant with bit 31 its highest was written as a negative 32-bit value.
         let negative_word = values
             .iter()
-            .any(|value| matches!(value, Expr::Const(number) if number >> 31 == 1));
-        for value in values {
+            .any(|(_, value)| matches!(value, Expr::Const(number) if number >> 31 == 1));
+        for (width, value) in values {
             // A counter stepping by a constant does not carry by that alone:
             // it is as wide as what it counts from and to.
             let steps = matches!(
@@ -480,7 +481,7 @@ fn returns_wide(
                     if matches!(lhs.as_ref(), Expr::Reg { index, .. } if Some(*index) == returned)
                         && matches!(rhs.as_ref(), Expr::Const(_))
             );
-            if !steps && carries(value) {
+            if !steps && width > 32 && carries(value) {
                 wide.push(WIDE_VALUE);
             }
             collect_wide_registers(value, false, ir.isa, &mut wide);
@@ -552,7 +553,9 @@ fn collect_wide_registers(
         }
         // The extension fills all 64 bits unless a mask narrows it again.
         Expr::SignExtend { value, width } => {
-            if !narrow && !(arch::extends_words(isa) && *width <= 4) {
+            // PowerPC's 64-bit ABIs return an `int` that way.
+            let word = arch::extends_words(isa) || isa == vlk_base::target::Isa::PowerPc64;
+            if !narrow && !(word && *width <= 4) {
                 wide.push(WIDE_VALUE);
             }
             collect_wide_registers(value, true, isa, wide);
@@ -692,6 +695,22 @@ fn narrow_only(
                     })
                     .is_some_and(|entry| entry.get(&register).copied().unwrap_or(0) >> 32 == 0)
     }
+}
+
+/// Whether some statement may read more of `register` than its low half. A
+/// call whose arguments are not known may.
+pub(super) fn reads_wide(blocks: &[vlk_ir::ir::Block], register: u16) -> bool {
+    use vlk_ir::ir::Stmt;
+    let (mut narrow, mut seen) = (true, false);
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        if matches!(stmt, Stmt::Call { args: None, .. }) {
+            return true;
+        }
+        for value in stmt.operands() {
+            scan_reads(value, register, false, &mut narrow, &mut seen);
+        }
+    }
+    !narrow
 }
 
 #[derive(Default)]

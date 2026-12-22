@@ -72,7 +72,7 @@ extern uint8_t Virtual_vtable_16; /* address: 0x40f8 */
 int32_t Multiple__other();
 int32_t Single__value();
 int32_t Virtual__value();
-int32_t dispatch();
+int64_t dispatch();
 uint64_t Multiple__Multiple_758();
 uint64_t Multiple__Multiple_7a8();
 uint64_t Multiple___Multiple_7d8();
@@ -106,9 +106,9 @@ struct S1 *Root__Root_6a0(struct S1 *a0, int32_t a1) {
 == 0x6b4 Root::Root(int)
 -- decompile
 /* vlk pseudo-C: Root::Root(int) @ 0x6b4 */
-int32_t Root__Root_6b4(struct S1 *a0, int64_t a1) {
+struct S1 *Root__Root_6b4(struct S1 *a0, int64_t a1) {
     Root__Root_6a0(a0, a1);
-    return (uintptr_t)a0;
+    return a0;
 }
 
 == 0x6b8 Root::value() const
@@ -135,7 +135,7 @@ int64_t Root___Root_6c4(int64_t a0) {
 == 0x6c8 Root::~Root()
 -- decompile
 /* vlk pseudo-C: Root::~Root() @ 0x6c8 */
-int32_t Root___Root_6c8(int64_t a0) {
+int64_t Root___Root_6c8(int64_t a0) {
     operator_delete_6d0(a0);
     return a0;
 }
@@ -183,15 +183,15 @@ uint64_t *Single___Single_704(uint64_t *a0) {
 == 0x724 Single::~Single()
 -- decompile
 /* vlk pseudo-C: Single::~Single() @ 0x724 */
-int32_t Single___Single_724(void *a0) {
+void *Single___Single_724(void *a0) {
     Single___Single_704(a0);
-    return (uintptr_t)a0;
+    return a0;
 }
 
 == 0x728 Single::~Single()
 -- decompile
 /* vlk pseudo-C: Single::~Single() @ 0x728 */
-int32_t Single___Single_728(int64_t a0) {
+int64_t Single___Single_728(int64_t a0) {
     Single___Single_724(a0);
     operator_delete_6d0(a0);
     return a0;
@@ -221,7 +221,7 @@ int64_t Other___Other_74c(int64_t a0) {
 == 0x750 Other::~Other()
 -- decompile
 /* vlk pseudo-C: Other::~Other() @ 0x750 */
-int32_t Other___Other_750(int64_t a0) {
+int64_t Other___Other_750(int64_t a0) {
     operator_delete_6d0(a0);
     return a0;
 }
@@ -299,7 +299,7 @@ int64_t virtual_override_thunk__offset__16____Multiple___Multiple_____7d4(int64_
 == 0x7d8 Multiple::~Multiple()
 -- decompile
 /* vlk pseudo-C: Multiple::~Multiple() @ 0x7d8 */
-int32_t Multiple___Multiple_7d8(int64_t a0) {
+int64_t Multiple___Multiple_7d8(int64_t a0) {
     operator_delete_6d0(a0);
     return a0;
 }
@@ -307,7 +307,7 @@ int32_t Multiple___Multiple_7d8(int64_t a0) {
 == 0x7e0 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x7e0 */
-int32_t virtual_override_thunk__offset__16____Multiple___Multiple_____7e0(uint64_t a0) {
+int64_t virtual_override_thunk__offset__16____Multiple___Multiple_____7e0(uint64_t a0) {
     int64_t v1 = a0 - 16;
     Multiple___Multiple_7d8(v1);
     return v1;
@@ -375,7 +375,7 @@ int64_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____8
 == 0x884 Virtual::~Virtual()
 -- decompile
 /* vlk pseudo-C: Virtual::~Virtual() @ 0x884 */
-int32_t Virtual___Virtual_884(int64_t a0) {
+int64_t Virtual___Virtual_884(int64_t a0) {
     operator_delete_6d0(a0);
     return a0;
 }
@@ -383,7 +383,7 @@ int32_t Virtual___Virtual_884(int64_t a0) {
 == 0x88c {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x88c */
-int32_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____88c(uint64_t *a0) {
+int64_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____88c(uint64_t *a0) {
     int64_t v2 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
     Virtual___Virtual_884(v2);
     return v2;
@@ -392,7 +392,7 @@ int32_t virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____8
 == 0x89c _dispatch
 -- decompile
 /* vlk pseudo-C: _dispatch @ 0x89c */
-int32_t dispatch(uint64_t *a0) {
+int64_t dispatch(uint64_t *a0) {
     return ((uint64_t (*)())(*(uint64_t *)*a0))(); /* vtable slot 0 */
 }
 
@@ -403,18 +403,18 @@ struct Multiple_vtable { uint64_t slots[3]; uint64_t (*other)(); };
 struct Root_base { unsigned char bytes[8]; };
 struct Other_base { unsigned char bytes[8]; };
 struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
-int32_t dispatch_multiple(uint64_t *a0) {
+int64_t dispatch_multiple(uint64_t *a0) {
     return ((struct Multiple *)(a0))->vtable->other(a0); /* vtable slot 3: Multiple__other */
 }
 
 == 0x8b4 _single
 -- decompile
 /* vlk pseudo-C: _single @ 0x8b4 */
-int32_t single(int64_t a0) {
+int64_t single(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     Single__Single_6f4(local_0, a0);
-    int32_t v2 = dispatch(local_0);
+    int64_t v2 = dispatch(local_0);
     Single___Single_724(local_0);
     return v2;
 /* landing pad: an exception thrown by a call at 0x8d0-0x8d8 arrives here */
@@ -437,7 +437,7 @@ int32_t multiple(int64_t a0) {
 == 0x950 _virtual_base
 -- decompile
 /* vlk pseudo-C: _virtual_base @ 0x950 */
-int32_t virtual_base(int64_t a0) {
+int64_t virtual_base(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-40] */
 
     Virtual__Virtual_808(local_0, a0);

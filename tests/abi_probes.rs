@@ -158,12 +158,10 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         "a parameter is copied to a local before it is passed",
     ),
     (
-        "spilled",
-        &[
-            "mips32", "mips32be", "mips32r6", "mips64", "mips64be", "mips64r6",
-        ],
-        &["calls"],
-        "the calls of an import through its slot are not compared with each other",
+        "cases",
+        &["riscv32"],
+        &["below -O1", "computed -O1"],
+        "the read of the table stays beside the switch",
     ),
 ];
 
@@ -1050,6 +1048,8 @@ uint64_t check(const uint64_t *p, uint64_t given) {
     if (length >= 132 && p[1] >= length) return 1;
     return top((const char *)p, length);
 }
+__attribute__((weak)) uint32_t low(uint32_t v) { return v * 3 + 1; }
+uint32_t passes(uint32_t a) { return low(a + 2); }
 ";
     let scratch = scratch("whole-argument");
     let source = scratch.join("whole.c");
@@ -1078,7 +1078,180 @@ int main(void) {
 }
 ",
         );
-        vec![(target.name, "run", run)]
+        let passes = printed(&mut binary, "passes");
+        let plain = ensure(!passes.contains("(uint64_t)"), &passes);
+        vec![(target.name, "run", run), (target.name, "narrow", plain)]
     });
     assert_only_known_fail("whole argument", outcomes.concat());
+}
+
+const CASES: &str = "\
+int guarded(int x, int a, int b) {
+    int state = b;
+    if (a != 5) {
+        switch (x & 7) {
+        case 0: a = 5; break;
+        case 6: x = a; break;
+        case 3: b = 1; break;
+        case 4: a *= 9; break;
+        default: b ^= 4;
+        }
+        state += 3;
+    }
+    return (x + state) ^ (a * 5 + b);
+}
+int falling(int x, int a, int b) {
+    if ((a & 2 ? 41143 : b) != -2147483647) {
+        switch ((signed char)x & 7) {
+        case 0: b = 5;
+        case 6: x = b * 3;
+        case 3: a = 7; break;
+        case 4: a *= 9; break;
+        default: b ^= 4;
+        }
+        a++;
+    }
+    return x ^ (a * 5 + b);
+}
+int alone(int x, int a, int b) {
+    switch (x & 7) {
+    case 0: a = 5; break;
+    case 6: x = a; break;
+    case 3: b = 1; break;
+    case 4: a *= 9; break;
+    default: b ^= 4;
+    }
+    return x ^ (a * 5 + b);
+}
+int below(int x, int a, int b) {
+    switch (x) {
+    case -6: a ^= 3; break;
+    case -5: a *= 99; break;
+    case -4: b = a - 7; break;
+    case -3: a += b; break;
+    case -2: b--; break;
+    case -1: a /= 12; break;
+    case 1: b = a & 77; break;
+    }
+    return a * 5 + b;
+}
+int computed(int x, int a, int b) {
+    switch (x * 3 + a) {
+    case -6: a ^= 3; break;
+    case -5: a *= 99; break;
+    case -4: b = a - 7; break;
+    case -3: a += b; break;
+    case -2: b--; break;
+    case -1: a /= 12; break;
+    case 1: b = a & 77; break;
+    }
+    return a * 5 + b;
+}
+";
+
+/// A check narrower than a register names its cases at its own width,
+/// whichever value the table is then indexed by.
+#[test]
+fn cases_are_compared_at_the_width_of_the_check() {
+    const NAMES: [&str; 5] = ["guarded", "falling", "alone", "below", "computed"];
+    const OPTIMIZED: [&str; 5] = [
+        "guarded -O1",
+        "falling -O1",
+        "alone -O1",
+        "below -O1",
+        "computed -O1",
+    ];
+    const MACOS: Target = Target {
+        name: "x86_64-macos",
+        flags: &["--target=x86_64-apple-macos"],
+        emulation: "",
+        fixed: &[],
+    };
+    let levels: Vec<(&Target, &'static str)> = TARGETS
+        .iter()
+        .chain([&MACOS])
+        .flat_map(|target| ["-O0", "-O1"].map(|level| (target, level)))
+        .collect();
+    let scratch = scratch("cases");
+    let outcomes = common::in_parallel(&levels, |(target, level)| {
+        let source = scratch.join(format!("{}{level}.c", target.name));
+        std::fs::write(&source, CASES).expect("the source is written");
+        let linked = !target.emulation.is_empty();
+        let flags = [target.fixed, &[*level]].concat();
+        let Some(mut binary) = build(target, "cases", &source, &flags, linked) else {
+            return Vec::new();
+        };
+        let rename: String = NAMES
+            .iter()
+            .map(|name| format!("#define {name} source_{name}\n"))
+            .collect();
+        let restore: String = NAMES
+            .iter()
+            .map(|name| format!("#undef {name}\n"))
+            .collect();
+        NAMES
+            .iter()
+            .zip(OPTIMIZED)
+            .map(|(name, optimized)| {
+                let case = if *level == "-O0" { name } else { optimized };
+                let run = check(
+                    &scratch.join(format!("{}{level}.{name}.printed.c", target.name)),
+                    &format!("{rename}{CASES}{restore}"),
+                    &[printed(&mut binary, name)],
+                    &format!(
+                        "\
+int main(void) {{
+    for (int x = -20; x < 20; x++) for (int y = -9; y < 9; y++) {{
+        if ((int){name}(x, y * 7, y + 1) != source_{name}(x, y * 7, y + 1)) {{ printf(\"%d %d\\n\", x, y); return 1; }}
+    }}
+    return 0;
+}}
+"
+                    ),
+                );
+                (target.name, case, run)
+            })
+            .collect()
+    });
+    assert_only_known_fail("cases", outcomes.concat());
+}
+
+/// A parameter changed by a value computed from it goes through two slots of
+/// unoptimized code that are stored from each other.
+#[test]
+fn a_parameter_changed_through_a_second_slot_is_decompiled() {
+    const SOURCE: &str = "\
+long long changed(long long x) { x = x + x % ((x & 7) + 1); return x; }
+long long twice(long long x, long long y) { x = x + x / (y | 1); x = x - x % 7; return x; }
+";
+    const NAMES: [&str; 2] = ["changed", "twice"];
+    let scratch = scratch("changed");
+    let source = scratch.join("changed.c");
+    std::fs::write(&source, SOURCE).expect("the source is written");
+    let targets: Vec<&Target> = TARGETS
+        .iter()
+        .filter(|target| ["x86_64", "aarch64", "riscv64"].contains(&target.name))
+        .collect();
+    let outcomes = common::in_parallel(&targets, |target| {
+        let Some(mut binary) = build(target, "changed", &source, &["-O0"], true) else {
+            return Vec::new();
+        };
+        let run = check(
+            &scratch.join(format!("{}.printed.c", target.name)),
+            "",
+            &NAMES.map(|name| printed(&mut binary, name)),
+            "\
+int main(void) {
+    for (long long x = -50; x < 50; x++) {
+        long long y = x * 3, z = x + x / (y | 1);
+        if ((int64_t)changed(x) != x + x % ((x & 7) + 1)) return 1;
+        if ((int64_t)twice(x, y) != z - z % 7) return 2;
+    }
+    return 0;
+}
+",
+        );
+        vec![(target.name, "run", run)]
+    });
+    assert_only_known_fail("changed", outcomes.concat());
 }

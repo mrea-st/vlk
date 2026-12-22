@@ -8,7 +8,7 @@
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-int32_t sub_180001000(void *a0, uint32_t a1) {
+int64_t sub_180001000(void *a0, uint32_t a1) {
     return ((uint64_t (*)())a0)(a1 + 1);
 }
 

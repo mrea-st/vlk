@@ -314,7 +314,7 @@ pub fn lift_for_execution(
     )
 }
 
-pub(super) fn lift_unpaired(
+pub(crate) fn lift_unpaired(
     program: &Program,
     addr: u64,
     size: u64,

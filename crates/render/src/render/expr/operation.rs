@@ -1,5 +1,7 @@
 use super::memory::copied_load;
-use super::{Ctx, binary, integral, operand, precedence, print, render_expr, type_of};
+use super::{
+    Ctx, binary, integral, operand, precedence, print, render_expr, signed_constant, type_of,
+};
 use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed, Range};
 use crate::render::locals::part_of;
@@ -403,38 +405,73 @@ pub(super) fn render_operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> S
                 integral(&args[0], ctx, u32::from(bits)).text
             )
         }
-        Operation::WideDivide {
-            signed,
-            remainder,
-            bits,
-        } => {
-            let (narrow, wide) = match bits {
-                64 => ("int64_t", "__int128"),
-                32 => ("int32_t", "int64_t"),
-                16 => ("int16_t", "int32_t"),
-                _ => ("int8_t", "int16_t"),
-            };
-            let sign = if signed { "" } else { "u" };
-            let wide = if signed || bits != 64 {
-                format!("{sign}{wide}")
-            } else {
-                "unsigned __int128".to_owned()
-            };
-            format!(
-                "({sign}{narrow})((({wide}){} << {bits} | {}) {} {})",
-                integral(&args[0], ctx, u32::from(bits))
-                    .within(12, false)
-                    .text,
-                integral(&args[1], ctx, u32::from(bits))
-                    .within(9, true)
-                    .text,
-                if remainder { "%" } else { "/" },
-                integral(&args[2], ctx, u32::from(bits))
-                    .within(11, true)
-                    .text
-            )
-        }
+        Operation::WideDivide { .. } => wide_division(op, args, ctx).text,
     }
+}
+
+/// A division of the dividend whose halves are the first two of `args`. C
+/// has to see its low half without a sign, and the whole of it and the
+/// divisor with that of the division.
+fn wide_division(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
+    let Operation::WideDivide {
+        signed,
+        remainder,
+        bits,
+    } = op
+    else {
+        unreachable!("a wide division");
+    };
+    let bits = u32::from(bits);
+    let part = |value: &Expr, signed: bool| {
+        let printed = integral(value, ctx, bits);
+        let fits = if signed {
+            printed.signed_bits()
+        } else {
+            printed.unsigned_bits()
+        };
+        if fits <= bits && printed.exact >= bits {
+            printed
+        } else {
+            printed.cast(bits, signed, bits)
+        }
+    };
+    let (wide, whole) = match bits {
+        64 => ("__int128", "unsigned __int128"),
+        32 => ("int64_t", "uint64_t"),
+        16 => ("int32_t", "uint32_t"),
+        _ => ("int16_t", "uint16_t"),
+    };
+    let dividend = format!(
+        "({whole}){} << {bits} | {}",
+        part(&args[0], false).within(12, false).text,
+        part(&args[1], false).within(4, true).text
+    );
+    let dividend = if signed {
+        format!("({wide})({dividend})")
+    } else {
+        format!("({dividend})")
+    };
+    let divisor = match &args[2] {
+        Expr::Const(value) if signed => signed_constant(*value, bits),
+        divisor => part(divisor, signed),
+    };
+    // The IR holds a narrower result with zeros above it, where C extends a
+    // signed one with its sign.
+    let exact = if signed && bits < 64 { bits } else { ALL };
+    Printed::new(
+        format!(
+            "{dividend} {} {}",
+            if remainder { "%" } else { "/" },
+            divisor.within(11, true).text
+        ),
+        Int {
+            bits: (2 * bits).max(32),
+            signed: signed || bits < 16,
+        },
+        bits,
+        11,
+    )
+    .cast(bits, signed, exact)
 }
 
 /// The float whose widened significand and top `args` are, with its precision.
@@ -654,12 +691,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], expr: &Expr, ctx: &Ctx<'_>
                 precedence,
             )
         }
-        Operation::WideDivide { signed, bits, .. } => Printed::new(
-            render_operation(op, args, ctx),
-            Int::promoted(u32::from(bits), signed),
-            ALL,
-            precedence(expr),
-        ),
+        Operation::WideDivide { .. } => wide_division(op, args, ctx),
         _ if is_comparison(op) => Printed::new(
             render_operation(op, args, ctx),
             Int::INT,

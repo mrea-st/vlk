@@ -11,6 +11,7 @@
 0x202c0 64 call_sum9 symtab,dwarf,unwind
 0x20300 256 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -181,23 +182,24 @@ int32_t call_sum9(int32_t x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x20300 */
 int sum_varargs(int count, ...) {
+    va_list varargs;
+    va_start(varargs, count);
     int32_t v3;
     int32_t v9;
     uint64_t v14;
     uintptr_t v19;
     _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint8_t gap_4[0x14]; } local_0; /* [sp-18] */
 
-    local_0.f_0 = (uintptr_t)(local_0.gap_4 + 0x8);
+    local_0.f_0 = *(uint32_t *)&varargs;
     if (count >= 1) {
         int32_t v1 = local_0.f_0;
         uint32_t v2 = 0;
         if ((uint32_t)count >= 8) {
-            uint32_t v4 = (uintptr_t)(&local_0.f_0);
             uint32_t v5 = (uintptr_t)(&local_0.f_0);
             uint32_t v21 = v1 + ((uint64_t)count << 2);
             uint32_t v6 = v21;
             if ((uintptr_t)(&local_0.f_0) < v21) {
-                v21 = v4 + 4;
+                v21 = (uintptr_t)(local_0.gap_4);
             }
             if (v5 < v6) {
                 v5 = v1;
@@ -222,6 +224,7 @@ int sum_varargs(int count, ...) {
                 local_0.f_0 = (v14 >> 32) + 4;
                 v3 = v23 + (v23 >> 32);
                 if (count == v2) {
+                    va_end(varargs);
                     return v3;
                 }
             } else {
@@ -242,7 +245,9 @@ int sum_varargs(int count, ...) {
             v3 = v24 + v3;
             if (v18 == 0) break;
         }
+        va_end(varargs);
         return v3;
     }
+    va_end(varargs);
     return 0;
 }

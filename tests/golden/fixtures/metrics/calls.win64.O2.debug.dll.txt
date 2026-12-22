@@ -237,9 +237,9 @@ int sum_varargs(int count, ...) {
             uint64_t v10 = 0;
             do {
                 uint64_t v11 = v1[1];
-                struct vlk_vector vector = { .low.u32 = v1[2], .high.u64 = v1[3] };
+                struct vlk_vector vector = { .low.u64 = v1[2], .high.u64 = v1[3] };
                 v10 = vlk_add_lanes32(v10, *v1 & 0xffffffff | v11 << 32);
-                v8 = vlk_add_lanes32(v8, vector.low.u32 | vector.high.u64 << 32);
+                v8 = vlk_add_lanes32(v8, vector.low.u64 & 0xffffffff | vector.high.u64 << 32);
                 v1 += 0x4;
                 v9 -= 4;
             } while (v9 != 0);

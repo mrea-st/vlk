@@ -449,63 +449,193 @@ fn a_function_whose_result_no_caller_reads_returns_nothing() {
     }
 }
 
-/// Nothing declares an import, so its calls show the arguments it takes in
-/// floating-point registers and the float it returns.
-#[test]
-fn calls_of_undeclared_imports_pass_and_take_floats() {
+const TARGETS: [(&str, &[&str]); 13] = [
+    ("x86_64-linux-gnu", &[]),
+    ("x86_64-pc-windows-msvc", &[]),
+    ("aarch64-linux-gnu", &[]),
+    ("armv7-linux-gnueabihf", &[]),
+    ("riscv64-linux-gnu", &["-march=rv64gc", "-mabi=lp64d"]),
+    ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"]),
+    ("powerpc-linux-gnu", &[]),
+    ("powerpc64le-linux-gnu", &[]),
+    ("powerpc64-linux-gnu", &["-mabi=elfv2"]),
+    ("mips-linux-gnu", &[]),
+    ("mipsel-linux-gnu", &[]),
+    ("mips64-linux-gnuabi64", &[]),
+    ("mips64el-linux-gnuabi64", &[]),
+];
+
+/// The object `source`, named `name`, compiles to for `target`.
+fn compiled_imports(
+    name: &str,
+    source: &str,
+    target: &str,
+    options: &[&str],
+) -> Option<std::path::PathBuf> {
     let directory = common::root().join("target/import-floats");
-    fs::create_dir_all(&directory).unwrap();
-    let source = directory.join("floats.c");
-    fs::write(
-        &source,
-        "void scale(double, double); void mix(int, double);\n\
-         void both(double x, double y) { scale(x + y, x * y); }\n\
-         void beside(int k, double x) { mix(k + 2, x + x); }\n\
-         double get(void); float little(void);\n\
-         double after(void) { return get() + 1; }\n\
-         float later(void) { return little() + 1; }\n",
-    )
-    .unwrap();
-    for target in [
-        "x86_64-linux-gnu",
-        "x86_64-pc-windows-msvc",
-        "aarch64-linux-gnu",
-        "riscv64-linux-gnu",
-        "powerpc64le-linux-gnu",
-        "powerpc-linux-gnu",
-    ] {
-        let object = directory.join(format!("{target}.o"));
-        let compiled = Command::new("clang")
-            .arg(format!("--target={target}"))
-            .args(["-O2", "-ffp-contract=off", "-c"])
-            .arg(&source)
-            .arg("-o")
-            .arg(&object)
-            .output();
-        if !compiled.is_ok_and(|output| output.status.success()) {
-            vlk_base::skip_test(format!("import floats: no compiler for {target}"));
-            continue;
+    fs::create_dir_all(&directory).expect("the directory of the test");
+    let path = directory.join(format!("{name}.{target}.c"));
+    fs::write(&path, source).expect("the source of the test");
+    let object = path.with_extension("o");
+    let compiled = Command::new("clang")
+        .arg(format!("--target={target}"))
+        .args(options)
+        .args(["-O2", "-ffp-contract=off", "-c"])
+        .arg(&path)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if compiled.is_ok_and(|output| output.status.success()) {
+        return Some(object);
+    }
+    vlk_base::skip_test(format!("{name}: no compiler for {target}"));
+    None
+}
+
+/// The calls of [`IMPORTS`], by the function that makes one, with the number of
+/// arguments it passes and what one of them is printed with.
+const IMPORT_CALLS: [(&str, &str, usize, &str); 7] = [
+    ("both", "scale", 2, "1.0"),
+    ("between", "plot", 3, "3.0"),
+    ("beside", "mix", 2, "+ 2"),
+    ("constants", "mix", 2, "4.0"),
+    ("handed", "three", 3, "2.0"),
+    ("kept", "mix", 2, "1.0"),
+    ("moved", "last", 2, "1.0"),
+];
+
+const IMPORTS: &str = "double scale(double, double); double plot(double, double, double);
+double mix(int, double); double last(double, int); double three(double, int, double);
+double get(void); float little(void);
+#define FUNCTION __attribute__((noinline))
+FUNCTION double both(double x, double y) { return scale(x + 1, y * 2) * y; }
+FUNCTION double between(double x) { return plot(x, x + 1, 3.0) * 7; }
+FUNCTION double beside(int k, double x) { return mix(k + 2, x * 3) * 7; }
+FUNCTION double constants(void) { return mix(3, 4.0) * 7; }
+FUNCTION double handed(double x, int k) { return three(x, k, 2.0) * 7; }
+FUNCTION double kept(int k, double x) { return mix(k, x + 1) * 7; }
+FUNCTION double moved(int k, double x) { return last(x + 1, k) * 7; }
+FUNCTION double after(void) { return get() * 7; }
+FUNCTION float later(void) { return little() * 7; }
+double use(int n, double y) {
+    double sum = both(y * 2, y) + between(y * 3) + beside(n + 1, y * 4) + constants();
+    return sum + handed(y * 5, n + 2) + kept(n + 3, y * 6) + moved(n + 4, y) + after() + later();
+}
+";
+
+/// The arguments of the call of `callee` in `code`, and whether a note says that there
+/// may be more.
+fn printed_call(code: &str, callee: &str) -> Option<(Vec<String>, bool)> {
+    let name = format!("{callee}(");
+    let (before, after) = code
+        .lines()
+        .filter(|line| line.starts_with(' '))
+        .find_map(|line| line.split_once(&name))?;
+    let (mut arguments, mut depth) = (vec![String::new()], 0);
+    for character in after.chars() {
+        match character {
+            ')' if depth == 0 => break,
+            '(' | '{' => depth += 1,
+            ')' | '}' => depth -= 1,
+            _ => {}
         }
+        if character == ',' && depth == 0 {
+            arguments.push(String::new());
+        } else {
+            arguments
+                .last_mut()
+                .expect("an argument is open")
+                .push(character);
+        }
+    }
+    let arguments = arguments
+        .iter()
+        .map(|argument| argument.trim().to_owned())
+        .filter(|argument| !argument.is_empty())
+        .collect();
+    Some((arguments, before.contains("unknown call arguments")))
+}
+
+/// Nothing declares an import, so its calls show the arguments it takes and the float it
+/// returns. On every target a call passes them all, or a note says that it may pass more.
+#[test]
+fn calls_of_undeclared_imports_leave_no_argument_out_without_a_note() {
+    for (target, options) in TARGETS {
+        let Some(object) = compiled_imports("floats", IMPORTS, target, options) else {
+            continue;
+        };
         let mut binary = Binary::open(&object).unwrap();
         let mut printed = |caller: &str| {
             let address = binary.find(caller).unwrap().addr;
             binary.decompile(address, None, None).unwrap()
         };
-        for (caller, callee) in [("both", " scale("), ("beside", " mix(")] {
+        for (caller, callee, count, value) in IMPORT_CALLS {
             let code = printed(caller);
-            let call = code
-                .lines()
-                .filter_map(|line| line.split_once(callee))
-                .map(|(_, arguments)| arguments)
-                .find(|arguments| !arguments.starts_with(')'))
-                .unwrap_or_else(|| panic!("{target}: {code}"));
+            let (arguments, noted) =
+                printed_call(&code, callee).unwrap_or_else(|| panic!("{target}: {code}"));
+            // Under o32 a double after an integer goes in two general registers.
+            let words = target.starts_with("mips") && !target.starts_with("mips64");
+            // The third double goes on the stack there.
+            if words && callee == "plot" {
+                continue;
+            }
+            let split = words && callee == "mix";
+            assert!(noted || arguments.len() >= count, "{target}: {code}");
+            assert!(
+                split || noted || code.contains(value) && !code.contains("undefined"),
+                "{target}: {code}"
+            );
             // As numbers, not as the bits of their registers.
-            let numbers = call.matches(", ").count() == 1 && !call.contains("bits");
-            assert!(numbers, "{target}: {code}");
+            assert!(
+                split
+                    || !arguments
+                        .iter()
+                        .any(|argument| argument.contains(".value = ")),
+                "{target}: {code}"
+            );
+            assert!(
+                code.contains(&format!("double {callee}();")),
+                "{target}: {code}"
+            );
         }
         for (caller, declared) in [("after", "double get()"), ("later", "float little()")] {
             let code = printed(caller);
             assert!(code.contains(declared), "{target}: {code}");
+        }
+    }
+}
+
+/// The debug information of a function that only passes its parameters on shows that the
+/// registers hold some, though nothing calls the function.
+#[test]
+fn declared_parameters_handed_to_an_undeclared_import_are_passed() {
+    let source = "int out(int, int); double real(double, int);
+int narrow(int a, int b) { return out(a, b) + 1; }
+double wide(double x, int k) { return real(x, k) * 2; }
+";
+    for (target, options) in TARGETS {
+        for (name, debug) in [("bare", None), ("declared", Some("-g"))] {
+            let options: Vec<&str> = options.iter().copied().chain(debug).collect();
+            let Some(object) = compiled_imports(name, source, target, &options) else {
+                continue;
+            };
+            let mut binary = Binary::open(&object).unwrap();
+            let address = binary.find("narrow").unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            let (arguments, noted) =
+                printed_call(&code, "out").unwrap_or_else(|| panic!("{target}: {code}"));
+            let expected: &[&str] = if debug.is_some() { &["a", "b"] } else { &[] };
+            assert_eq!(arguments, expected, "{target}: {code}");
+            assert_eq!(noted, debug.is_some(), "{target}: {code}");
+            assert!(!noted || !code.contains(" out(void);"), "{target}: {code}");
+            let address = binary.find("wide").unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            let (arguments, noted) =
+                printed_call(&code, "real").unwrap_or_else(|| panic!("{target}: {code}"));
+            if debug.is_some() {
+                assert!(noted, "{target}: {code}");
+                assert!(arguments.contains(&"x".to_owned()), "{target}: {code}");
+            }
         }
     }
 }

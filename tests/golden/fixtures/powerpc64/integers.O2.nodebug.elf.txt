@@ -16,7 +16,7 @@
 == 0x10010240 narrow_add
 -- decompile
 /* vlk pseudo-C: narrow_add @ 0x10010240 */
-int64_t narrow_add(int32_t a0, int32_t a1) {
+int32_t narrow_add(int32_t a0, int32_t a1) {
     return (int8_t)((uint32_t)a1 + a0);
 }
 

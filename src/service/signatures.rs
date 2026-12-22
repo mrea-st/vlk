@@ -210,10 +210,13 @@ impl Binary {
         if changed {
             self.program.image.function_types = Default::default();
             self.program.summaries = Default::default();
+            self.program.callers = Default::default();
             self.program.parameter_kinds = Default::default();
             self.program.unkinded = Default::default();
             self.program.returned_types = Default::default();
             self.program.further_results = Default::default();
+            self.program.import_arguments = Default::default();
+            self.program.word_pairs = Default::default();
             self.navigation = None;
             self.similarity = None;
             self.symbols = render::callee_names(&self.program);

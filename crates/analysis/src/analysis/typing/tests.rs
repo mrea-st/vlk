@@ -1483,6 +1483,42 @@ fn a_return_is_wide_where_its_value_may_need_more_than_32_bits() {
             of_words(Expr::bin(BinOp::And, sum, Expr::Const(0xffff_ffff))),
             false,
         ),
+        (
+            "a sum of a word and a parameter's low word",
+            of_words(Expr::bin(
+                BinOp::Add,
+                Expr::reg(3, 32),
+                Expr::bin(BinOp::And, Expr::reg(4, 64), Expr::Const(0xffff_ffff)),
+            )),
+            true,
+        ),
+        (
+            "a product of two words shifted right by less than a word",
+            of_words(Expr::bin(
+                BinOp::Shr,
+                Expr::bin(BinOp::Mul, Expr::reg(3, 32), Expr::reg(4, 32)),
+                Expr::Const(16),
+            )),
+            true,
+        ),
+        (
+            "the high word of a product",
+            of_words(Expr::bin(
+                BinOp::Shr,
+                Expr::bin(BinOp::Mul, Expr::reg(3, 32), Expr::reg(4, 32)),
+                Expr::Const(32),
+            )),
+            false,
+        ),
+        (
+            "a sum of two halves",
+            of_words(Expr::bin(
+                BinOp::Add,
+                Expr::bin(BinOp::And, Expr::reg(3, 32), Expr::Const(0xffff)),
+                Expr::bin(BinOp::And, Expr::reg(4, 32), Expr::Const(0xffff)),
+            )),
+            false,
+        ),
         // What the shift right leaves fits whatever the shift left carried.
         (
             "a shift left then right",
@@ -2083,6 +2119,30 @@ fn a_value_computed_from_the_call_just_before_the_return_keeps_its_width() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_result_passed_on_beside_a_constant_is_as_wide_as_the_callee_makes_it() {
+    let width = |narrow: bool| {
+        let mut ir = call_width_case(|ir| {
+            ir.ret_type = CType::U64;
+            ir.blocks[0].stmts[1] = Stmt::Ret {
+                value: Expr::reg(vlk_ir::ir::VARIABLE_BASE, 64),
+                at: None,
+            };
+            ir.blocks.push(vlk_ir::ir::Block {
+                start: 10,
+                stmts: vec![Stmt::Ret {
+                    value: Expr::Const(0),
+                    at: None,
+                }],
+            });
+        });
+        apply_width_types(&mut ir, &Default::default(), &|_| narrow);
+        ir.ret_type.integer().map(|(bits, _)| bits)
+    };
+    assert_eq!(width(false), Some(64));
+    assert_eq!(width(true), Some(32));
 }
 
 /// The address of a string is returned whole though it fits 32 bits, and a

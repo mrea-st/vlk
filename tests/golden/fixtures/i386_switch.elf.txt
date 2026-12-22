@@ -123,7 +123,7 @@ int32_t sw(uint32_t a0) {
 /* vlk pseudo-C: main @ 0x401300 */
 /* ref: 0x402314 .bss */
 int main(void) {
-    return ((int32_t)(sw(g)));
+    return sw(g);
 }
 -- references
 0x402314 .bss

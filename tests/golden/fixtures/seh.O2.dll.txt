@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 int32_t choose_filter();
-int32_t sub_180001110();
+int64_t sub_180001110();
 uint64_t imported_value();
 void sub_1800010b0();
 /* end vlk prelude */
@@ -35,7 +35,7 @@ int32_t choose_filter(int32_t a0) {
 int64_t seh_except(int32_t a0) {
     int64_t v1;
 
-    return imported_value();
+    return imported_value(a0);
 L_180001024:
     return v1;
 L_18000102a:
@@ -63,7 +63,7 @@ int32_t seh_finally(int32_t a0) {
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-8] */
 
     result = a0;
-    result = imported_value();
+    result = imported_value(a0);
     sub_1800010b0(local_1);
     return result;
 }
@@ -93,8 +93,8 @@ void sub_1800010b0(uint32_t *a0) {
 /* __try [0x1800010d2, 0x1800010da): __except (1); handler block at 0x1800010e3. */
 /* vlk pseudo-C: seh_nested @ 0x1800010c0 */
 /* ref: 0x1800020f0 .rdata */
-int32_t seh_nested(void) {
-    int32_t v2 = imported_value();
+int32_t seh_nested(int64_t a0) {
+    int32_t v2 = imported_value(a0);
     sub_180001110();
     return v2;
 L_1800010da:
@@ -108,7 +108,7 @@ L_1800010e3:
 == 0x1800010f0 seh_nested__finally_0
 -- decompile
 /* vlk pseudo-C: seh_nested__finally_0 @ 0x1800010f0 */
-int32_t seh_nested__finally_0(int64_t a0, int64_t a1) {
+int64_t seh_nested__finally_0(int64_t a0, int64_t a1) {
     return sub_180001110();
 }
 
@@ -116,7 +116,7 @@ int32_t seh_nested__finally_0(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
 /* ref: 0x1800020f0 .rdata */
-int32_t sub_180001110(void) {
+int64_t sub_180001110(void) {
     return imported_value(9);
 }
 -- references

@@ -37,8 +37,19 @@ The summary's `calls` array lists calls remaining after analysis.
 
 Calls to C library and system functions use declarations and type layouts from each platform's
 system headers. Other functions take types from debug information, or else from the machine
-code. Variadic declarations come from debug information or recognized register saves; they do
-not determine the arguments of every call to an arbitrary variadic function.
+code.
+
+## Variadic functions
+
+A variadic declaration comes from debug information or, where the ABI's register saves tell it
+apart, from the code. The function then prints with `...`, and reads of its argument list print as
+`va_start`, `va_arg` and `va_end`; a list handed to another function prints as a `va_list`. Where
+the reads do not fit the ABI's list, they stay plain memory reads. On targets whose argument list is
+one pointer, such as Windows x64, RISC-V and MIPS, the saves alone do not tell, so without debug
+information the function prints without `...`.
+
+A call to a variadic library function takes its arguments from the format string where that is
+known. For other variadic functions the arguments of a call are an estimate.
 
 ## Narrow integers in registers
 

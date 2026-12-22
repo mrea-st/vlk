@@ -130,7 +130,8 @@ pub fn summary(program: &Program, addr: u64) -> Summary {
         return known;
     }
     if !image.functions.contains_key(&addr) {
-        let entered = summary_for_interior_entry(program, addr);
+        let entered =
+            of_slot(program, addr).unwrap_or_else(|| summary_for_interior_entry(program, addr));
         cache.insert(addr, entered);
         return entered;
     }
@@ -726,6 +727,7 @@ fn settle_parts(
             .or_else(|| known.get(&target))
             .or_else(|| runtime.get(&target))
             .copied()
+            .or_else(|| of_slot(program, target))
     };
     let work = |index: usize| {
         let part = &parts[index];
@@ -1113,6 +1115,14 @@ pub(super) fn by_name(image: &Image, addr: u64) -> Summary {
 
 pub(crate) fn import(image: &Image, name: &str) -> Summary {
     named(image, name, true)
+}
+
+/// The summary of the import whose address the slot at `addr` holds.
+fn of_slot(program: &Program, addr: u64) -> Option<Summary> {
+    let image = &program.image;
+    let name = image.imports.get(&addr)?;
+    (!image.functions.contains_key(&addr))
+        .then(|| super::import_arguments::shown(program, addr, import(image, name)))
 }
 
 /// Only an import's prototype tells the kinds of parameters by name.
@@ -1541,19 +1551,53 @@ fn kinds_of(
                 })
                 .fold(0, |bits, (position, _)| bits | 1 << position)
         },
-        wide: convention
-            .arguments()
-            .iter()
-            .enumerate()
-            .filter(|(_, register)| {
-                signature.params.iter().any(|param| {
-                    param.index == **register
-                        && !param.ty.is_pointer()
-                        && param.ty.integer().is_some_and(|(bits, _)| bits == 64)
-                })
-            })
-            .fold(0, |bits, (position, _)| bits | 1 << position),
+        wide: wide_arguments(image, addr, signature, blocks),
     }
+}
+
+/// The integer arguments whose upper halves the code observes, one bit for each.
+fn wide_arguments(
+    image: &Image,
+    addr: u64,
+    signature: &signature::Signature,
+    blocks: &[Block],
+) -> u32 {
+    let mut candidates: Vec<(usize, u16)> = crate::lift::convention_of(image, addr)
+        .arguments()
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, register)| {
+            signature.params.iter().any(|param| {
+                param.index == *register
+                    && !param.ty.is_pointer()
+                    && param.ty.integer().is_some_and(|(bits, _)| bits == 64)
+            })
+        })
+        .collect();
+    // Most narrow arguments show in how the registers are read.
+    candidates.retain(|(_, register)| super::typing::reads_wide(blocks, *register));
+    if candidates.is_empty() {
+        return 0;
+    }
+    let extent = image
+        .functions
+        .get(&addr)
+        .and_then(|function| function.size)
+        .map_or(addr..u64::MAX, |size| addr..addr.saturating_add(size));
+    let mut ir = vlk_ir::ir::FunctionIr::single_block(image.isa, Vec::new());
+    ir.blocks = blocks.to_vec();
+    ir.landing_pads = image.landing_pads_of(extent);
+    ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
+    let observed = crate::ssa::entry_demands(&ir, &[]);
+    candidates
+        .into_iter()
+        .filter(|(_, register)| {
+            observed
+                .as_ref()
+                .is_none_or(|bits| bits.get(register).copied().unwrap_or(0) >> 32 != 0)
+        })
+        .fold(0, |bits, (position, _)| bits | 1 << position)
 }
 
 /// Whether some path from the entry reaches a return, an unknown jump, or

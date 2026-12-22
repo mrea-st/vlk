@@ -18,8 +18,8 @@ struct S3 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
 == 0x10010220 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x10010220 */
-int64_t rect_area(struct S1 *a0) {
-    return (int32_t)((uint32_t)(int32_t)(a0->f_c - a0->f_4) * (int32_t)(a0->f_8 - a0->f_0));
+int32_t rect_area(struct S1 *a0) {
+    return (uint32_t)(int32_t)(a0->f_c - a0->f_4) * (int32_t)(a0->f_8 - a0->f_0);
 }
 
 == 0x10010250 record_total

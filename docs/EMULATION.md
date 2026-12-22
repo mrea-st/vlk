@@ -3,9 +3,10 @@
 `vlk --emulate BIN FUNCTION --emulation-options JSON`, `b.emulate()` in JavaScript and
 `vlk_emulate` in MCP run a function's lifted instructions through the IR interpreter.
 `--unpack` runs a packed Linux ELF or Windows PE file from its entry point and analyzes the
-recovered image. Emulation supports x86-64, AArch64, x86-32 and little-endian ARM32 (A32
-and T32). The code never executes on the host, and every run starts from a fresh image
-without changing the file or the cached analysis.
+recovered image. Emulation runs little-endian code of every supported instruction set and
+refuses big-endian code; its tests cover x86-64, AArch64, x86-32 and ARM32 (A32 and T32). The
+code never executes on the host, and every run starts from a fresh image without changing the
+file or the cached analysis.
 
 ## Running a function
 

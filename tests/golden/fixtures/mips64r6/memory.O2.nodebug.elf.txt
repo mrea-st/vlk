@@ -46,7 +46,7 @@ int64_t fill_bytes(int64_t a0, int64_t a1, int64_t a2) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x20268 */
 /* ref: 0x30348 .got */
-int32_t string_length(void) {
+int64_t string_length(void) {
     return ((uint64_t (*)())g_30348)();
 }
 -- references

@@ -98,3 +98,66 @@ fn a_pointer_takes_the_bytes_of_the_targets_addresses() {
         Some(8)
     );
 }
+
+/// `sp - 24` is kept in `sp - 40` and loaded back, and 4 bytes written `offset` past it.
+/// The slots at `sp - 24`, `sp - 20` and `sp - 16` are written by name too, the last of
+/// them an object whose address is taken.
+fn through_a_kept_address(offset: Expr) -> super::Layout {
+    let pointer = Expr::reg(8, 64);
+    let ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            store(-24, 4),
+            store(-20, 4),
+            store(-16, 8),
+            Stmt::Store {
+                addr: slot(-48),
+                value: slot(-16),
+                width: 8,
+                at: None,
+            },
+            Stmt::Store {
+                addr: slot(-40),
+                value: slot(-24),
+                width: 8,
+                at: None,
+            },
+            Stmt::Assign {
+                dest: vlk_ir::ir::RegRef {
+                    index: 8,
+                    width: 64,
+                },
+                value: Expr::Load {
+                    addr: Box::new(slot(-40)),
+                    width: 8,
+                    signed: false,
+                },
+                at: None,
+            },
+            Stmt::Store {
+                addr: Expr::bin(BinOp::Add, pointer, offset),
+                value: Expr::Const(7),
+                width: 4,
+                at: None,
+            },
+            Stmt::Ret {
+                value: Expr::Const(0),
+                at: None,
+            },
+        ],
+    );
+    layout(&ir, vec![Some(0)], &[], &|_| None)
+}
+
+#[test]
+fn the_slots_reached_from_a_kept_address_are_one_object() {
+    let objects = |offset| {
+        let mut objects = through_a_kept_address(offset).placement().objects;
+        assert_eq!(objects.drain(..2).collect::<Vec<_>>(), [(-48, 8), (-40, 8)]);
+        objects
+    };
+    assert_eq!(objects(Expr::Const(0)), [(-24, 4), (-20, 4), (-16, 16)]);
+    assert_eq!(objects(Expr::Const(4)), [(-24, 8), (-16, 16)]);
+    assert_eq!(objects(Expr::Const(8)), [(-24, 24)]);
+    assert_eq!(objects(Expr::reg(1, 64)), [(-24, 8), (-16, 16)]);
+}

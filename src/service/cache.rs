@@ -12,9 +12,10 @@ use sha2::{Digest, Sha256};
 use super::OpenOptions;
 use crate::analysis::shared_structures::Sharing;
 use crate::loader::{ArmMode, Function, Image, ParameterKinds, Summary};
-use crate::program::Program;
+use crate::program::pairs32::{CallEvidence, FloatReads};
+use crate::program::{ImportArguments, Program, Undecided};
 
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 8;
 const MAX_SIZE: u64 = 256 << 20;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -52,6 +53,55 @@ struct Placed {
     offset: u64,
 }
 
+/// `ImportArguments`: the summaries, then the calls with what each is known to pass and
+/// the registers it hands on.
+#[derive(Serialize, Deserialize)]
+struct SavedImports {
+    shown: BTreeMap<u64, Summary>,
+    undecided: BTreeMap<u64, (usize, Vec<u16>)>,
+}
+
+/// `CallEvidence`.
+#[derive(Serialize, Deserialize)]
+struct SavedCalls {
+    pairs: u64,
+    high_result: bool,
+    sources: Vec<Vec<u64>>,
+    singles: u8,
+    doubles: u8,
+    passed: Vec<(u64, u8)>,
+    returned: Vec<(u64, u8)>,
+}
+
+impl SavedCalls {
+    fn of(calls: &CallEvidence) -> Self {
+        Self {
+            pairs: calls.pairs,
+            high_result: calls.high_result,
+            sources: calls.sources.to_vec(),
+            singles: calls.floats.singles,
+            doubles: calls.floats.doubles,
+            passed: calls.floats.passed.clone(),
+            returned: calls.floats.returned.clone(),
+        }
+    }
+
+    fn restored(self) -> CallEvidence {
+        let mut sources = self.sources.into_iter();
+        CallEvidence {
+            pairs: self.pairs,
+            high_result: self.high_result,
+            sources: std::array::from_fn(|_| sources.next().unwrap_or_default()),
+            floats: FloatReads {
+                singles: self.singles,
+                doubles: self.doubles,
+                passed: self.passed,
+                returned: self.returned,
+            },
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Saved {
     needs_defaults: bool,
@@ -78,6 +128,8 @@ pub(crate) struct Saved {
     addressed: Option<BTreeSet<u64>>,
     go_abi0: Option<BTreeSet<u64>>,
     go_argument_sizes: Option<BTreeMap<u64, u32>>,
+    import_arguments: Option<SavedImports>,
+    calls: BTreeMap<u64, Option<SavedCalls>>,
 }
 
 impl Saved {
@@ -157,6 +209,29 @@ impl Saved {
                 .go_argument_sizes
                 .get()
                 .map(|sizes| sizes.iter().map(|(key, value)| (*key, *value)).collect()),
+            import_arguments: program
+                .import_arguments
+                .get()
+                .map(|arguments| SavedImports {
+                    shown: arguments
+                        .shown
+                        .iter()
+                        .map(|(key, value)| (*key, *value))
+                        .collect(),
+                    undecided: arguments
+                        .undecided
+                        .iter()
+                        .map(|(key, call)| (*key, (call.known, call.handed.clone())))
+                        .collect(),
+                }),
+            calls: program
+                .word_pairs
+                .callers
+                .lock()
+                .expect("caller evidence")
+                .iter()
+                .map(|(key, calls)| (*key, calls.as_deref().map(SavedCalls::of)))
+                .collect(),
         }
     }
 
@@ -223,6 +298,27 @@ impl Saved {
                     .into_iter()
                     .map(|(addr, passes, found)| ((addr, passes), found)),
             );
+        if let Some(saved) = self.import_arguments {
+            let _ = program.import_arguments.set(ImportArguments {
+                shown: saved.shown.into_iter().collect(),
+                undecided: saved
+                    .undecided
+                    .into_iter()
+                    .map(|(at, (known, handed))| (at, Undecided { known, handed }))
+                    .collect(),
+            });
+        }
+        program
+            .word_pairs
+            .callers
+            .lock()
+            .expect("caller evidence")
+            .extend(self.calls.into_iter().map(|(key, calls)| {
+                (
+                    key,
+                    calls.map(|calls| std::sync::Arc::new(calls.restored())),
+                )
+            }));
         if let Some(branches) = self.branches_to {
             let _ = program.branches_to.set(branches.into_iter().collect());
         }

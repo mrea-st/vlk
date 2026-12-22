@@ -70,15 +70,15 @@ imports.
 
 ## Lifting ([crates/analysis/src/lift/](../crates/analysis/src/lift/))
 
-The lifters for x86-32, x86-64, AArch64, ARM32, 32- and 64-bit RISC-V, 32- and 64-bit MIPS, 32- and 64-bit PowerPC and WebAssembly translate each
-instruction into IR statements. Supported instructions are translated exactly, including flags,
-partial register writes, vector (SIMD) operations and atomic operations. Instructions that read
-machine state C cannot express (for example `cpuid` or `rdtsc`) are printed as compiler
-intrinsics such as `__rdtsc()`. An instruction vlk cannot translate is printed as
-`unsupported`. arm64e pointer-authentication instructions are lifted as if authentication
-succeeds: signing and authentication keep the address. `pacga` computes a code from a key C cannot
-read, so it is printed as a call of `vlk_pacga`, which the output defines with the instruction when
-compiled for `AArch64` and leaves to the environment elsewhere.
+The lifters for x86-32, x86-64, AArch64, ARM32, 32- and 64-bit RISC-V, 32- and 64-bit MIPS, 32- and
+64-bit PowerPC and WebAssembly translate each instruction into IR statements. Supported instructions
+are translated exactly, including flags, partial register writes, vector (SIMD) operations and
+atomic operations. Instructions that read machine state C cannot express (for example `cpuid` or
+`rdtsc`) are printed as compiler intrinsics such as `__rdtsc()`. An instruction vlk cannot translate
+is printed as `unsupported`. arm64e pointer-authentication instructions are lifted as if
+authentication succeeds: signing and authentication keep the address. `pacga` computes a code from a
+key C cannot read, so it is printed as a call of `vlk_pacga`, which the output defines with the
+instruction when compiled for `AArch64` and leaves to the environment elsewhere.
 
 A lifter translates one instruction at a time into the block being built, and keeps little state
 from one instruction to the next. The block ([lift/machine.rs](../crates/analysis/src/lift/machine.rs))
@@ -94,20 +94,19 @@ instruction set, such as where functions start in code without symbols, is in
 
 ### Instruction set notes
 
-- **x86-32** handles ELF and PE, four-byte stack slots, and integer and
-  floating-point arguments under cdecl, stdcall, fastcall, thiscall and the convention that
-  passes the first three words of a local function in eax, edx and ecx; calls with unknown
-  argument counts are rejected. x87 code computes in the
-  80-bit format, and its values print as `long double` where a `float` or `double` would not give
-  the same result; such code stops the compiler where `long double` is another type. A function
-  declared to return a `float` or `double` returns the value rounded to it. Arithmetic is exact
-  where the control word keeps all 64 bits of the significand, as on Linux and macOS and in
-  Windows programs whose start code resets the unit. Where it keeps those of a double, as in
-  Windows programs whose runtime asks for that and on FreeBSD, it prints as arithmetic on
-  doubles, which overflows and underflows earlier than the 80-bit exponents do. Other Windows
-  files do not tell, and their x87 arithmetic is marked unsupported, as it is after a function
-  sets the precision itself or loads values wider than a double in a program that keeps a
-  double's bits.
+- **x86-32** handles ELF and PE, four-byte stack slots, and integer and floating-point arguments
+  under cdecl, stdcall, fastcall, thiscall and the convention that passes the first three words of a
+  local function in eax, edx and ecx; a call with an unknown argument count is printed without
+  arguments, under a comment that says so. x87 code computes in the 80-bit format, and its values
+  print as `long double` where a `float` or `double` would not give the same result; such code stops
+  the compiler where `long double` is another type. A function declared to return a `float` or
+  `double` returns the value rounded to it. Arithmetic is exact where the control word keeps all 64
+  bits of the significand, as on Linux and macOS and in Windows programs whose start code resets the
+  unit. Where it keeps those of a double, as in Windows programs whose runtime asks for that and on
+  FreeBSD, it prints as arithmetic on doubles, which overflows and underflows earlier than the
+  80-bit exponents do. Other Windows files do not tell, and their x87 arithmetic is marked
+  unsupported, as it is after a function sets the precision itself or loads values wider than a
+  double in a program that keeps a double's bits.
 - **ARM32** handles A32 and T32, conditional execution, and AAPCS register and stack arguments:
   declared 64-bit values in register pairs, and declared floats in core registers under the base
   standard or in s0 to s15 and d0 to d7 under its VFP variant. Declared structures and unions
@@ -132,49 +131,47 @@ instruction set, such as where functions start in code without symbols, is in
   run with the register's defaults; after a write in the same block, VCVTR rounds as the
   written value says, and other arithmetic that the written rounding, flushing or NaN handling
   would change is unsupported. Some SIMD and system instructions are unsupported.
-- **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions)
-  in ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
+- **RISC-V** handles RV64GC (the base integer instructions with the M, A, F, D and C extensions) in
+  ELF executables, shared objects, relocatable objects and raw code. Calls follow the LP64D
   convention: integers in `a0` to `a7`, floats in `fa0` to `fa7`, further arguments on the stack.
-  `auipc` and `jalr` pairs resolve to the address they name, linkage stubs carry the names of
-  their imports, and `gp` reads as the address of `__global_pointer$`. Accesses to control and
-  status registers, and float arithmetic with a rounding mode other than to nearest, are printed
-  as inline assembly. Other extensions (bit manipulation, vectors) do not decode. Division by
-  zero is left undefined as in C. Go's own calling convention, aggregates passed by value and the
-  register saves of variadic functions are not modeled, and no library signatures are bundled.
-  RV32GC shares the decoder and lifter. Registers hold 32-bit values, and calls follow ILP32D:
-  a 64-bit integer takes two registers in a row, or the last register and the first stack word,
-  and is aligned to eight bytes on the stack.
+  `auipc` and `jalr` pairs resolve to the address they name, linkage stubs carry the names of their
+  imports, and `gp` reads as the address of `__global_pointer$`. Accesses to control and status
+  registers, and float arithmetic with a rounding mode other than to nearest, are printed as inline
+  assembly. Other extensions (bit manipulation, vectors) do not decode. Division by zero is left
+  undefined as in C. Go's own calling convention and aggregates passed by value are not modeled, and
+  no library signatures are bundled. RV32GC shares the decoder and lifter. Registers hold 32-bit
+  values, and calls follow ILP32D: a 64-bit integer takes two registers in a row, or the last
+  register and the first stack word, and is aligned to eight bytes on the stack.
 - **MIPS** handles MIPS32 release 2 integer and floating-point instructions in little- and
-  big-endian ELF executables, shared objects, relocatable objects and raw code. A branch and its
-  delay slot are lifted together, the slot first. The two halves of an unaligned word access
-  become one load or store. Calls follow the o32 convention: four integer arguments in `a0` to
-  `a3`, the rest on the stack past the sixteen bytes kept for those four, and 64-bit values in two
-  registers or stack words. Float arguments go in `f12` and `f14` while every argument before them
-  is a float, otherwise in general registers or on the stack, where a float is printed as its
-  bits; the result is in `f0`. In position-independent code, calls and jump tables through the
-  global offset table are resolved to the functions or imports its entries name; for an object
-  file, the loader builds that table from the relocations and lays the object out from 0x10000.
-  The float control register is taken to hold its default, rounding to nearest, and reads or
-  writes of it are printed as inline assembly. Other coprocessors' instructions are printed as
-  `unsupported`, conditional traps are left out, and additions that trap on overflow are treated
-  as wrapping. The solver's memory model is little-endian only.
-  MIPS64 release 2 shares the decoder and lifter. Word operations sign-extend their results to
-  64 bits, and the float registers are 64 bits wide. Calls follow n64: eight arguments in `a0` to
-  `a7` or, for a float, in `f12` to `f19` at the same position, the rest on the stack in
-  doubleword slots, and results in `v0` or `f0`. An object file's table holds doubleword entries,
-  and gp is set to the table's start.
-- **PowerPC** handles 32-bit big-endian code with hard floats in ELF executables, shared objects,
-  relocatable objects and raw code. Each of the 32 condition register bits is a separate
-  register, so the record forms, compares and condition register logic are lifted bit by bit;
-  `mfcr` followed by a mask of single bits becomes a read of those bits. A float register holds
-  a double, and single-precision operations round to single. Calls follow the System V ABI:
-  integers in `r3` to `r10`, floats in `f1` to `f8`, further arguments on the stack from 8 bytes
-  above the stack pointer, and 64-bit integers in an aligned pair of registers, high word first.
-  The stack frame link and the save of the link register are left out. In position-independent
-  code, the global offset table address that a `bcl` and `mflr` pair computes is followed to the
-  functions and data its entries name, and the call stubs the linker puts after the code carry
-  the names of their imports. Division by zero and overflowing division are left undefined as
-  in C. `va_list` and the register saves of variadic functions are not modeled.
+  big-endian ELF executables, shared objects, relocatable objects and raw code, and release 6 in ELF
+  files whose header names it. A branch and its delay slot are lifted together, the slot first. The
+  two halves of an unaligned word access become one load or store. Calls follow the o32 convention:
+  four integer arguments in `a0` to `a3`, the rest on the stack past the sixteen bytes kept for
+  those four, and 64-bit values in two registers or stack words. Float arguments go in `f12` and
+  `f14` while every argument before them is a float, otherwise in general registers or on the stack,
+  where a float is printed as its bits; the result is in `f0`. In position-independent code, calls
+  and jump tables through the global offset table are resolved to the functions or imports its
+  entries name; for an object file, the loader builds that table from the relocations and lays the
+  object out from 0x10000. The float control register is taken to hold its default, rounding to
+  nearest, and reads or writes of it are printed as inline assembly. Other coprocessors'
+  instructions are printed as `unsupported`, conditional traps are left out, and additions that trap
+  on overflow are treated as wrapping. The solver's memory model is little-endian only. MIPS64
+  shares the decoder and lifter. Word operations sign-extend their results to 64 bits, and the float
+  registers are 64 bits wide. Calls follow n64: eight arguments in `a0` to `a7` or, for a float, in
+  `f12` to `f19` at the same position, the rest on the stack in doubleword slots, and results in
+  `v0`, with a second word in `v1`, or `f0`. An object file's table holds doubleword entries, and gp
+  is set to the table's start.
+- **PowerPC** handles 32-bit big-endian code in ELF executables, shared objects, relocatable objects
+  and raw code. Each of the 32 condition register bits is a separate register, so the record forms,
+  compares and condition register logic are lifted bit by bit; `mfcr` followed by a mask of single
+  bits becomes a read of those bits. A float register holds a double, and single-precision
+  operations round to single. Calls follow the System V ABI: integers in `r3` to `r10`, floats in
+  `f1` to `f8`, further arguments on the stack from 8 bytes above the stack pointer, and 64-bit
+  integers in an aligned pair of registers, high word first. The stack frame link and the save of
+  the link register are left out. In position-independent code, the global offset table address that
+  a `bcl` and `mflr` pair computes is followed to the functions and data its entries name, and the
+  call stubs the linker puts after the code carry the names of their imports. Division by zero and
+  overflowing division are left undefined as in C.
 - **64-bit PowerPC** handles little-endian code under the ELF v2 ABI in ELF executables, shared
   objects and relocatable objects, and raw code in either byte order; big-endian ELF files of
   the older ELF v1 ABI are rejected. The registers and condition bits are those of 32-bit

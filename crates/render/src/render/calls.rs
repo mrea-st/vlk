@@ -389,7 +389,10 @@ fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types
             if *width == vlk_arch::arch::pointer_bytes(ctx.isa)
                 && let Expr::Const(slot) = addr.as_ref() =>
         {
-            ctx.symbols.import_returns.get(slot)
+            ctx.symbols
+                .import_returns
+                .get(slot)
+                .or_else(|| ctx.ir.callee_float_returns.get(slot))
         }
         Some(_) => pointer_function(call, ctx).map(|(_, ret)| ret),
         None => {

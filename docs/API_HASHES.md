@@ -40,8 +40,8 @@ module export tables; see [Windows processes](EMULATION.md#windows-processes). I
 arguments are recovered from the call site.
 
 Supported architectures are x86-64, i386 and AArch64 for ELF, and x86-64 and i386 for Windows
-resolver emulation. Go images are skipped. On i386, an indirect call with an unknown argument
-count fails decompilation, so the i386 fixtures return the lookup result instead.
+resolver emulation. Go images are skipped. The i386 fixtures return the lookup result instead of
+calling it, since an indirect call there often has an unknown argument count.
 
 Each scan allows 2,000,000 IR statements and name evaluations in total. A whole-resolver
 evaluation allows at most 200,000 IR steps, and a separate hash-name evaluation 10,000 IR

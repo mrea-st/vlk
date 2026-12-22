@@ -10,27 +10,27 @@
 == 0x10001000 _add3
 -- decompile
 /* vlk pseudo-C: _add3 @ 0x10001000 */
-int _add3(uint32_t a0, uint32_t a1, uint32_t a2) {
-    return a1 + a0 + a2;
+int _add3(int a, int b, int c) {
+    return (uint32_t)b + a + c;
 }
 
 == 0x10001010 _scale
 -- decompile
 /* vlk pseudo-C: _scale @ 0x10001010 */
-int _scale(uint32_t a0) {
-    return a0 * 7 + 3;
+int _scale(int x) {
+    return (uint32_t)x * 7 + 3;
 }
 
 == 0x10001030 _pick
 -- decompile
 /* vlk pseudo-C: _pick @ 0x10001030 */
-int _pick(uint32_t a0, uint32_t a1) {
-    return ((int32_t)a0 > (int32_t)a1 ? a0 : a1);
+int _pick(int a, int b) {
+    return (a > b ? a : b);
 }
 
 == 0x10001040 _negate
 -- decompile
 /* vlk pseudo-C: _negate @ 0x10001040 */
-int _negate(uint32_t a0) {
-    return -a0;
+int _negate(int x) {
+    return -(uint32_t)x;
 }

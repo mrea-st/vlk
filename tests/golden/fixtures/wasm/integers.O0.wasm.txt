@@ -112,7 +112,7 @@ int32_t labs_value(int32_t a0) {
 == 0x1000004be mul_high
 -- decompile
 /* vlk pseudo-C: mul_high @ 0x1000004be */
-int32_t mul_high(int64_t a0, int64_t a1) {
+int64_t mul_high(int64_t a0, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x8]; int64_t f_8; int64_t f_10; int64_t f_18; } local_0; /* [sp-20] */
 
     local_0.f_18 = a0;

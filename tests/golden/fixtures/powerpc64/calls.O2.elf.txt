@@ -11,6 +11,7 @@
 0x10010730 88 call_sum9 symtab,dwarf,unwind
 0x10010790 976 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
 struct S1 { uint64_t f_0; uint64_t f_8; };
@@ -85,7 +86,6 @@ uint64_t is_odd();
 uint64_t square();
 uint64_t sum9();
 uint64_t twice();
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void square();
 void twice();
 /* end vlk prelude */
@@ -265,7 +265,8 @@ long call_sum9(long x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10010790 */
 int sum_varargs(int count, ...) {
-    uint64_t sp = vlk_entry_stack_pointer();
+    va_list varargs;
+    va_start(varargs, count);
     int32_t v4;
     uint64_t v32;
     int64_t v136;
@@ -273,8 +274,10 @@ int sum_varargs(int count, ...) {
     int64_t local_0; /* [sp-38] */
     _Alignas(16) uint8_t local_1[0x30]; /* [sp-30] */
 
-    local_0 = sp + 40;
+    uint64_t v5 = (uint64_t)varargs;
+    local_0 = v5;
     if (count <= 0) {
+        va_end(varargs);
         return 0;
     }
     uint64_t v1 = local_0;
@@ -424,5 +427,6 @@ L_10010a38:;
             --v152;
         } while (v152 != 0);
     }
+    va_end(varargs);
     return v4;
 }

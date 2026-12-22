@@ -163,14 +163,14 @@ int32_t sub_2104b8(int32_t a0, int32_t a1, int32_t a2) {
 == 0x210514 -
 -- decompile
 /* vlk pseudo-C: sub_210514 @ 0x210514 */
-int32_t sub_210514(uint64_t *a0) {
+int64_t sub_210514(uint64_t *a0) {
     return ((uint64_t (*)())(*(uint64_t *)(*a0 + 0x10)))(a0); /* vtable slot 2: sub_21040c, sub_21042c */
 }
 
 == 0x210520 -
 -- decompile
 /* vlk pseudo-C: sub_210520 @ 0x210520 */
-int32_t sub_210520(uint64_t *a0, int64_t a1) {
+int64_t sub_210520(uint64_t *a0, int64_t a1) {
     return ((uint64_t (*)())(*(uint64_t *)(*a0 + 0x18)))(a0, a1); /* vtable slot 3: sub_2103cc, sub_210438 */
 }
 

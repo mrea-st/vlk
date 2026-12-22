@@ -119,56 +119,56 @@ int64_t load_sp(int64_t a0) {
 == 0xac _branch_a
 -- decompile
 /* vlk pseudo-C: _branch_a @ 0xac */
-int32_t branch_a(void *a0) {
+int64_t branch_a(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xb0 _branch_b
 -- decompile
 /* vlk pseudo-C: _branch_b @ 0xb0 */
-int32_t branch_b(void *a0) {
+int64_t branch_b(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xb4 _branch_az
 -- decompile
 /* vlk pseudo-C: _branch_az @ 0xb4 */
-int32_t branch_az(void *a0) {
+int64_t branch_az(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xb8 _branch_bz
 -- decompile
 /* vlk pseudo-C: _branch_bz @ 0xb8 */
-int32_t branch_bz(void *a0) {
+int64_t branch_bz(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xbc _invoke_a
 -- decompile
 /* vlk pseudo-C: _invoke_a @ 0xbc */
-int32_t invoke_a(void *a0) {
+int64_t invoke_a(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xcc _invoke_b
 -- decompile
 /* vlk pseudo-C: _invoke_b @ 0xcc */
-int32_t invoke_b(void *a0) {
+int64_t invoke_b(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xdc _invoke_az
 -- decompile
 /* vlk pseudo-C: _invoke_az @ 0xdc */
-int32_t invoke_az(void *a0) {
+int64_t invoke_az(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 
 == 0xec _invoke_bz
 -- decompile
 /* vlk pseudo-C: _invoke_bz @ 0xec */
-int32_t invoke_bz(void *a0) {
+int64_t invoke_bz(void *a0) {
     return ((uint64_t (*)())a0)();
 }
 

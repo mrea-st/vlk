@@ -866,10 +866,13 @@ fn x86_branch_address(
     let Some(opcode_offset) = field_offset.checked_sub(1) else {
         return None;
     };
-    if !matches!(bytes.get(opcode_offset), Some(0xe8 | 0xe9)) {
-        return None;
-    }
-    Some(base.wrapping_add(offset.saturating_sub(1)))
+    // A conditional jump has two bytes of opcode.
+    let before = match bytes.get(..=opcode_offset)? {
+        [.., 0xe8 | 0xe9] => 1,
+        [.., 0x0f, 0x80..=0x8f] => 2,
+        _ => return None,
+    };
+    Some(base.wrapping_add(offset.checked_sub(before)?))
 }
 
 /// The named data, and the size of each the symbol table gives one.

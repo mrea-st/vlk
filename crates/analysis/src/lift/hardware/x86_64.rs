@@ -202,6 +202,10 @@ fn register_only(
     if instruction.mnemonic() == Mnemonic::Movsxd && instruction.op0_register().size() != 8 {
         return false;
     }
+    // A value left on the x87 stack is the function's result, not rax.
+    if instruction.fpu_stack_increment_info().writes_top() {
+        return false;
+    }
     if instruction.flow_control() != FlowControl::Next
         || instruction.is_privileged()
         || matches!(

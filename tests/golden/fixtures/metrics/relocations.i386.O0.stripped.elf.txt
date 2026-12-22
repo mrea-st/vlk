@@ -29,7 +29,7 @@ uint32_t imported(int a0) {
 -- decompile
 /* vlk pseudo-C: via_plt @ 0x1330 */
 int32_t via_plt(uint32_t a0) {
-    return ((int32_t)(add_bias(a0)));
+    return add_bias(a0);
 }
 
 == 0x1370 add_bias

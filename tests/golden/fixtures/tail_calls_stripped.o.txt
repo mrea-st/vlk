@@ -18,7 +18,7 @@ int32_t sub_0(uint32_t a0) {
 == 0x1c -
 -- decompile
 /* vlk pseudo-C: sub_1c @ 0x1c */
-int32_t sub_1c(uint32_t a0) {
+int64_t sub_1c(uint32_t a0) {
     return ((uint64_t (*)())(uintptr_t)vlk_dynamic_call_target())(a0 + 2);
 }
 

@@ -46,7 +46,7 @@ static inline uint64_t vlk_max_lanes32(uint64_t a, uint64_t b) {
 == 0x10010280 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x10010280 */
-int64_t matrix_trace(uint32_t *a0, int32_t a1) {
+int32_t matrix_trace(uint32_t *a0, int32_t a1) {
     uint64_t v15;
 
     if (a1 <= 0) {
@@ -250,7 +250,7 @@ int32_t short_circuit(uint32_t *a0, int64_t a1) {
 == 0x10010760 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x10010760 */
-int64_t skip_negatives(uint64_t a0, int32_t a1) {
+int32_t skip_negatives(uint64_t a0, int32_t a1) {
     int32_t v2;
     uint64_t v3;
 
@@ -342,7 +342,7 @@ L_10010958:;
 == 0x100109b0 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x100109b0 */
-int64_t find_pair(uint32_t *a0, int32_t a1, int32_t a2) {
+int32_t find_pair(uint32_t *a0, int32_t a1, int32_t a2) {
     uint8_t v8;
 
     int32_t v1 = -1;

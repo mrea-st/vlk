@@ -80,27 +80,21 @@ pub(crate) fn callee_float_returns(
     let image = &program.image;
     let mut found = std::collections::BTreeMap::new();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let vlk_ir::ir::Stmt::Call {
-            target: Some(target),
-            through: None,
-            ..
-        } = stmt
-        else {
+        let Some(target) = crate::lift::called(image, stmt) else {
             continue;
         };
-        if found.contains_key(target)
-            || !image.functions.contains_key(target)
-            || image.go_code(*target)
-        {
+        let known = image.functions.contains_key(&target)
+            || super::import_arguments::undeclared(image, target);
+        if found.contains_key(&target) || !known || image.go_code(target) {
             continue;
         }
-        let name = match super::summary::summary(program, *target).float_return {
+        let name = match super::summary::summary(program, target).float_return {
             4 => "float",
             8 => "double",
             super::x87_result::EXTENDED_BYTES => "long double",
             _ => continue,
         };
-        found.insert(*target, vlk_types::types::CType::Named(name.to_owned()));
+        found.insert(target, vlk_types::types::CType::Named(name.to_owned()));
     }
     found
 }
@@ -387,7 +381,7 @@ fn read_further_results(program: &Program, addr: u64, passes: u8) -> (usize, boo
         furthest: 0,
         returned: false,
     };
-    for caller in callers(program, addr) {
+    for &caller in callers(program, addr).iter() {
         let Some(blocks) = body(program, caller) else {
             continue;
         };
@@ -526,7 +520,7 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
     }
     let mut provisional = false;
     let mut read = false;
-    for caller in callers(program, addr) {
+    for &caller in callers(program, addr).iter() {
         let Some(blocks) = body(program, caller) else {
             read = true;
             break;
@@ -593,7 +587,11 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
     (read, provisional && !read)
 }
 
-pub fn callers(program: &Program, addr: u64) -> Vec<u64> {
+/// The functions that call or jump to the one at `addr`, in order.
+pub fn callers(program: &Program, addr: u64) -> std::sync::Arc<[u64]> {
+    if let Some(found) = program.callers.read().expect("callers lock").get(&addr) {
+        return found.clone();
+    }
     let image = &program.image;
     let index = program.branches_to.get_or_init(|| branches(image));
     let mut out: Vec<u64> = index
@@ -611,6 +609,12 @@ pub fn callers(program: &Program, addr: u64) -> Vec<u64> {
         .collect();
     out.sort_unstable();
     out.dedup();
+    let out: std::sync::Arc<[u64]> = out.into();
+    program
+        .callers
+        .write()
+        .expect("callers lock")
+        .insert(addr, out.clone());
     out
 }
 
@@ -641,6 +645,8 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                             && image.functions.contains_key(&target)
                         {
                             out.entry(target).or_default().push(site);
+                        } else if image.imports.contains_key(&slot) {
+                            out.entry(slot).or_default().push(site);
                         }
                         continue;
                     }
@@ -708,6 +714,11 @@ fn branches(image: &Image) -> FxHashMap<u64, Vec<u64>> {
                 }
             }
             Isa::Wasm32 | Isa::Unsupported => {}
+        }
+    }
+    if image.isa.mips() {
+        for (site, target) in crate::lift::mips32::function_loads(image) {
+            out.entry(target).or_default().push(site);
         }
     }
     for (site, target) in &image.relocations {

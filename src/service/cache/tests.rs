@@ -322,7 +322,7 @@ fn summaries_round_trip_full_register_masks_and_lazy_navigation_and_structures()
 }
 
 #[test]
-fn further_results_are_kept_for_the_next_open() {
+fn what_callers_show_is_kept_for_the_next_open() {
     let directory = directory("further");
     let binary_path = directory.join("input.o");
     fs::copy(
@@ -342,11 +342,100 @@ fn further_results_are_kept_for_the_next_open() {
         .lock()
         .unwrap()
         .extend([((address, 2), 1), ((address, 0), 3)]);
+    let call = crate::program::Undecided {
+        known: 1,
+        handed: vec![6, 2],
+    };
+    let mut arguments = crate::program::ImportArguments::default();
+    arguments.undecided.insert(address, call.clone());
+    assert!(binary.program.import_arguments.set(arguments).is_ok());
+    let mut calls = crate::program::pairs32::CallEvidence {
+        high_result: true,
+        ..Default::default()
+    };
+    calls.sources[3].push(address);
+    calls.floats.passed.push((address, 5));
+    binary.program.word_pairs.callers.lock().unwrap().extend([
+        (address, Some(std::sync::Arc::new(calls))),
+        (address + 1, None),
+    ]);
     drop(binary);
     let binary = Binary::open_input(&binary_path, None, &options).unwrap();
     let kept = binary.program.further_results.lock().unwrap();
     assert_eq!(kept.get(&(address, 2)), Some(&1));
     assert_eq!(kept.get(&(address, 0)), Some(&3));
+    let arguments = binary.program.import_arguments.get().unwrap();
+    assert_eq!(arguments.undecided.get(&address), Some(&call));
+    let calls = binary.program.word_pairs.callers.lock().unwrap();
+    assert!(matches!(calls.get(&(address + 1)), Some(None)));
+    let calls = calls[&address].as_ref().unwrap();
+    assert!(calls.high_result);
+    assert_eq!(calls.sources[3], [address]);
+    assert_eq!(calls.floats.passed, [(address, 5)]);
+}
+
+/// Two functions call `out`, which nothing declares: what their calls show of it is read
+/// from the cache by the next request, and found again once an annotation renames it.
+#[test]
+fn what_the_calls_of_an_undeclared_function_show_is_found_once() {
+    let directory = directory("undeclared");
+    let source = directory.join("calls.c");
+    fs::write(
+        &source,
+        "int out(int, int, int);\n\
+         __attribute__((noinline)) int one(int a) { return out(a + 1, 2, a) + 1; }\n\
+         __attribute__((noinline)) int two(int a, int b) { return out(b, a, 3) + 2; }\n\
+         int both(int a) { return one(a) + two(a, 5); }\n",
+    )
+    .unwrap();
+    let object = directory.join("calls.o");
+    let compiled = std::process::Command::new("clang")
+        .args(["--target=riscv32-linux-gnu", "-O2", "-c"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&object)
+        .output();
+    if !compiled.is_ok_and(|output| output.status.success()) {
+        vlk_base::skip_test("undeclared calls: no compiler for riscv32");
+        return;
+    }
+    let options = OpenOptions {
+        cache: Some(Location::Path(directory.join("cache.json"))),
+        ..OpenOptions::default()
+    };
+    let open = || Binary::open_input(&object, None, &options).unwrap();
+    let print = |binary: &mut Binary| {
+        let address = binary.find("two").unwrap().addr;
+        binary.decompile(address, None, None).unwrap()
+    };
+    let mut binary = open();
+    let import = binary.find("out").unwrap().addr;
+    let first = print(&mut binary);
+    drop(binary);
+
+    let mut binary = open();
+    let shown = binary.program.import_arguments.get().unwrap();
+    assert_eq!(shown.shown[&import].further_from, 3);
+    let callers = binary.program.word_pairs.callers.lock().unwrap();
+    assert!(callers.contains_key(&import));
+    drop(callers);
+    assert_eq!(print(&mut binary), first);
+    drop(binary);
+
+    let project = serde_json::json!({
+        "version": 1,
+        "binary_sha256": digest(&fs::read(&object).unwrap()),
+        "annotations": [{
+            "target": {"kind": "function", "address": format!("{import:#x}")},
+            "name": "renamed",
+        }],
+    });
+    fs::write(crate::project::path(&object), project.to_string()).unwrap();
+    let mut binary = open();
+    assert!(binary.program.import_arguments.get().is_none());
+    assert!(binary.program.word_pairs.callers.lock().unwrap().is_empty());
+    assert!(print(&mut binary).contains("renamed("));
+    fs::remove_file(crate::project::path(&object)).unwrap();
 }
 
 #[test]

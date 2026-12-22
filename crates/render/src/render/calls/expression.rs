@@ -343,8 +343,37 @@ fn set_arguments(values: &[Expr]) -> usize {
         .map_or(0, |last| last + 1)
 }
 
+const UNKNOWN_ARGUMENTS: &str = "/* unknown call arguments */";
+
+/// The address of the slot an import is called through, or that of the callee.
+fn callee_address(call: &Stmt, ctx: &Ctx<'_>) -> Option<u64> {
+    match call {
+        Stmt::Call {
+            through: Some(Expr::Load { addr, width, .. }),
+            ..
+        } if *width == vlk_arch::arch::pointer_bytes(ctx.isa) => match addr.as_ref() {
+            Expr::Const(slot) => Some(*slot),
+            _ => None,
+        },
+        Stmt::Call {
+            target,
+            through: None,
+            ..
+        } => *target,
+        _ => None,
+    }
+}
+
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
+    let text = if let Stmt::Call { at: Some(at), .. } = call
+        && ctx.ir.undecided_calls.contains_key(at)
+        && !text.contains(UNKNOWN_ARGUMENTS)
+    {
+        format!("{UNKNOWN_ARGUMENTS} {text}")
+    } else {
+        text
+    };
     // A float returned as raw bits, in an integer or a float register, comes back as them.
     match call {
         Stmt::Call {
@@ -426,13 +455,25 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         }
     }
     // A float passed as raw bits, in an integer or a float register, goes as them.
-    if through.is_none()
-        && let Some((floats, _)) = target.and_then(|target| ctx.ir.callee_float_bits.get(&target))
+    if let Some((floats, _)) =
+        callee_address(call, ctx).and_then(|callee| ctx.ir.callee_float_bits.get(&callee))
         && let Some(values) = values
     {
         for ((text, value), precision) in args.iter_mut().zip(values).zip(floats) {
             if let Some(precision) = precision {
                 *text = super::super::expr::float_operand(value, *precision, ctx, 0, false);
+            }
+        }
+    }
+    // So do the parameters handed on in float registers.
+    if let Stmt::Call { at: Some(at), .. } = call
+        && let Some(floats) = ctx.ir.undecided_calls.get(at)
+        && let Some(values) = values
+    {
+        for position in floats {
+            if let (Some(text), Some(value)) = (args.get_mut(*position), values.get(*position)) {
+                let double = vlk_types::types::Precision::Double;
+                *text = super::super::expr::float_operand(value, double, ctx, 0, false);
             }
         }
     }
@@ -669,7 +710,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         callee
     };
     if unknown_arguments {
-        return format!("/* unknown call arguments */ {callee}()");
+        return format!("{UNKNOWN_ARGUMENTS} {callee}()");
     }
     // Where nothing declares how many arguments the callee takes, the
     // last registers the caller left unset pass none.

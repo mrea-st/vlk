@@ -8,7 +8,7 @@
 == 0x0 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x0 */
-int32_t via_ptr(void *a0, uint32_t a1) {
+int64_t via_ptr(void *a0, uint32_t a1) {
     return ((uint64_t (*)())a0)(a1 + 1);
 }
 

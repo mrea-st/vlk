@@ -68,9 +68,7 @@ int Single__value();
 int Virtual__value();
 int dispatch();
 uint64_t Multiple___Multiple_201b20();
-uint64_t Virtual___Virtual_201bc0();
 uint64_t imported_value();
-uint64_t operator_delete_201a5a();
 uint64_t vlk_exception_selector(void);
 uint64_t vlk_exception_value(void);
 void (_Unwind_Resume)(void *);
@@ -82,6 +80,8 @@ void Root__Root();
 void Single__Single();
 void Single___Single_201a80();
 void Virtual__Virtual_201b60();
+void Virtual___Virtual_201bc0();
+void operator_delete_201a5a();
 /* end vlk prelude */
 
 == 0x201a30 Root::Root(int)
@@ -114,7 +114,7 @@ void Root___Root_201a44(struct Root *this) {
 -- decompile
 /* vlk pseudo-C: Root::~Root() @ 0x201a50 */
 void Root___Root_201a50(struct Root *this) {
-    operator_delete_201a5a();
+    operator_delete_201a5a(this, 16);
 }
 
 == 0x201a5a operator delete(void*, unsigned long)
@@ -161,7 +161,7 @@ void Single___Single_201a80(struct Single *this) {
 /* vlk pseudo-C: Single::~Single() @ 0x201aa0 */
 void Single___Single_201aa0(struct Single *this) {
     Single___Single_201a80(this);
-    operator_delete_201a5a();
+    operator_delete_201a5a(this, 16);
 }
 
 == 0x201ab8 Other::other() const
@@ -181,7 +181,7 @@ void Other___Other_201abe(struct Other *this) {
 -- decompile
 /* vlk pseudo-C: Other::~Other() @ 0x201ac0 */
 void Other___Other_201ac0(struct Other *this) {
-    operator_delete_201a5a();
+    operator_delete_201a5a(this, 8);
 }
 
 == 0x201ad0 Multiple::Multiple(int)
@@ -238,14 +238,14 @@ void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b1c(void)
 -- decompile
 /* vlk pseudo-C: Multiple::~Multiple() @ 0x201b20 */
 void Multiple___Multiple_201b20(struct Multiple *this) {
-    operator_delete_201a5a();
+    operator_delete_201a5a(this, 24);
 }
 
 == 0x201b30 {virtual override thunk({offset(-16)}, Multiple::~Multiple())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({offset(-16)}, Multiple::~Multiple())} @ 0x201b30 */
-void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b30(void) {
-    Multiple___Multiple_201b20();
+void _virtual_override_thunk__offset__16____Multiple___Multiple_____201b30(uint64_t a0) {
+    Multiple___Multiple_201b20(a0 - 16);
 }
 
 == 0x201b40 Virtual::Virtual(int)
@@ -313,15 +313,14 @@ void _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201
 -- decompile
 /* vlk pseudo-C: Virtual::~Virtual() @ 0x201bc0 */
 void Virtual___Virtual_201bc0(struct Virtual *this) {
-    operator_delete_201a5a();
+    operator_delete_201a5a(this, 32);
 }
 
 == 0x201bd0 {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())}
 -- decompile
 /* vlk pseudo-C: {virtual override thunk({virtual offset(0, -32)}, Virtual::~Virtual())} @ 0x201bd0 */
 void _virtual_override_thunk__virtual_offset_0___32____Virtual___Virtual_____201bd0(uint64_t *a0) {
-    uint32_t v2 = (uintptr_t)((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
-    Virtual___Virtual_201bc0();
+    Virtual___Virtual_201bc0((uint8_t *)a0 + *(uint64_t *)(*a0 - 0x20));
 }
 
 == 0x201be0 dispatch
@@ -350,7 +349,7 @@ int dispatch_multiple(struct Multiple *object) {
 int single(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    Single__Single(local_0, value & 0xffffffff);
+    Single__Single(local_0, (uint64_t)(value & 0xffffffff));
     int32_t v3 = dispatch(local_0);
     Single___Single_201a80(local_0);
     return v3;
@@ -366,7 +365,7 @@ L_201c1c:
 int multiple(int value) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    Multiple__Multiple(local_0, value & 0xffffffff);
+    Multiple__Multiple(local_0, (uint64_t)(value & 0xffffffff));
     uint32_t v3 = dispatch(local_0);
     return ((uint32_t)(Multiple__other(local_0))) + v3;
 }
@@ -377,7 +376,7 @@ int multiple(int value) {
 int virtual_base(int value) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    Virtual__Virtual_201b60(local_0, value & 0xffffffff);
+    Virtual__Virtual_201b60(local_0, (uint64_t)(value & 0xffffffff));
     void *v2 = (void *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18));
     return dispatch(v2);
 }
@@ -486,7 +485,7 @@ L_201d3b:
 int catch_cleanup(int value) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    Single__Single(local_0, value & 0xffffffff);
+    Single__Single(local_0, (uint64_t)(value & 0xffffffff));
     int32_t v7 = imported_value(((uint32_t)(Single__value(local_0))));
     int32_t v5 = v7;
     Single___Single_201a80(local_0);

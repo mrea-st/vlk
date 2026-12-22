@@ -3378,6 +3378,26 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
         *args = None;
     }
     assert!(matches!(checked(vec![unknown]), Verdict::Unchecked(_)));
+
+    // An earlier pass dropped the reload and the last move, which nothing reads.
+    let unbalanced = |result: Expr| {
+        let opened = vec![block(
+            0x1000,
+            vec![
+                assign(4, plus(4, -8)),
+                store(r(4), r(1)),
+                assign(0, plus(1, 1)),
+                ret(r(0)),
+            ],
+        )];
+        check(
+            &framed_unfollowed(opened, unframed(vec![assign(0, result)])),
+            50_000_000,
+            1_000_000_000,
+        )
+    };
+    assert_eq!(unbalanced(plus(1, 1)), Verdict::Proved);
+    assert_ne!(unbalanced(plus(1, 2)), Verdict::Proved);
 }
 
 /// A call of the `AArch64` procedure call standard that changes no
@@ -8199,6 +8219,92 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
 }
 
 #[test]
+fn a_chain_of_products_whose_operands_are_written_otherwise_is_proved_in_steps() {
+    if !crate::smt::z3_available("product validation") {
+        return;
+    }
+    // A 64-bit value in r1:r0 times the inverse of three, as 32-bit code makes it of the
+    // remainder it took: the original puts the constant together from its halves.
+    let word = |expr: Expr| raw_bin(BinOp::And, expr, Expr::Const(0xffff_ffff));
+    let low = |index: u16| Expr::reg(index, 32);
+    let mul = |a: Expr, b: Expr| raw_bin(BinOp::Mul, a, b);
+    let add = |a: Expr, b: Expr| raw_bin(BinOp::Add, a, b);
+    let sub = |a: Expr, b: Expr| raw_bin(BinOp::Sub, a, b);
+    let high = |expr: Expr| raw_bin(BinOp::Shr, expr, Expr::Const(32));
+    let function = |inverse: Expr, wide: &dyn Fn(u16) -> Expr, whole: bool| {
+        let upper = add(low(2), mul(low(1), inverse.clone()));
+        let upper = if whole { upper } else { word(upper) };
+        vec![block(
+            0,
+            vec![
+                assign(14, word(add(wide(0), wide(1)))),
+                assign(20, mul(wide(14), inverse.clone())),
+                assign(2, word(high(r(20)))),
+                assign(
+                    2,
+                    word(sub(wide(14), raw_bin(BinOp::Shr, low(2), Expr::Const(1)))),
+                ),
+                assign(2, word(sub(wide(0), wide(2)))),
+                assign(20, mul(wide(2), inverse)),
+                assign(0, word(r(20))),
+                assign(14, word(high(r(20)))),
+                assign(2, word(add(low(14), mul(low(2), Expr::Const(0xaaaa_aaaa))))),
+                assign(1, upper),
+                ret(raw_bin(
+                    BinOp::Or,
+                    wide(0),
+                    raw_bin(
+                        BinOp::Shl,
+                        if whole { r(1) } else { wide(1) },
+                        Expr::Const(32),
+                    ),
+                )),
+            ],
+        )]
+    };
+    let halves = raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::And, Expr::Const(0xaaab), Expr::Const(0xffff)),
+        Expr::Const(0xaaaa_0000),
+    );
+    let before = function(halves, &|index| word(low(index)), false);
+    for whole in [false, true] {
+        let checked = |inverse: u64| {
+            let after = function(Expr::Const(inverse), &low, whole);
+            check(&application(before.clone(), after), 20_000_000, 20_000_000)
+        };
+        assert_eq!(checked(0xaaaa_aaab), Verdict::Proved, "{whole}");
+        assert_ne!(checked(0xaaaa_aaa9), Verdict::Proved, "{whole}");
+    }
+}
+
+#[test]
+fn a_product_by_a_power_of_two_is_written_as_a_shift() {
+    let shifting = super::abstraction::shifting;
+    for (product, shift) in [
+        (
+            "(bvmul (bvadd a (bvmul b (_ bv8 64))) (_ bv4294967296 64))",
+            "(bvshl (bvadd a (bvshl b (_ bv3 64))) (_ bv32 64))",
+        ),
+        (
+            "(assert (= (bvmul a (_ bv2 32)) b))",
+            "(assert (= (bvshl a (_ bv1 32)) b))",
+        ),
+    ] {
+        assert_eq!(shifting(product), shift);
+    }
+    for other in [
+        "(bvmul a (_ bv6 64))",
+        "(bvmul a (_ bv0 64))",
+        "(bvmul (_ bv4 64) a)",
+        "(bvmul a (bvadd b (_ bv4 64)))",
+        "(bvadd a (_ bv4 64))",
+    ] {
+        assert_eq!(shifting(other), other);
+    }
+}
+
+#[test]
 fn an_undefined_value_a_statement_hands_on_is_compared_as_an_assigned_one() {
     if !crate::smt::z3_available("product validation") {
         return;
@@ -8330,16 +8436,20 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
         call
     };
     let slot = || plus(4, 8);
+    let named = std::cell::RefCell::new(Vec::new());
     let checked = |convention, before: Vec<Block>, after: Vec<Block>| {
         let application = Application {
             convention,
             ..framed(before, after)
         };
-        let assumed = application
+        let assumed: Vec<&str> = application
             .assumptions()
-            .contains(&"a callee of unknown arguments takes no saved register as a stack argument");
+            .into_iter()
+            .filter(|assumption| assumption.starts_with("a callee of unknown arguments takes no"))
+            .collect();
         let verdict = check(&application, 50_000_000, 1_000_000_000);
-        (verdict == Verdict::Proved, assumed)
+        named.replace(assumed.clone());
+        (verdict == Verdict::Proved, !assumed.is_empty())
     };
     let saving = |convention, register: u16, between: Vec<Stmt>| {
         let kept = [vec![assign(register, plus(1, 1))], between].concat();
@@ -8352,7 +8462,38 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
     };
     let plain = || vec![unknown(0, None)];
     assert_eq!(saving(Convention::SysV, 3, plain()), (true, true));
+    assert_eq!(
+        named.take(),
+        ["a callee of unknown arguments takes no saved register as a stack argument"]
+    );
     assert_eq!(saving(Convention::SysV, 3, vec![call()]), (true, false));
+
+    // Neither the return address nor Go's frame pointer carries an argument.
+    for (convention, register, what) in [
+        (Convention::Aapcs64, 30, "return address"),
+        (Convention::GoArm64, 30, "return address"),
+        (
+            Convention::Lp64,
+            vlk_arch::arch::riscv64::RA,
+            "return address",
+        ),
+        (Convention::GoAmd64, 5, "Go frame pointer"),
+        (Convention::GoAbi0, 5, "Go frame pointer"),
+        (Convention::GoArm64, 29, "Go frame pointer"),
+    ] {
+        assert_eq!(
+            saving(convention, register, plain()),
+            (true, true),
+            "{convention:?} r{register}"
+        );
+        let text =
+            format!("a callee of unknown arguments takes no saved {what} as a stack argument");
+        assert_eq!(named.take(), [text]);
+        let read = [vec![assign(1, frame_load(8))], plain()].concat();
+        assert!(!saving(convention, register, read).0);
+        let changed = [vec![store(slot(), r(1))], plain()].concat();
+        assert!(!saving(convention, register, changed).1);
+    }
 
     // Registers that may carry something in, and conventions that keep none.
     for (convention, register) in [
@@ -8361,9 +8502,9 @@ fn a_call_of_unknown_arguments_takes_no_saved_register_on_an_assumption() {
         (Convention::SysV, 7),
         (Convention::Aapcs64, 20),
         (Convention::Aapcs64, 21),
-        (Convention::Aapcs64, 30),
-        (Convention::GoAmd64, 5),
         (Convention::GoAmd64, 3),
+        (Convention::GoAmd64, 14),
+        (Convention::GoArm64, 28),
     ] {
         assert_eq!(
             saving(convention, register, plain()),

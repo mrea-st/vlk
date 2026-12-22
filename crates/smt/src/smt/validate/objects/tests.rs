@@ -44,13 +44,12 @@ fn function(stmts: Vec<Stmt>, objects: Vec<(i64, u64)>, reaches: Vec<ArgumentRea
 }
 
 #[test]
-fn accesses_inside_their_objects_or_outside_all_hold() {
-    let ir = function(
-        vec![store(-16, 8), store(-12, 4), store(-24, 8)],
-        vec![(-16, 16)],
-        Vec::new(),
-    );
-    assert_eq!(check(&ir), Outcome::Holds);
+fn accesses_inside_their_objects_hold_and_none_to_other_bytes_does() {
+    let checked = |stmts| check(&function(stmts, vec![(-16, 16)], Vec::new()));
+    let inside = || vec![store(-16, 8), store(-12, 4)];
+    assert_eq!(checked(inside()), Outcome::Holds);
+    let outside = [inside(), vec![store(-24, 8)]].concat();
+    assert!(matches!(checked(outside), Outcome::Unchecked(_)));
 }
 
 #[test]
@@ -87,7 +86,12 @@ fn accesses_in_a_landing_pad_are_checked_too() {
         value: Expr::reg(0, 64),
     };
     let checked = |stored: Stmt, pads: Vec<(u64, Vec<(u64, u64)>)>| {
-        let mut ir = function(Vec::new(), vec![(-16, 8), (-8, 8)], Vec::new());
+        let reach = ArgumentReach {
+            at: 0x1004,
+            argument: 0,
+            bytes: 8,
+        };
+        let mut ir = function(Vec::new(), vec![(-16, 8), (-8, 8)], vec![reach]);
         ir.blocks = vec![
             block(0x1000, vec![call(vec![frame(-16)]), ret()]),
             block(0x1010, vec![stored, ret()]),
@@ -105,4 +109,83 @@ fn accesses_in_a_landing_pad_are_checked_too() {
         checked(store(-8, 8), Vec::new()),
         Outcome::Unchecked(_)
     ));
+}
+
+/// Stores `addresses` in the slot at -40, loads it back and stores 8 bytes 8 past it.
+fn through_a_slot(addresses: &[i64]) -> Vec<Stmt> {
+    let mut stmts: Vec<Stmt> = addresses
+        .iter()
+        .map(|address| Stmt::Store {
+            at: None,
+            addr: frame(-40),
+            value: frame(*address),
+            width: 8,
+        })
+        .collect();
+    stmts.push(Stmt::Assign {
+        at: None,
+        dest: RegRef {
+            index: 1,
+            width: 64,
+        },
+        value: Expr::Load {
+            addr: Box::new(frame(-40)),
+            width: 8,
+            signed: false,
+        },
+    });
+    stmts.push(Stmt::Store {
+        at: None,
+        addr: raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::Const(8)),
+        value: Expr::Const(0),
+        width: 8,
+    });
+    stmts
+}
+
+#[test]
+fn an_access_through_an_address_kept_in_the_frame_is_followed() {
+    let checked = |addresses: &[i64], objects| {
+        check(&function(through_a_slot(addresses), objects, Vec::new()))
+    };
+    let apart = || vec![(-40, 8), (-24, 8), (-16, 8)];
+    let whole = || vec![(-40, 8), (-24, 16)];
+    assert_eq!(checked(&[-24], whole()), Outcome::Holds);
+    assert!(matches!(checked(&[-24], apart()), Outcome::Refuted(_)));
+    assert!(matches!(checked(&[-20], whole()), Outcome::Refuted(_)));
+    assert!(matches!(
+        checked(&[-24, -16], whole()),
+        Outcome::Unchecked(_)
+    ));
+}
+
+#[test]
+fn what_the_check_cannot_place_does_not_hold() {
+    let checked = |stmts| check(&function(stmts, vec![(-32, 32)], Vec::new()));
+    let through = |addr| Stmt::Store {
+        at: None,
+        addr,
+        value: Expr::Const(0),
+        width: 8,
+    };
+    let kept_outside = Stmt::Store {
+        at: None,
+        addr: Expr::reg(2, 64),
+        value: frame(-32),
+        width: 8,
+    };
+    let loaded = Expr::Load {
+        addr: Box::new(Expr::reg(2, 64)),
+        width: 8,
+        signed: false,
+    };
+    assert_eq!(checked(vec![through(loaded.clone())]), Outcome::Holds);
+    for stmts in [
+        vec![through(raw_bin(BinOp::Add, frame(-32), Expr::reg(1, 64)))],
+        vec![kept_outside.clone()],
+        vec![kept_outside, through(loaded)],
+        vec![call(vec![frame(-32)])],
+    ] {
+        assert!(matches!(checked(stmts), Outcome::Unchecked(_)));
+    }
 }

@@ -396,7 +396,7 @@ fn bounds_checks_with_extreme_constants_do_not_overflow() {
     assert_eq!(counted(check(BinOp::Add, 1 << 63, 3)), (4, i64::MIN));
     assert_eq!(counted(check(BinOp::Sub, 5, i64::MAX as u64)), (0, 5));
     assert_eq!(counted(check(BinOp::Sub, 5, u64::MAX)).0, 0);
-    assert_eq!(case_value(i64::MAX, 2), i64::MIN + 1);
+    assert_eq!(case_value(i64::MAX, 2, 64), i64::MIN + 1);
     // `x >= 6` takes the default, so six cases pass; `x > 6` passes seven.
     assert_eq!(
         counted(check_at(vlk_ir::ir::Cond::Cs, 64, BinOp::Sub, 5, 6)),
@@ -417,6 +417,18 @@ fn bounds_checks_with_extreme_constants_do_not_overflow() {
         .0,
         4
     );
+    // `x + 6 > 7` at 32 bits passes -6 to 1, each zero-extended.
+    let narrow = bound(&check_at(vlk_ir::ir::Cond::Hi, 32, BinOp::Add, 6, 7)).unwrap();
+    let case = |position| case_value(narrow.minimum, position, narrow.bits);
+    assert_eq!([case(0), case(6), case(7)], [0xffff_fffa, 0, 1]);
+    // `sub eax, 6; ja` compares what `eax` was, not what it holds after.
+    let before = Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Sub, Expr::reg(0, 32), Expr::Const(6)),
+        Expr::Const(0xffff_ffff),
+    );
+    let sum = Expr::bin(BinOp::Add, before, Expr::Const(6));
+    assert_eq!(without_offset(&sum, 32), (&Expr::reg(0, 32), 0));
     assert_eq!(unsigned_offset(1, 64), None);
     assert_eq!(unsigned_offset(1, -1), None);
     assert_eq!(unsigned_offset(3, 2), Some(12));

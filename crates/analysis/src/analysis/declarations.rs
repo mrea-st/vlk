@@ -116,6 +116,7 @@ fn import_parameters(
                 target: Some(target),
                 through: None,
                 args,
+                at,
                 ..
             } = stmt
             else {
@@ -130,7 +131,8 @@ fn import_parameters(
                 continue;
             }
             seen.entry(*target).or_default().insert(analysis.ir.addr);
-            let types = args.as_ref().and_then(|args| {
+            let decided = at.is_none_or(|at| !analysis.ir.undecided_calls.contains_key(&at));
+            let types = args.as_ref().filter(|_| decided).and_then(|args| {
                 args.iter()
                     .map(|arg| import_argument_type(image, analysis, arg, Some(stmt)))
                     .collect()

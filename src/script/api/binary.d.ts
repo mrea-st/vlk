@@ -6,7 +6,8 @@ declare const vlk: {
    * cache selects a persistent cache file; false disables it, true uses the default sidecar.
    * Omission uses VLK_CACHE (a path or "off"), then <binary>.vlk-cache.
    * Universal Mach-O files open the slice for this machine unless opts.arch picks another.
-   * A static library or ZIP file opens opts.member, or its only executable or object. */
+   * A static library or ZIP file opens opts.member, or its only executable or object; a dyld
+   * shared cache opens the image opts.member names by its install path. */
   open(path: string, opts?: { cache?: string | boolean; project?: string; arch?: "arm64" | "arm64e" | "x86_64"; member?: string; raw?: RawOptions; unpack?: UnpackOptions; defaultSignatures?: boolean; signatures?: string[] }): Binary;
   /** Builds instruction signatures from a binary, static archive, or Rust rlib. */
   buildSignatures(path: string): { database: SignatureDb; failures: Failure[] };
@@ -15,13 +16,13 @@ declare const vlk: {
 interface Binary {
   /** Absolute path of the file. */
   path: string;
-  format: "elf" | "pe" | "coff" | "macho" | "other" | "raw";
-  arch: "i386" | "x86_64" | "aarch64" | "arm32" | "riscv32" | "riscv64" | "mips32" | "mips64" | "powerpc" | "powerpc64" | "unsupported";
+  format: "elf" | "pe" | "coff" | "macho" | "wasm" | "other" | "raw";
+  arch: "i386" | "x86_64" | "aarch64" | "arm32" | "riscv32" | "riscv64" | "mips32" | "mips64" | "powerpc" | "powerpc64" | "wasm32" | "unsupported";
   entry: Addr | null;
   slices: { arch: string; cpuType: number; cpuSubtype: number; offset: number; size: number }[];
   sliceOffset: number;
-  /** The archive the binary was taken from, or null. */
-  container: { format: "ar" | "zip"; member: string; members: string[] } | null;
+  /** The file the binary was taken from, or null. */
+  container: { format: "ar" | "zip" | "dyld cache" | "kernel collection" | "im4p"; member: string; members: string[]; notes?: string[] } | null;
   /** Successful direct recovery; null when the input was not packed. */
   packing: { packer: string; version: string | null; method: string } | null;
   /** Report from bounded unpacking, or null when unpacking was not requested. */

@@ -150,7 +150,7 @@ pub(super) fn taken_by_callers(program: &Program, addr: u64) -> Option<Precision
         return None;
     }
     let mut found = None;
-    for caller in super::results::callers(program, addr) {
+    for &caller in super::results::callers(program, addr).iter() {
         let blocks = super::results::body(program, caller)?;
         for block in blocks.iter() {
             for (position, stmt) in block.stmts.iter().enumerate() {

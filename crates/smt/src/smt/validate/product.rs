@@ -290,9 +290,7 @@ impl Application {
         if dead_stores::assumes_unaddressable_saves(self) {
             assumptions.push(dead_stores::UNADDRESSABLE_SAVES);
         }
-        if dead_stores::assumes_unpassed_saves(self) {
-            assumptions.push(dead_stores::UNPASSED_SAVES);
-        }
+        assumptions.extend(dead_stores::assumed_unpassed(self));
         if dead_stores::assumes_meaningless_scratch(self) {
             assumptions.push(dead_stores::MEANINGLESS_SCRATCH);
         }
@@ -861,6 +859,13 @@ const SIZE: usize = 300_000;
 /// keeps and samples follow.
 const LOOKED_AT: usize = 30_000_000;
 
+/// The most pairs of assignments of a block that are shown to meet one at a time, each
+/// with a query and, where they do, a new run of the block.
+const STEPS: usize = 200;
+
+/// The most of them left undecided before the rest are not asked.
+const LEFT: usize = 8;
+
 struct Equations {
     failed: Option<Verdict>,
     checked: Vec<Checked>,
@@ -925,7 +930,7 @@ impl Product {
                     (&candidates, &none),
                     &registers,
                     &Shared::default(),
-                    &left[index],
+                    (&left[index], &BTreeSet::new()),
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -1315,17 +1320,9 @@ impl Product {
                 Some((current, run)) if current == shared => run,
                 _ => self.run(application, index, &shared),
             };
-            let mut assumed = format!(
-                "(and {} {})",
-                conjunction(invariant, &run.assumed),
-                run.facts
-            );
-            // A first block no edge leads back to starts as the function does.
-            if index == 0 && !self.entered_again {
-                let facts = starting(application, &self.registers, &shared, &mut run.script);
-                assumed = format!("(and {assumed} {facts})");
-            }
+            let assumed = self.assumed(application, (index, &shared, invariant), &mut run);
             let mut open = Vec::new();
+            let mut stepped = false;
             for (number, (what, mismatch)) in run.obligations.iter().enumerate() {
                 if failed.is_some() {
                     open.push(number);
@@ -1333,6 +1330,24 @@ impl Product {
                 }
                 let assertion = format!("(and {assumed} {mismatch})");
                 let (query, symbols) = run.script.query(&assertion);
+                // The steps take less than the bounded strategy's limit.
+                let (last, quicker) = strategies.split_last().expect("a strategy");
+                if last.0 == Strategy::Bounded
+                    && !stepped
+                    && quicker.iter().all(|&(strategy, rlimit)| {
+                        matches!(
+                            solver.values(&query, rlimit, strategy, &[]),
+                            Reply::Unknown(_)
+                        )
+                    })
+                {
+                    stepped = true;
+                    let block = (index, &shared, invariant);
+                    if self.proved_in_steps(application, block, solver, strategies) {
+                        open.clear();
+                        break;
+                    }
+                }
                 let reply = ask(solver, &query, &[], true, false);
                 let what = format!("block {:#x}: {what}", before[index].start);
                 failed = match reply {
@@ -1511,6 +1526,17 @@ impl Product {
     }
 
     fn run(&self, application: &Application, index: usize, shared: &Shared) -> Run {
+        self.run_meeting(application, index, shared, &BTreeSet::new())
+    }
+
+    /// The block run with the pairs of assignments `met` holds making one value.
+    fn run_meeting(
+        &self,
+        application: &Application,
+        index: usize,
+        shared: &Shared,
+        met: &BTreeSet<usize>,
+    ) -> Run {
         run(
             application,
             index,
@@ -1518,9 +1544,83 @@ impl Product {
             (&self.candidates, &self.kept),
             &self.registers,
             shared,
-            &self.left[index],
+            (&self.left[index], met),
         )
         .expect("a block that ran once runs again")
+    }
+
+    /// Whether every obligation of the block holds, shown a pair of assignments at a time:
+    /// where both sides assign a place one value, the rewritten side goes on with the
+    /// original's term, so that what both compute from it is one term again. Each step is
+    /// then about the statements between two such places rather than all before it.
+    fn proved_in_steps(
+        &self,
+        application: &Application,
+        (index, shared, invariant): (usize, &Shared, &BTreeSet<usize>),
+        solver: &mut Solver,
+        strategies: &[(Strategy, u64)],
+    ) -> bool {
+        let build = |met: &BTreeSet<usize>| {
+            let mut run = self.run_meeting(application, index, shared, met);
+            let assumed = self.assumed(application, (index, shared, invariant), &mut run);
+            (run, assumed)
+        };
+        let mut met = BTreeSet::new();
+        let (mut run, mut assumed) = build(&met);
+        if run.meetings.len() > STEPS {
+            return false;
+        }
+        let (strategy, rlimit) = strategies[0];
+        let mut left = 0;
+        let mut next = 0;
+        while let Some(meeting) = run.meetings.iter().find(|meeting| meeting.number >= next) {
+            if solver.expired() || solver.horn_settled() {
+                return false;
+            }
+            next = meeting.number + 1;
+            let assertion = format!("(and {assumed} {})", meeting.mismatch);
+            let query = abstraction::shifting(&run.script.query(&assertion).0);
+            match solver.values(&query, rlimit / 10, strategy, &[]) {
+                Reply::Unsat => {
+                    met.insert(meeting.number);
+                    (run, assumed) = build(&met);
+                }
+                Reply::Sat(_) => {}
+                Reply::Unknown(_) => left += 1,
+            }
+            if left > LEFT {
+                return false;
+            }
+        }
+        !met.is_empty()
+            && run.obligations.iter().all(|(_, mismatch)| {
+                let assertion = format!("(and {assumed} {mismatch})");
+                let query = abstraction::shifting(&run.script.query(&assertion).0);
+                strategies.iter().any(|&(strategy, rlimit)| {
+                    !solver.expired()
+                        && matches!(solver.values(&query, rlimit, strategy, &[]), Reply::Unsat)
+                })
+            })
+    }
+
+    /// What `run`, of the block `index`, may assume where the block starts.
+    fn assumed(
+        &self,
+        application: &Application,
+        (index, shared, invariant): (usize, &Shared, &BTreeSet<usize>),
+        run: &mut Run,
+    ) -> String {
+        let assumed = format!(
+            "(and {} {})",
+            conjunction(invariant, &run.assumed),
+            run.facts
+        );
+        // A first block no edge leads back to starts as the function does.
+        if index == 0 && !self.entered_again {
+            let facts = starting(application, &self.registers, shared, &mut run.script);
+            return format!("(and {assumed} {facts})");
+        }
+        assumed
     }
 }
 

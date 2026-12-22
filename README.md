@@ -19,20 +19,16 @@ through its JavaScript API and MCP server.
 
 ```c
 int sum_until_zero(int *p, int n) {
-    int64_t i;
-    int32_t v3;
-    int32_t v4;
-
     if (n <= 0) {
         return 0;
     }
-    v3 = 0;
-    for (i = 0; i < (uint32_t)n; i++) {
-        v4 = p[i];
+    int32_t v3 = 0;
+    for (int64_t i = 0; i < (uint32_t)n; i++) {
+        int32_t v4 = p[i];
         if (v4 == 0) {
             break;
         }
-        v3 += (v4 <= 0 ? 0 : v4);
+        v3 = (uint32_t)v3 + (v4 <= 0 ? 0 : v4);
     }
     return v3;
 }
@@ -55,12 +51,13 @@ int sum_until_zero(int *p, int n) {
 
 WebAssembly modules (wasm32, the core binary format with multiple values, sign extension,
 saturating float-to-int conversion, bulk memory and mutable globals) are read as they are.
-Headerless code, members of static libraries and ZIP files (such as APKs), and UPX-packed files
-are also accepted; see [input](docs/INPUT.md).
+Headerless code, members of static libraries and ZIP files (such as APKs), images of dyld shared
+caches, kernel collections (also inside Image4 files) and UPX-packed files are also accepted; see
+[input](docs/INPUT.md).
 
 ## Installing
 
-vlk needs a stable Rust toolchain with edition 2024 support.
+vlk needs a recent stable Rust toolchain.
 
 ```bash
 cargo install vlk
@@ -125,7 +122,7 @@ Using vlk
 
 - [Command-line guide](docs/USAGE.md): operations, output formats, threads, scripts and the JSON server.
 - [Scripting API](src/script/api/index.md): the JavaScript API used by scripts and MCP.
-- [Input](docs/INPUT.md): headerless code and UPX-packed executables.
+- [Input](docs/INPUT.md): headerless code, archives, dyld shared caches, kernel collections and UPX-packed executables.
 - [Instruction addresses](docs/INSTRUCTION_ADDRESSES.md): mapping printed C lines to instructions.
 - [Saved analysis](docs/ANALYSIS_CACHE.md): the `<binary>.vlk-cache` file.
 - [Program comparison](docs/COMPARISON.md): differences between two versions and copying annotations.

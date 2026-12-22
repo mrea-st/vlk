@@ -23,7 +23,8 @@ its load immediately precedes the call and has one reader. Other calls retain
 their indirect form. Interface types are not inferred from slot numbers alone.
 On x86-32, recovery of an otherwise unknown stdcall argument count covers a
 single call in a single block with complete integer or pointer debug parameter types.
-Other unknown argument counts can prevent decompilation.
+A call whose argument count stays unknown is printed without arguments, under the comment
+`unknown call arguments`.
 
 Referenced IID and CLSID values are matched against generated header constants.
 All sixteen bytes must fit in one file-backed, read-only data section. Results

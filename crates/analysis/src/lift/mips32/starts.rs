@@ -20,6 +20,42 @@ pub(crate) fn direct_transfers(bytes: &[u8], base: u64, variant: Variant) -> Vec
     out
 }
 
+/// The code that loads the address of a function from the global offset table, or calls
+/// an import through its slot there: each with the function, or an import's slot.
+pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64)> {
+    let mut found: Vec<(u64, u64)> = image
+        .outside_calls
+        .iter()
+        .map(|(site, slot)| (*site, *slot))
+        .collect();
+    let Some(global_pointer) = image.global_pointer else {
+        return found;
+    };
+    let variant = Variant::of(image);
+    for section in image.sections.iter().filter(|section| section.executable) {
+        let Some(bytes) = image.read_vaddr(section.vaddr, section.size) else {
+            continue;
+        };
+        for (index, word) in bytes.as_chunks::<4>().0.iter().enumerate() {
+            let Some(instruction) = decode::decode(word, variant) else {
+                continue;
+            };
+            if matches!(instruction.op, Op::Load { .. }) {
+                let slot = global_pointer.wrapping_add(instruction.imm as u64);
+                if image.imports.contains_key(&slot) {
+                    found.push((section.vaddr + index as u64 * 4, slot));
+                } else if let Some(vlk_loader::loader::Pointer::Address(target)) =
+                    image.read_pointer(slot)
+                    && image.functions.contains_key(&target)
+                {
+                    found.push((section.vaddr + index as u64 * 4, target));
+                }
+            }
+        }
+    }
+    found
+}
+
 /// Whether the instruction moves the stack pointer down, as a function
 /// opening its frame does.
 fn opens_frame(instruction: &Instruction) -> bool {

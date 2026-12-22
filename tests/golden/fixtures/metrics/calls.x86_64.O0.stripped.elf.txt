@@ -38,7 +38,7 @@ int32_t sub_201320(uint32_t a0) {
 == 0x201330 -
 -- decompile
 /* vlk pseudo-C: sub_201330 @ 0x201330 */
-int32_t sub_201330(int32_t a0) {
+uint64_t sub_201330(int32_t a0) {
     return (a0 != 0 ? 0x201320 : 0x201310);
 }
 
@@ -46,7 +46,7 @@ int32_t sub_201330(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_201360 @ 0x201360 */
 /* ref: 0x202670 .data.rel.ro */
-int32_t sub_201360(uint32_t a0, int32_t a1) {
+int64_t sub_201360(uint32_t a0, int32_t a1) {
     uint32_t v1 = a0 % 3;
     return ((uint64_t (*)())g_202670[v1])(a1 & 0xffffffff);
 }

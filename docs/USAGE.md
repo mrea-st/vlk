@@ -53,7 +53,9 @@ Universal Mach-O files open the slice for this machine; pick another with `--arc
 file; if mapping fails, it reads the file.
 
 Static libraries and ZIP files (such as Android and iOS packages) open one member, named with
-`--member`. Headerless code, archives and packed executables are described in [input](INPUT.md).
+`--member`, and dyld shared caches one image, named by its install path. For a kernel collection,
+`--member` keeps listings to one entry. These, headerless code and packed executables are described
+in [input](INPUT.md).
 
 ## Saved analysis and annotations
 

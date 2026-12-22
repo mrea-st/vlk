@@ -76,63 +76,48 @@ struct IStream; int32_t (CreateStreamOnHGlobal)(void *, int, struct IStream **);
 -- decompile
 /* vlk pseudo-C: _com_add_ref @ 0x703c1000 */
 uint32_t _com_add_ref(struct IUnknown *object) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)object;
-    return ((int32_t)(((struct IUnknown *)v1)->lpVtbl->AddRef((struct IUnknown *)v1)));
+    struct IUnknown *v1 = object;
+    return v1->lpVtbl->AddRef(v1);
 }
 
 == 0x703c1016 _com_release
 -- decompile
 /* vlk pseudo-C: _com_release @ 0x703c1016 */
 uint32_t _com_release(struct IUnknown *object) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)object;
-    return ((int32_t)(((struct IUnknown *)v1)->lpVtbl->Release((struct IUnknown *)v1)));
+    struct IUnknown *v1 = object;
+    return v1->lpVtbl->Release(v1);
 }
 
 == 0x703c102c _com_query
 -- decompile
 /* vlk pseudo-C: _com_query @ 0x703c102c */
 int32_t _com_query(struct IUnknown *object, struct _GUID *iid, void **result) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)object;
-    int32_t v3 = ((struct IUnknown *)v1)->lpVtbl->QueryInterface((struct IUnknown *)v1, iid, result);
-    return v3;
+    struct IUnknown *v1 = object;
+    return v1->lpVtbl->QueryInterface(v1, iid, result);
 }
 
 == 0x703c1051 _com_read
 -- decompile
 /* vlk pseudo-C: _com_read @ 0x703c1051 */
 int32_t _com_read(struct IStream *stream, void *buffer, uint32_t size, uint32_t *read) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)stream;
-    return ((int32_t)(((struct IStream *)v1)->lpVtbl->Read((struct IStream *)v1, buffer, size, read)));
+    struct IStream *v1 = stream;
+    return v1->lpVtbl->Read(v1, buffer, size, read);
 }
 
 == 0x703c107f _com_write
 -- decompile
 /* vlk pseudo-C: _com_write @ 0x703c107f */
 int32_t _com_write(struct IStream *stream, void *buffer, uint32_t size, uint32_t *written) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)stream;
-    int32_t v3 = ((struct IStream *)v1)->lpVtbl->Write((struct IStream *)v1, buffer, size, written);
-    return v3;
+    struct IStream *v1 = stream;
+    return v1->lpVtbl->Write(v1, buffer, size, written);
 }
 
 == 0x703c10ad _com_type_info_count
 -- decompile
 /* vlk pseudo-C: _com_type_info_count @ 0x703c10ad */
 int32_t _com_type_info_count(struct IDispatch *object, unsigned int *count) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)object;
-    int32_t v3 = ((struct IDispatch *)v1)->lpVtbl->GetTypeInfoCount((struct IDispatch *)v1, count);
-    return v3;
+    struct IDispatch *v1 = object;
+    return v1->lpVtbl->GetTypeInfoCount(v1, count);
 }
 
 == 0x703c10cb _com_create_stream

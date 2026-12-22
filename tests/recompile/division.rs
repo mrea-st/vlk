@@ -710,3 +710,124 @@ fn printed_division_requires_the_complete_arithmetic_identity() {
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
     check_candidates("division_identities", candidates, Mode::Registers, &[]);
 }
+
+/// A division whose dividend is two registers wide: the parameters hold more
+/// than the bits it reads, and a negative quotient stands below the remainder.
+#[test]
+fn printed_wide_divisions_read_and_write_their_own_bits() {
+    use vlk::ir::{Operation, semantics};
+    let values = [
+        0i64,
+        1,
+        2,
+        7,
+        100,
+        127,
+        128,
+        200,
+        255,
+        263,
+        1000,
+        32_767,
+        32_768,
+        65_535,
+        0x7fff_ffff,
+        0x8000_0000,
+        0xffff_ffff,
+        i64::MAX,
+        -1,
+        -2,
+        -7,
+        -100,
+        -128,
+        -129,
+        -263,
+        -32_768,
+        -32_769,
+        -0x8000_0000,
+        i64::MIN,
+    ];
+    let mut candidates = Vec::new();
+    for bits in [8u8, 16, 32, 64] {
+        for signed in [false, true] {
+            for ty in [CType::I64, CType::U64, CType::I32, CType::U32] {
+                let mask = semantics::mask(u32::from(bits));
+                let part = |value: Expr| {
+                    if bits == 64 {
+                        value
+                    } else {
+                        op(BinOp::And, value, constant(mask))
+                    }
+                };
+                // Bits above those of the parameter are not its own.
+                let width = ty.integer().expect("an integer").0 as u8;
+                if width < bits {
+                    continue;
+                }
+                let param = |index| reg(index, width);
+                let high = match bits {
+                    64 if signed => op(BinOp::Sar, param(7), constant(u64::from(width) - 1)),
+                    64 => constant(0),
+                    _ => part(op(BinOp::Shr, param(7), constant(u64::from(bits)))),
+                };
+                let halves = vec![high, part(param(7)), part(param(6))];
+                let divide = |remainder| {
+                    Expr::apply(
+                        Operation::WideDivide {
+                            signed,
+                            remainder,
+                            bits,
+                        },
+                        halves.clone(),
+                    )
+                };
+                let mut results = vec![("quotient", divide(false)), ("remainder", divide(true))];
+                if bits < 64 {
+                    let above = op(BinOp::Shl, divide(true), constant(u64::from(bits)));
+                    results.push(("both", op(BinOp::Or, above, divide(false))));
+                }
+                for (what, value) in results {
+                    let params = [(7, "x"), (6, "y")].map(|(index, name)| Param {
+                        index,
+                        name: name.into(),
+                        ty: ty.clone(),
+                    });
+                    let ir = synthetic_ir(
+                        &format!("wide_{bits}_{signed}_{ty}_{what}").replace(' ', "_"),
+                        params.to_vec(),
+                        CType::U64,
+                        vec![Stmt::Ret { value, at: None }],
+                    );
+                    let inputs = values
+                        .iter()
+                        .flat_map(|x| values.iter().map(move |y| [*x as u64, *y as u64]))
+                        .filter(|[x, y]| {
+                            let own = semantics::mask(u32::from(width));
+                            let (x, y) = (x & own, y & own);
+                            let high = match bits {
+                                64 if signed => {
+                                    (semantics::sign_extend(x, u32::from(width)) >> 63) as u64
+                                }
+                                64 => 0,
+                                _ => x >> bits,
+                            };
+                            !semantics::faults(
+                                Operation::WideDivide {
+                                    signed,
+                                    remainder: false,
+                                    bits,
+                                },
+                                &[high, x, y],
+                            )
+                        })
+                        .map(|pair| pair.to_vec())
+                        .collect::<Vec<_>>();
+                    if !inputs.is_empty() {
+                        candidates.push(printed_candidate(ir, inputs));
+                    }
+                }
+            }
+        }
+    }
+    check_candidates("wide_divisions", candidates, Mode::Registers, &[]);
+}

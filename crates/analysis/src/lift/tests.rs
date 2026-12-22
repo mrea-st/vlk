@@ -734,6 +734,14 @@ fn divisions_take_the_dividend_and_write_the_results_their_width_names() {
             0x1234_5678_9abc_fe57,
         ),
         (
+            // mov ax, -263; mov bh, 3; idiv bh; ret: -87 below -2.
+            "idiv bh with a negative quotient",
+            Isa::X86_64,
+            vec![0x66, 0xb8, 0xf9, 0xfe, 0xb7, 0x03, 0xf6, 0xff, 0xc3],
+            &[(0, 0x1234_5678_9abc_0000)],
+            0x1234_5678_9abc_fea9,
+        ),
+        (
             // cdq; idiv rcx; ret: edx becomes 0xffffffff, leaving a positive
             // 128-bit dividend.
             "cdq before idiv rcx, quotient",

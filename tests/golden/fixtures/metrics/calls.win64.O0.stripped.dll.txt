@@ -48,7 +48,7 @@ int64_t sub_180001020(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001040 @ 0x180001040 */
 /* ref: 0x180002000 .rdata */
-int32_t sub_180001040(uint32_t a0, int32_t a1) {
+int64_t sub_180001040(uint32_t a0, int32_t a1) {
     uint32_t v1 = a0 % 3;
     return ((uint64_t (*)())g_180002000[v1])(a1 & 0xffffffff);
 }

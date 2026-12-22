@@ -1470,6 +1470,9 @@ pub struct FunctionIr {
     /// declares, those of its arguments in floating-point registers.
     pub callee_float_bits:
         std::collections::BTreeMap<u64, (Vec<Option<Precision>>, Option<Precision>)>,
+    /// The calls, by address, that may pass more arguments than is known, each with the
+    /// positions of the parameters it hands on in floating-point registers.
+    pub undecided_calls: std::collections::BTreeMap<u64, Vec<usize>>,
     /// The types the prototypes of the library functions the body calls
     /// give the variables it passes them and those holding their results.
     pub value_types: std::collections::BTreeMap<u16, CType>,
@@ -1531,6 +1534,7 @@ impl FunctionIr {
             listed_callees: Default::default(),
             callee_floats: Default::default(),
             callee_float_bits: Default::default(),
+            undecided_calls: Default::default(),
             value_types: std::collections::BTreeMap::new(),
             variable_registers: std::collections::BTreeMap::new(),
             frame_objects: FrameObjects::default(),

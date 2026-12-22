@@ -77,7 +77,7 @@ fn few_callers(program: &Program, target: u64) -> Vec<u64> {
     if callers.len() > MOST {
         return Vec::new();
     }
-    callers
+    callers.to_vec()
 }
 
 #[cfg(test)]

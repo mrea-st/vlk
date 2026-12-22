@@ -60,6 +60,35 @@ pub(super) fn abstracted_wholly(query: &str) -> Option<String> {
     abstract_query(query, true)
 }
 
+/// `query` with each product by a power of two written as the left shift it is, which the
+/// solver simplifies to the low bits of what is shifted, and those to the low bits of the
+/// terms of a sum.
+pub(super) fn shifting(query: &str) -> String {
+    let mut out = String::with_capacity(query.len());
+    let mut open = Vec::new();
+    for c in query.chars() {
+        if c == '(' {
+            open.push(out.len());
+        }
+        out.push(c);
+        if c == ')'
+            && let Some(start) = open.pop()
+            && let Some(product) = out[start..].strip_prefix("(bvmul ")
+            && let Some((operand, factor)) = product.rsplit_once(" (_ bv")
+            && let Some((value, width)) = factor
+                .strip_suffix("))")
+                .and_then(|factor| factor.split_once(' '))
+            && let Ok(value) = value.parse::<u64>()
+            && value.is_power_of_two()
+            && width.bytes().all(|digit| digit.is_ascii_digit())
+        {
+            let shift = format!("(bvshl {operand} (_ bv{} {width}))", value.trailing_zeros());
+            out.replace_range(start.., &shift);
+        }
+    }
+    out
+}
+
 fn abstract_query(query: &str, every: bool) -> Option<String> {
     if !["(fp.", "(bvmul", "div ", "rem ", "(bvsmod"]
         .iter()

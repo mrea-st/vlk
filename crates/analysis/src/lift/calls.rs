@@ -73,10 +73,10 @@ pub(super) struct Calls {
     loaded: FxHashMap<u16, u64>,
 }
 
-fn slot_word(slot: u64) -> Expr {
+fn slot_word(slot: u64, isa: Isa) -> Expr {
     Expr::Load {
         addr: Box::new(Expr::Const(slot)),
-        width: 4,
+        width: vlk_arch::arch::pointer_bytes(isa),
         signed: false,
     }
 }
@@ -140,14 +140,21 @@ impl Calls {
             } => {
                 if let Some(constant) = value(&self.known, assigned, image, &self.rules) {
                     *assigned = Expr::Const(constant);
-                } else if let Expr::Load { addr, width: 4, .. } = word(assigned)
+                } else if let Expr::Load { addr, width, .. } = word(assigned)
+                    && *width == vlk_arch::arch::pointer_bytes(image.isa)
                     && let Some(address) = value(&self.known, addr, image, &self.rules)
                 {
-                    if let Some(entry) = image.fixed_table_entry(address) {
+                    if *width == 4
+                        && let Some(entry) = image.fixed_table_entry(address)
+                    {
                         *assigned = Expr::Const(entry);
                     } else if image.imports.contains_key(&address) {
-                        *assigned =
-                            Expr::bin(BinOp::And, slot_word(address), Expr::Const(0xffff_ffff));
+                        let slot = slot_word(address, image.isa);
+                        *assigned = if *width == 4 {
+                            Expr::bin(BinOp::And, slot, Expr::Const(0xffff_ffff))
+                        } else {
+                            slot
+                        };
                     }
                 }
             }
@@ -161,7 +168,7 @@ impl Calls {
                 if let Expr::Reg { index, .. } = through
                     && let Some(slot) = self.loaded.get(index)
                 {
-                    *through = slot_word(*slot);
+                    *through = slot_word(*slot, image.isa);
                 }
             }
             _ => {}
@@ -172,10 +179,14 @@ impl Calls {
         match stmt {
             Stmt::Assign { dest, value, .. } => {
                 let slot = match word(value) {
-                    Expr::Load { addr, width: 4, .. } => match addr.as_ref() {
-                        Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
-                        _ => None,
-                    },
+                    Expr::Load { addr, width, .. }
+                        if *width == vlk_arch::arch::pointer_bytes(image.isa) =>
+                    {
+                        match addr.as_ref() {
+                            Expr::Const(slot) if image.imports.contains_key(slot) => Some(*slot),
+                            _ => None,
+                        }
+                    }
                     Expr::Reg { index, .. } => self.loaded.get(index).copied(),
                     _ => None,
                 };
@@ -362,8 +373,9 @@ pub(super) fn count_formats(
     }
     let begins = super::constants::entries(image, blocks, extra_targets, rules);
     let further = |stmt: &Stmt| {
-        matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
-            if counted_by_call(summaries(*target)))
+        matches!(stmt, Stmt::Call { args: None, .. })
+            && crate::lift::called(image, stmt)
+                .is_some_and(|callee| counted_by_call(summaries(callee)))
     };
     let mut leaves_unread = false;
     let holds = blocks
@@ -470,6 +482,7 @@ impl Held {
     /// What each block starts with, where a call to a function that takes further
     /// arguments is not counted yet.
     fn before_further(
+        image: &Image,
         summaries: Summaries<'_>,
         convention: Convention,
         blocks: &[vlk_ir::ir::Block],
@@ -478,8 +491,9 @@ impl Held {
             .iter()
             .flat_map(|block| &block.stmts)
             .any(|stmt| {
-                matches!(stmt, Stmt::Call { target: Some(target), args: None, .. }
-                    if counted_by_call(summaries(*target)))
+                matches!(stmt, Stmt::Call { args: None, .. })
+                    && crate::lift::called(image, stmt)
+                        .is_some_and(|callee| counted_by_call(summaries(callee)))
             })
             .then(|| Self::at_entries(convention, blocks))
     }
@@ -522,10 +536,19 @@ fn counted_by_call(summary: vlk_loader::loader::Summary) -> bool {
 }
 
 /// The registers of the arguments of an import that takes floats at some positions,
-/// in the order of the positions.
+/// in the order of the positions. Under o32 the positions are the words the leading
+/// floats take.
 fn by_position(summary: vlk_loader::loader::Summary, convention: Convention) -> Vec<u16> {
     let (integers, floats) = (convention.arguments(), convention.float_arguments());
     let positions = summary.float_positions;
+    if convention == Convention::O32 {
+        let floats = floats.iter().take(summary.floats.unwrap_or(0));
+        let integers = integers
+            .iter()
+            .take(usize::from(summary.further_from))
+            .skip(positions.trailing_ones() as usize);
+        return floats.chain(integers).copied().collect();
+    }
     let last = (u16::BITS - positions.leading_zeros()) as usize;
     let mut taken = 0;
     (0..last.max(usize::from(summary.further_from)))
@@ -552,7 +575,7 @@ pub(crate) fn count_further_arguments(
     convention: Convention,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    let Some(holds) = Held::before_further(summaries, convention, blocks) else {
+    let Some(holds) = Held::before_further(image, summaries, convention, blocks) else {
         return;
     };
     for (block, mut held) in blocks.iter_mut().zip(holds) {
@@ -688,8 +711,10 @@ fn count_further(
     held: &Held,
     constant: impl Fn(u16) -> Option<u64>,
 ) {
+    let Some(target) = crate::lift::called(image, call) else {
+        return;
+    };
     let Stmt::Call {
-        target: Some(target),
         kind,
         convention,
         args: args @ None,
@@ -700,7 +725,7 @@ fn count_further(
         return;
     };
     let registers = convention.arguments();
-    let summary = summaries(*target);
+    let summary = summaries(target);
     let named = usize::from(summary.further_from);
     if !counted_by_call(summary) || registers.is_empty() {
         return;
@@ -712,11 +737,17 @@ fn count_further(
     };
     // What the calls of an import show is the least it takes; one that sets
     // more tells its own count.
-    if image.functions.get(target).is_some_and(|function| {
-        function
+    let import = match image.functions.get(&target) {
+        Some(function) => function
             .sources
-            .contains(&vlk_loader::loader::NameSource::Plt)
-    }) {
+            .contains(&vlk_loader::loader::NameSource::Plt),
+        None => image.imports.contains_key(&target),
+    };
+    if import {
+        // An ARM call takes its floats from the declaration its import gets.
+        if summary.floats.unwrap_or(0) > convention.float_arguments().len() {
+            return;
+        }
         if summary.float_positions != 0 {
             let passed = by_position(summary, *convention);
             if held.set.iter().all(|register| {
@@ -727,7 +758,14 @@ fn count_further(
                 *args = Some(
                     passed
                         .iter()
-                        .map(|register| Expr::reg(*register, 64))
+                        .map(|register| {
+                            let width = if registers.contains(register) {
+                                vlk_arch::arch::pointer_bytes(image.isa) * 8
+                            } else {
+                                64
+                            };
+                            Expr::reg(*register, width)
+                        })
                         .collect(),
                 );
                 *floats_named = true;

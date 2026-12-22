@@ -50,7 +50,7 @@ int32_t address_branch(uint32_t *a0, int32_t a1) {
 == 0x100102e0 address_call
 -- decompile
 /* vlk pseudo-C: address_call @ 0x100102e0 */
-int32_t address_call(uint64_t a0) {
+int32_t address_call(uint32_t a0) {
     address_effect(a0);
     return a0 + 7;
 }

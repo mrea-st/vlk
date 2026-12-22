@@ -723,6 +723,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if go || image.exception_handlers.is_empty() || function.sources.contains(&NameSource::Plt) {
         drop_unreached(&mut blocks, &landing_pads);
     }
+    super::import_arguments::hand_on(program, &mut blocks);
     let mut signature = recover_signature(image, function, &blocks, &landing_pads);
     // Go's runtime metadata types its arguments.
     if !go {
@@ -815,6 +816,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         listed_callees: Default::default(),
         callee_floats: Default::default(),
         callee_float_bits: Default::default(),
+        undecided_calls: Default::default(),
         value_types: std::collections::BTreeMap::new(),
         variable_registers: std::collections::BTreeMap::new(),
         frame_objects: Default::default(),

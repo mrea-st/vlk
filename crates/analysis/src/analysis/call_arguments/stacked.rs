@@ -52,9 +52,10 @@ pub(super) fn take_shown(
 ) -> FxHashMap<u64, Vec<Expr>> {
     let mut taken = FxHashMap::default();
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        let Some(target) = crate::lift::called(image, stmt) else {
+            continue;
+        };
         let Stmt::Call {
-            target: Some(target),
-            through: None,
             convention,
             args,
             at: Some(at),
@@ -71,7 +72,7 @@ pub(super) fn take_shown(
                         .any(|arg| matches!(arg, Expr::Reg { index, .. } if index == register))
                 })
             });
-        if full && crate::analysis::import_arguments::undeclared(image, *target) {
+        if full && crate::analysis::import_arguments::undeclared(image, target) {
             taken.extend(args.take().map(|args| (*at, args)));
         }
     }

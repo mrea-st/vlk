@@ -1,4 +1,4 @@
-# go_probe_arm64_1_27: elf aarch64 0x86760, 1447 functions, 0 lift failures, 6 unsupported, 81 gotos
+# go_probe_arm64_1_27: elf aarch64 0x86760, 1447 functions, 0 lift failures, 6 unsupported, 82 gotos
 0x11000 224 internal/abi.BoundsDecode pclntab
 0x110e0 128 internal/abi.Kind.String pclntab
 0x11160 192 internal/abi.Name.IsBlank pclntab

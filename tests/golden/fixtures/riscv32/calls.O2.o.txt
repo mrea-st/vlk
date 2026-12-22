@@ -117,7 +117,7 @@ int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, ui
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0xb2 */
 int32_t call_sum9(int32_t a0) {
-    return sum9(a0, 1, 2, 3, square, 5, 6, 7, 8);
+    return sum9(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
 
 == 0xd6 sum_varargs

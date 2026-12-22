@@ -950,14 +950,7 @@ fn parameter_types(
             sp: vlk_arch::arch::stack_pointer(isa),
             exact,
         };
-        loop {
-            let (global, slots) = origins.walk(blocks, &mut |_, _, _, _| {});
-            if global == origins.global && slots == origins.slots {
-                break;
-            }
-            origins.global = global;
-            origins.slots = slots;
-        }
+        origins.settle(blocks);
         origins
     };
     let origins = settle(false);
@@ -1868,14 +1861,7 @@ fn handed_on(
         sp: vlk_arch::arch::stack_pointer(isa),
         exact: true,
     };
-    loop {
-        let (global, slots) = origins.walk(blocks, &mut |_, _, _, _| {});
-        if global == origins.global && slots == origins.slots {
-            break;
-        }
-        origins.global = global;
-        origins.slots = slots;
-    }
+    origins.settle(blocks);
     origins.walk(blocks, &mut |_, _, stmt, origin| {
         let Stmt::Call {
             target: Some(target),
@@ -2017,6 +2003,22 @@ type FoundOrigins = (FxHashMap<u16, u16>, FxHashMap<Expr, Option<u16>>);
 /// before it.
 type OriginVisit<'a> = dyn FnMut(usize, usize, &Stmt, &FxHashMap<u16, u16>) + 'a;
 
+/// Whether `key` has lost the argument it held for the second time, now or
+/// in an earlier round.
+fn lost_twice<K: Clone + Eq + std::hash::Hash>(
+    lost: &mut FxHashMap<K, bool>,
+    key: &K,
+    before: Option<u16>,
+    now: Option<u16>,
+) -> bool {
+    if before.is_some() && now != before {
+        lost.entry(key.clone())
+            .and_modify(|twice| *twice = true)
+            .or_insert(false);
+    }
+    lost.get(key) == Some(&true)
+}
+
 struct Origins {
     sp: u16,
     entry: FxHashMap<u16, u16>,
@@ -2029,6 +2031,35 @@ struct Origins {
 }
 
 impl Origins {
+    /// Walks until the origins agree with what a walk finds.
+    ///
+    /// A walk finds no less from more, so walks that start from nothing only
+    /// add. From the entry block's spills they need not go one way: two
+    /// slots stored from each other can lose and regain their argument in
+    /// turn. What loses it twice stays without, which bounds the changes.
+    fn settle(&mut self, blocks: &[Block]) {
+        let mut lost_registers = FxHashMap::default();
+        let mut lost_slots = FxHashMap::default();
+        loop {
+            let (mut global, mut slots) = self.walk(blocks, &mut |_, _, _, _| {});
+            global.retain(|register, held| {
+                let before = self.global.get(register).copied();
+                !lost_twice(&mut lost_registers, register, before, Some(*held))
+            });
+            for (slot, held) in &mut slots {
+                let before = self.slots.get(slot).copied().flatten();
+                if lost_twice(&mut lost_slots, slot, before, *held) {
+                    *held = None;
+                }
+            }
+            if global == self.global && slots == self.slots {
+                return;
+            }
+            self.global = global;
+            self.slots = slots;
+        }
+    }
+
     fn walk(&self, blocks: &[Block], visit: &mut OriginVisit<'_>) -> FoundOrigins {
         if blocks.is_empty() {
             return (self.global.clone(), FxHashMap::default());

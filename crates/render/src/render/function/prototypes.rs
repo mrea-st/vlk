@@ -39,7 +39,10 @@ pub(super) fn callees(input: &Input<'_>) -> String {
         call_returns.insert(name, ty);
     }
     for (address, ty) in &ir.callee_float_returns {
-        let name = symbols.function_name(*address);
+        let name = match symbols.import_name(address) {
+            Some(name) => sanitize(name),
+            None => symbols.function_name(*address),
+        };
         call_returns.entry(name).or_insert(ty);
     }
     let results: Vec<(String, CType)> = ir

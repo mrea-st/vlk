@@ -48,8 +48,8 @@ int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(v
 int (fsync)(int);
 int (mprotect)(void *, size_t, int);
 int (shutdown)(int, int);
-int32_t call_weak_fn();
 int32_t register_tm_clones();
+int64_t call_weak_fn();
 struct group; int (getgrgid_r)(unsigned int, struct group *, char *, size_t, struct group **);
 uint64_t __gmon_start__();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
@@ -60,7 +60,7 @@ void deregister_tm_clones();
 == 0x6e0 _init
 -- decompile
 /* vlk pseudo-C: _init @ 0x6e0 */
-int32_t _init(void) {
+int64_t _init(void) {
     return call_weak_fn();
 }
 
@@ -131,7 +131,7 @@ int32_t _start(void (*a0)(void), uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: call_weak_fn @ 0x7f4 */
 /* ref: 0x1ffd0 .got */
-int32_t call_weak_fn(void) {
+int64_t call_weak_fn(void) {
     uint64_t v2;
 
     v2 = __gmon_start___1ffd0;

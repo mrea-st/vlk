@@ -56,6 +56,6 @@ unsigned int address_branch(unsigned int *pointer, unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_call @ 0x11304 */
 unsigned int address_call(unsigned int value) {
-    address_effect(value);
+    address_effect((uint64_t)value);
     return value + 7;
 }

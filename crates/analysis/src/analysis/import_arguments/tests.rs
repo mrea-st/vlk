@@ -1,4 +1,4 @@
-use super::{Register, Site, count, positions, results_of, sites_of};
+use super::{Register, Site, arguments, count, positions, results_of, sites_of, undecided};
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
 use vlk_types::types::{CallKind, Convention, Precision};
 
@@ -70,6 +70,10 @@ fn branch(register: u16, target: u64) -> Stmt {
     }
 }
 
+fn image() -> vlk_loader::loader::Image {
+    vlk_loader::loader::Image::from_code(vlk_base::target::Isa::AArch64, 0, Vec::new())
+}
+
 /// Each statement as an instruction of its own.
 fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
     let mut next = 0;
@@ -95,8 +99,8 @@ fn sites(blocks: Vec<Vec<Stmt>>) -> Vec<Site> {
         })
         .collect();
     sites_of(
+        &image(),
         &blocks,
-        vlk_base::target::Isa::AArch64,
         Convention::Aapcs64,
         &std::iter::once(IMPORT).collect(),
     )
@@ -269,6 +273,7 @@ fn floating_point_arguments_count_apart() {
 fn floating_point_arguments_take_the_positions_no_integer_does() {
     let site = |integers: &[usize], floats: &[usize]| Site {
         target: IMPORT,
+        at: None,
         integers: registers(4, integers),
         floats: registers(4, floats),
     };
@@ -285,16 +290,16 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
     }
     // f(double, int, double).
     let mixed = || site(&[1], &[0, 2]);
-    assert_eq!(positions(&[mixed()], Convention::Win64), Some(0b101));
+    assert_eq!(positions(&[mixed()], Convention::Win64), Some((0b101, 3)));
     // The second floating-point register, whatever the position of its argument.
     assert_eq!(
         positions(&[site(&[1], &[0, 1])], Convention::Elfv2),
-        Some(0b101)
+        Some((0b101, 3))
     );
     // f(x, y + 1, 3.0) with x in place already, beside a call that sets all three.
     for convention in [Convention::Win64, Convention::Elfv2] {
         let sites = [site(&[], &[1, 2]), site(&[], &[0, 1, 2])];
-        assert_eq!(positions(&sites, convention), Some(0b111));
+        assert_eq!(positions(&sites, convention), Some((0b111, 3)));
     }
     // A variadic call passes a float in both registers of its position.
     assert_eq!(positions(&[site(&[0, 1], &[1])], Convention::Win64), None);
@@ -304,7 +309,7 @@ fn floating_point_arguments_take_the_positions_no_integer_does() {
     );
     assert_eq!(
         positions(&[mixed(), site(&[], &[])], Convention::Win64),
-        Some(0b101)
+        Some((0b101, 3))
     );
 }
 
@@ -325,7 +330,7 @@ fn a_float_used_right_after_the_call_is_its_result() {
             start: 0x1000,
             stmts,
         };
-        results_of(&[block], slot, &std::iter::once(IMPORT).collect())
+        results_of(&image(), &[block], slot, &std::iter::once(IMPORT).collect())
     };
     let found = vec![(IMPORT, Precision::Double)];
     assert_eq!(results(vec![call(IMPORT), sum(slot), ret()]), found);
@@ -402,4 +407,113 @@ fn a_register_also_kept_in_the_frame_counts_as_the_other_calls_show() {
         ]])[1],
         Register::Held
     );
+}
+
+fn site(integers: [Register; 4], floats: [Register; 3]) -> Site {
+    Site {
+        target: IMPORT,
+        at: None,
+        integers: integers.to_vec(),
+        floats: floats.to_vec(),
+    }
+}
+
+#[test]
+fn a_parameter_handed_on_is_passed_before_a_later_argument_and_open_after_the_last() {
+    use Register::{Handed, Held, Lost, Set};
+    let open = |sites: &[Site], convention| {
+        let summary = arguments(sites, convention);
+        let floats = convention.float_arguments();
+        undecided(&sites[0], sites, &summary, convention, floats).map(|call| call.known)
+    };
+    // f(x, k, 2.0) in a function of x and k.
+    let call = site([Handed, Held, Held, Held], [Handed, Set, Held]);
+    let sites = [call.clone()];
+    assert_eq!(arguments(&sites, Convention::SysV).floats, Some(2));
+    assert_eq!(open(&sites, Convention::SysV), Some(2));
+    // Another call sets the integer, or leaves its register changed.
+    let sets = site([Set, Held, Held, Held], [Set, Set, Held]);
+    let sites = [call.clone(), sets];
+    assert_eq!(arguments(&sites, Convention::SysV).further_from, 1);
+    assert_eq!(open(&sites, Convention::SysV), None);
+    let lost = site([Lost; 4], [Set, Set, Lost]);
+    assert_eq!(open(&[call, lost], Convention::SysV), None);
+    // Of a position, the register that holds the parameter passes it.
+    let call = site([Held, Handed, Held, Held], [Handed, Held, Set]);
+    assert_eq!(
+        positions(std::slice::from_ref(&call), Convention::Win64),
+        Some((0b101, 3))
+    );
+    assert_eq!(open(&[call], Convention::Win64), None);
+    // Under the PowerPC ELF v2 ABI a float may come before or after it, unless another
+    // call sets all three.
+    let call = site([Held, Handed, Held, Held], [Handed, Set, Held]);
+    assert_eq!(
+        open(std::slice::from_ref(&call), Convention::Elfv2),
+        Some(2)
+    );
+    let sets = site([Held, Set, Held, Held], [Set, Set, Held]);
+    let sites = [call, sets];
+    assert_eq!(positions(&sites, Convention::Elfv2), Some((0b101, 3)));
+    assert_eq!(open(&sites, Convention::Elfv2), None);
+    // A call that sets one more settles what a parameter in place is.
+    let one = site([Set, Handed, Held, Held], [Held; 3]);
+    let two = site([Set, Set, Held, Held], [Held; 3]);
+    let sites = [one.clone(), two];
+    assert_eq!(arguments(&sites, Convention::SysV).further_from, 2);
+    assert_eq!(open(&sites, Convention::SysV), None);
+    assert_eq!(open(&[one], Convention::SysV), Some(1));
+}
+
+#[test]
+fn an_open_call_hands_on_the_parameters_up_to_the_first_other_register() {
+    use Register::{Handed, Held, Lost, Set};
+    let handed = |sites: &[Site], convention: Convention| {
+        let summary = arguments(sites, convention);
+        let floats = convention.float_arguments();
+        undecided(&sites[0], sites, &summary, convention, floats)
+            .map(|call| (call.known, call.handed))
+    };
+    let (integers, floats) = (
+        Convention::SysV.arguments(),
+        Convention::SysV.float_arguments(),
+    );
+    let call = site([Set, Handed, Handed, Held], [Handed, Held, Handed]);
+    let expected = vec![integers[1], integers[2], floats[0]];
+    assert_eq!(
+        handed(std::slice::from_ref(&call), Convention::SysV),
+        Some((1, expected))
+    );
+    // Another call leaves the third register changed, so it passes nothing.
+    let lost = site([Held, Held, Lost, Held], [Held; 3]);
+    let expected = vec![integers[1], floats[0]];
+    assert_eq!(handed(&[call, lost], Convention::SysV), Some((1, expected)));
+    // Of a position, the register that holds the parameter.
+    let call = site([Handed, Held, Handed, Held], [Held, Handed, Held]);
+    let expected = vec![
+        Convention::Win64.arguments()[0],
+        Convention::Win64.float_arguments()[1],
+        Convention::Win64.arguments()[2],
+    ];
+    assert_eq!(handed(&[call], Convention::Win64), Some((0, expected)));
+}
+
+#[test]
+fn leading_floats_of_o32_take_the_words_of_the_integer_registers() {
+    use Register::{Held, Set};
+    let shown = |integers, floats| {
+        let summary = arguments(&[site(integers, floats)], Convention::O32);
+        (
+            summary.floats,
+            summary.float_positions,
+            summary.further_from,
+        )
+    };
+    // f(double, int), f(float, int), f(double, double) and f(int, int).
+    let integers = [Held, Held, Set, Held];
+    assert_eq!(shown(integers, [Set, Held, Held]), (Some(1), 0b11, 3));
+    let integers = [Held, Set, Held, Held];
+    assert_eq!(shown(integers, [Set, Held, Held]), (Some(1), 0b1, 2));
+    assert_eq!(shown([Held; 4], [Set, Set, Held]), (Some(2), 0b11, 0));
+    assert_eq!(shown([Set, Set, Held, Held], [Held; 3]), (None, 0, 2));
 }

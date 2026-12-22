@@ -167,7 +167,7 @@ int32_t rect_scaled(int32_t a0, int32_t a1, int32_t a2) {
 /* vlk pseudo-C: any_area(Shape const*) @ 0x210514 */
 struct vlk_area_slot_2_vtable { uint64_t slots[2]; uint64_t (*area)(); };
 struct vlk_area_slot_2_object { struct vlk_area_slot_2_vtable *vtable; };
-int32_t any_area(uint64_t *a0) {
+int64_t any_area(uint64_t *a0) {
     return ((struct vlk_area_slot_2_object *)(a0))->vtable->area(a0); /* vtable slot 2: Square__area, Rect__area */
 }
 
@@ -176,7 +176,7 @@ int32_t any_area(uint64_t *a0) {
 /* vlk pseudo-C: any_scaled(Shape const*, int) @ 0x210520 */
 struct vlk_scaled_slot_3_vtable { uint64_t slots[3]; uint64_t (*scaled)(); };
 struct vlk_scaled_slot_3_object { struct vlk_scaled_slot_3_vtable *vtable; };
-int32_t any_scaled(uint64_t *a0, int64_t a1) {
+int64_t any_scaled(uint64_t *a0, int64_t a1) {
     return ((struct vlk_scaled_slot_3_object *)(a0))->vtable->scaled(a0, a1); /* vtable slot 3: Shape__scaled, Rect__scaled */
 }
 

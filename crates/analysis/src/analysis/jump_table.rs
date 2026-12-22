@@ -149,33 +149,15 @@ pub(crate) fn bound(block: &Block) -> Option<Bound> {
     };
     let limit = &limit;
     let cond = &cond;
-    // The bounds check may test `x - k`; folding `k` into the case values
-    // lets the switch read `x` with the source's own case values.
-    let resolved = cancel(resolved);
-    let checked = unwrap_mask(&resolved);
     let bits = match vlk_ir::ir::semantics::width(&resolved) {
         0 => 64,
         bits => bits.min(64),
     };
-    let (minimum, switch_base) = match checked {
-        Expr::Bin {
-            op: BinOp::Sub,
-            lhs: value,
-            rhs: offset,
-        } => match constant(offset) {
-            Some(offset) => (lowest_case(Adjustment::Sub(offset)), (**value).clone()),
-            None => (0, checked.clone()),
-        },
-        Expr::Bin {
-            op: BinOp::Add,
-            lhs: value,
-            rhs: offset,
-        } => match constant(offset) {
-            Some(offset) => (lowest_case(Adjustment::Add(offset)), (**value).clone()),
-            None => (0, checked.clone()),
-        },
-        _ => (0, checked.clone()),
-    };
+    // The bounds check may test `x - k`; folding `k` into the case values
+    // lets the switch read `x` with the source's own case values.
+    let (switch_base, offset) = without_offset(&resolved, bits);
+    let minimum = lowest_case(offset, bits);
+    let switch_base = switch_base.clone();
     // A count that does not fit stays a recognized check with no cases, so
     // the table is rejected rather than sized by scanning.
     let inclusive = *cond == vlk_ir::ir::Cond::Hi;
@@ -185,6 +167,7 @@ pub(crate) fn bound(block: &Block) -> Option<Bound> {
         default: Option::Some(*target),
         minimum,
         switch_base,
+        bits,
     })
 }
 
@@ -193,22 +176,30 @@ pub(crate) struct Bound {
     default: Option<u64>,
     minimum: i64,
     switch_base: Expr,
+    /// The width the check compares at, which the cases name values of.
+    bits: u32,
 }
 
-#[derive(Clone, Copy)]
-enum Adjustment {
-    Sub(u64),
-    Add(u64),
-}
-
-/// The switch value of case 0. Cases name values of the 64-bit expressions
-/// the switch reads, so they wrap at 64 bits like the IR's arithmetic; a
-/// check at a narrower width names them modulo its width.
-fn lowest_case(adjustment: Adjustment) -> i64 {
-    match adjustment {
-        Adjustment::Sub(offset) => offset as i64,
-        Adjustment::Add(offset) => (offset as i64).wrapping_neg(),
+/// `expr` as a value and the constant added to it, equal modulo `bits`.
+fn without_offset(mut expr: &Expr, bits: u32) -> (&Expr, u64) {
+    let mut offset = 0u64;
+    while let Expr::Bin { op, lhs, rhs } = expr
+        && let Some(value) = constant(rhs)
+    {
+        offset = match op {
+            BinOp::Add => offset.wrapping_add(value),
+            BinOp::Sub => offset.wrapping_sub(value),
+            BinOp::And if value & mask(bits) == mask(bits) => offset,
+            _ => break,
+        };
+        expr = lhs;
     }
+    (expr, offset & mask(bits))
+}
+
+/// The value the check at `bits` lets through as entry 0 when it adds `offset`.
+fn lowest_case(offset: u64, bits: u32) -> i64 {
+    (offset.wrapping_neg() & mask(bits)) as i64
 }
 
 /// The number of values an unsigned check lets through to the table, when
@@ -225,8 +216,41 @@ fn case_count(inclusive: bool, limit: u64) -> Option<i64> {
     }
 }
 
-fn case_value(minimum: i64, position: i64) -> i64 {
-    minimum.wrapping_add(position)
+/// The switch reads a zero-extended value of `bits`, so its cases are such values.
+fn case_value(minimum: i64, position: i64, bits: u32) -> i64 {
+    (minimum.wrapping_add(position) as u64 & mask(bits)) as i64
+}
+
+/// Gives the 32-bit addresses `expr` reads the signed displacement that the
+/// rest of the code reaches the same frame slot with.
+fn signed_displacements(expr: &mut Expr) {
+    if let Expr::Load { addr, .. } = expr
+        && let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+        } = addr.as_mut()
+        && matches!(**rhs, Expr::Const(0xffff_ffff))
+        && let Expr::Bin {
+            op: BinOp::Add,
+            rhs: displacement,
+            ..
+        } = lhs.as_mut()
+        && let Expr::Const(value) = displacement.as_mut()
+    {
+        *value = vlk_ir::ir::semantics::sign_extend(*value, 32) as u64;
+    }
+    for child in vlk_ir::ir::visit::children_mut(expr) {
+        signed_displacements(child);
+    }
+}
+
+fn low_bits(expr: Expr, bits: u32) -> Expr {
+    if largest(&expr) <= mask(bits) {
+        expr
+    } else {
+        Expr::bin(BinOp::And, expr, Expr::Const(mask(bits)))
+    }
 }
 
 fn entry_address(table: u64, position: u64, entry_bytes: u64) -> Option<u64> {
@@ -801,12 +825,13 @@ fn recognize(
             estimated: false,
         });
     }
-    let (count, default, minimum, switch_base, estimated) = match bound {
+    let (count, default, minimum, switch_base, bits, estimated) = match bound {
         Some(bound) => (
             bound.count,
             bound.default,
             bound.minimum,
             bound.switch_base,
+            bound.bits,
             false,
         ),
         // A masked or bounded index takes every value up to its largest unless the table
@@ -824,6 +849,7 @@ fn recognize(
                 None,
                 0,
                 index.clone(),
+                64,
                 unchecked <= largest as usize,
             )
         }
@@ -832,7 +858,7 @@ fn recognize(
             if count < 2 {
                 return None;
             }
-            (count as i64, None, 0, index.clone(), true)
+            (count as i64, None, 0, index.clone(), 64, true)
         }
     };
     if count <= 0 || count > 4096 {
@@ -855,18 +881,22 @@ fn recognize(
         let Some(case) = table.read_case(image, position as u64) else {
             return None;
         };
-        cases.push((case_value(minimum, position), case));
+        cases.push((case_value(minimum, position, bits), case));
     }
 
     // The value the bounds check tested, while its registers still hold it; otherwise
     // the table's index moved back to the values the cases name.
-    let index = if minimum == 0 {
+    let mut index = if minimum == 0 {
         index
     } else if base_still_held {
-        switch_base
+        low_bits(switch_base, bits)
     } else {
-        Expr::bin(BinOp::Add, index, Expr::Const(minimum as u64))
+        low_bits(
+            Expr::bin(BinOp::Add, index, Expr::Const(minimum as u64)),
+            bits,
+        )
     };
+    signed_displacements(&mut index);
     Some(Recovered {
         block_start: block.start,
         index,
@@ -1070,24 +1100,6 @@ fn join_sums(expr: Expr) -> Expr {
     }
 }
 
-fn cancel(expr: Expr) -> Expr {
-    if let Expr::Bin { op, lhs, rhs } = &expr
-        && let Expr::Bin {
-            op: inner_op,
-            lhs: value,
-            rhs: inner_rhs,
-        } = lhs.as_ref()
-        && inner_rhs == rhs
-        && matches!(
-            (op, inner_op),
-            (BinOp::Add, BinOp::Sub) | (BinOp::Sub, BinOp::Add)
-        )
-    {
-        return value.as_ref().clone();
-    }
-    expr
-}
-
 pub(crate) fn resolve(expr: &Expr, environment: &rustc_hash::FxHashMap<u16, Expr>) -> Expr {
     match expr {
         Expr::Reg { index, .. } => match environment.get(index) {
@@ -1233,12 +1245,12 @@ fn table_pattern(expr: &Expr) -> Option<(u64, u64, Expr, i64, Entry)> {
         }
         expr => expr,
     };
+    // RISC-V reads one with its sign, which an address the image holds lacks.
     if let Expr::Load {
         addr,
-        width,
-        signed,
+        width: width @ (4 | 8),
+        ..
     } = expr
-        && (*width == 8 || (*width == 4 && !signed))
     {
         let address = match addr.as_ref() {
             Expr::Bin {
@@ -1509,13 +1521,13 @@ mod proofs {
         } else {
             vlk_ir::ir::Cond::Cs
         };
-        let (adjustment, checked) = if subtract {
-            (Adjustment::Sub(offset), value.wrapping_sub(offset))
+        let offset = if subtract {
+            offset.wrapping_neg()
         } else {
-            (Adjustment::Add(offset), value.wrapping_add(offset))
+            offset
         };
-        let checked = checked & mask(bits);
-        let minimum = lowest_case(adjustment);
+        let checked = value.wrapping_add(offset) & mask(bits);
+        let minimum = lowest_case(offset, bits);
         let Some(count) = case_count(inclusive, limit & mask(bits)) else {
             assert!(
                 limit & mask(bits) > i64::MAX as u64
@@ -1526,11 +1538,7 @@ mod proofs {
         let passes = !vlk_ir::ir::semantics::holds(cond, checked, limit, bits);
         assert_eq!(passes, (checked as i64) < count && checked < 1 << 63);
         if passes {
-            let case = case_value(minimum, checked as i64) as u64;
-            assert_eq!(case & mask(bits), value);
-            if bits == 64 {
-                assert_eq!(case, value);
-            }
+            assert_eq!(case_value(minimum, checked as i64, bits) as u64, value);
             kani::cover!(
                 bits == 32 && offset > 0xffff_0000,
                 "a 32-bit negative constant"

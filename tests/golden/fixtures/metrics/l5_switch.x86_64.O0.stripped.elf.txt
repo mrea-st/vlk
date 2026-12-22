@@ -46,55 +46,55 @@ void sub_2016d0();
 /* ref: 0x200158 .rodata */
 /* ref: 0x202760 .bss */
 int32_t sub_201400(int32_t a0) {
-    uint64_t v1 = (uint32_t)a0 - 10;
+    uint32_t v1 = (uint32_t)a0 - 10;
     if (v1 <= 15) {
-        switch (v1 - 15) {
-        case -15:
+        switch (v1 + 10) {
+        case 10:
             sub_2014f0();
             return g_202760;
-        case -14:
+        case 11:
             sub_201510();
             return g_202760;
-        case -13:
+        case 12:
             sub_201530();
             return g_202760;
-        case -12:
+        case 13:
             sub_201550();
             return g_202760;
-        case -11:
+        case 14:
             sub_201570();
             return g_202760;
-        case -10:
+        case 15:
             sub_201590();
             return g_202760;
-        case -9:
+        case 16:
             sub_2015b0();
             return g_202760;
-        case -8:
+        case 17:
             sub_2015d0();
             return g_202760;
-        case -7:
+        case 18:
             sub_2015f0();
             return g_202760;
-        case -6:
+        case 19:
             sub_201610();
             return g_202760;
-        case -5:
+        case 20:
             sub_201630();
             return g_202760;
-        case -4:
+        case 21:
             sub_201650();
             return g_202760;
-        case -3:
+        case 22:
             sub_201670();
             return g_202760;
-        case -2:
+        case 23:
             sub_201690();
             return g_202760;
-        case -1:
+        case 24:
             sub_2016b0();
             return g_202760;
-        case 0:
+        case 25:
             sub_2016d0();
             return g_202760;
         default:

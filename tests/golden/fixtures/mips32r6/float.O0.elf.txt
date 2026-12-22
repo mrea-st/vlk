@@ -39,8 +39,8 @@ double average(double *values, int n) {
 == 0x20220 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x20220 */
-float lerp(float a, float b, uint32_t t) {
-    return (b - a) * ((union { uint32_t bits; float value; }){ .bits = t }).value + a;
+float lerp(float a, float b, float t) {
+    return (b - a) * t + a;
 }
 
 == 0x2026c truncate_to_int

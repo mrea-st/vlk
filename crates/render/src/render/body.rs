@@ -7,8 +7,21 @@ use super::{
 
 /// The `case` labels for `values`: a run of three or more consecutive values
 /// reads as one range, `case 2 ... 9`.
-pub(super) fn case_labels(values: &[i64], signed: bool) -> Vec<String> {
-    let mut sorted = values.to_vec();
+/// The labels of a switch whose index C reads as `ty`: a value with the top
+/// bit of that type set is written as the negative number it converts from.
+pub(super) fn case_labels(values: &[i64], ty: super::int::Int) -> Vec<String> {
+    let signed = ty.signed;
+    let mask = vlk_ir::ir::semantics::mask(ty.bits);
+    let mut sorted: Vec<i64> = values
+        .iter()
+        .map(|&value| {
+            if (signed || ty.bits == 32) && value as u64 & mask == value as u64 {
+                vlk_ir::ir::semantics::sign_extend(value as u64, ty.bits) as i64
+            } else {
+                value
+            }
+        })
+        .collect();
     sorted.sort_unstable();
     let mut labels = Vec::new();
     let mut start = 0;
@@ -698,7 +711,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut String, ctx: &Ctx
             out.push_str(&format!("switch ({}) {{\n", printed.text));
             super::addresses::append(out, *at, ctx.symbols.addresses);
             for (values, body) in arms {
-                for label in case_labels(values, printed.ty.signed) {
+                for label in case_labels(values, printed.ty) {
                     indent(depth, out);
                     out.push_str(&format!("{label}:\n"));
                 }

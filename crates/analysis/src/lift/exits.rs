@@ -63,13 +63,17 @@ pub(super) fn resolve_exits(
         if let Some(pc) = ends.get(&block.start) {
             // The unwind table speaks for this function's own code and the
             // fragments split off it, not for code it continues in elsewhere.
-            let at_entry = Some(*pc)
-                .filter(|pc| {
-                    (function..function.saturating_add(extent)).contains(pc)
-                        || image.fragment_at(*pc).is_some()
-                })
-                .and_then(|pc| image.stack_at_entry(pc))
-                .or(heights[index].map(|height| height == 0));
+            // A table may leave out that the epilogue takes the frame down.
+            let height = heights[index].map(|height| height == 0);
+            let at_entry = height.filter(|at_entry| *at_entry).or_else(|| {
+                Some(*pc)
+                    .filter(|pc| {
+                        (function..function.saturating_add(extent)).contains(pc)
+                            || image.fragment_at(*pc).is_some()
+                    })
+                    .and_then(|pc| image.stack_at_entry(pc))
+                    .or(height)
+            });
             if let Leaving::Continues(start, size) = leaving(image, function, target, at_entry) {
                 continued_code.insert(start, size);
             }

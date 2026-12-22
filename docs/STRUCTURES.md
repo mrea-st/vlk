@@ -65,19 +65,20 @@ structure's field, gets a structure of its own unless the code steps it. On a 32
 target, where addresses are computed to wrap at 32 bits, a field's address is read without
 the wrap, since an object never wraps around the address space.
 
-Fields are named after their hexadecimal offset, such as `f_c`. A tag describes the whole
-access layout and stride, not a guessed class name; identical declarations are shared in
-the C prelude. Members are unsigned unless a load extends the sign or the variables a
-field is loaded into are only compared, divided or extended as signed numbers. An 8-byte
-field whose value the code indexes, passes for a pointer parameter or keeps in a pointer
-variable, and to which only pointers are stored, is a pointer to what is read there, which
-can be another recovered structure. A structure shared over several functions takes that
-type from all of them, and a function that reads the field as something else casts it.
-Overlapping accesses that fit one aligned cell can print as a union. None of these are
-claims about the source declaration. Loop pointers into an array are written relative to
-the element start, so loads and stores use field syntax, unless partial register accesses
-or a read before definition prevent it. Unused fields, nested source types and unaccessed
-trailing bytes are not inferred.
+Fields are named after their hexadecimal offset, such as `f_c`. A tag describes the whole access
+layout and stride, not a guessed class name; identical declarations are shared in the C prelude. A
+pointer member of a 32-bit target is declared as `uint32_t` with its type in a comment, and a
+structure the host's C compiler would lay out otherwise is declared packed, so that the offsets hold
+where pointers have 64 bits. Members are unsigned unless a load extends the sign or the variables a
+field is loaded into are only compared, divided or extended as signed numbers. A field as wide as a
+pointer whose value the code indexes, passes for a pointer parameter or keeps in a pointer variable,
+and to which only pointers are stored, is a pointer to what is read there, which can be another
+recovered structure. A structure shared over several functions takes that type from all of them, and
+a function that reads the field as something else casts it. Overlapping accesses that fit one
+aligned cell can print as a union. None of these are claims about the source declaration. Loop
+pointers into an array are written relative to the element start, so loads and stores use field
+syntax, unless partial register accesses or a read before definition prevent it. Unused fields,
+nested source types and unaccessed trailing bytes are not inferred.
 
 ## Accuracy measurement
 

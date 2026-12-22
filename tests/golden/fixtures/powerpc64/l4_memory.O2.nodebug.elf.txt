@@ -32,14 +32,14 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x10010260 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x10010260 */
-int64_t point_dot(struct S1 *a0, struct S2 *a1) {
-    return (int32_t)((uint32_t)a1->f_4 * (int32_t)a0->f_4 + (uint32_t)(int32_t)a1->f_0 * (int32_t)a0->f_0);
+int32_t point_dot(struct S1 *a0, struct S2 *a1) {
+    return (uint32_t)a1->f_4 * (int32_t)a0->f_4 + (uint32_t)(int32_t)a1->f_0 * (int32_t)a0->f_0;
 }
 
 == 0x10010290 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x10010290 */
-int64_t array_sum(uint64_t a0, int32_t a1) {
+int32_t array_sum(uint64_t a0, int32_t a1) {
     int32_t v2;
     uint64_t v3;
 

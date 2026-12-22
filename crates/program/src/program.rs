@@ -21,6 +21,8 @@ pub struct Program {
     /// The direct calls and jumps the code makes, by target: the address of
     /// each instruction. Built on first use.
     pub branches_to: std::sync::OnceLock<FxHashMap<u64, Vec<u64>>>,
+    /// The functions `branches_to` lies in for each target, filled on demand.
+    pub callers: std::sync::RwLock<FxHashMap<u64, Arc<[u64]>>>,
     /// The addresses the code computes relative to the program counter, as
     /// where a table begins. Built on first use.
     pub addressed: std::sync::OnceLock<rustc_hash::FxHashSet<u64>>,
@@ -46,9 +48,27 @@ pub struct Program {
     /// The table each function leaves at the start of the object its first
     /// argument points to, as a constructor does, filled on demand.
     pub installs: std::sync::Mutex<FxHashMap<u64, Option<u64>>>,
-    /// What the calls of each import that nothing declares show of its
-    /// arguments and of its result. Built on first use.
-    pub import_arguments: std::sync::OnceLock<FxHashMap<u64, Summary>>,
+    /// Built on first use.
+    pub import_arguments: std::sync::OnceLock<ImportArguments>,
+}
+
+/// What the calls of the imports that nothing declares show, by the address of the
+/// import's linkage stub or else of the slot that holds its address.
+#[derive(Debug, Default)]
+pub struct ImportArguments {
+    /// The arguments each import takes, and its result.
+    pub shown: FxHashMap<u64, Summary>,
+    /// The calls, by address, whose next argument register may be one more argument.
+    pub undecided: FxHashMap<u64, Undecided>,
+}
+
+/// A call that may pass more than it is known to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Undecided {
+    pub known: usize,
+    /// The argument registers after the known ones that still hold parameters of the
+    /// calling function.
+    pub handed: Vec<u16>,
 }
 
 impl Program {
@@ -60,6 +80,7 @@ impl Program {
             parameter_kinds: Default::default(),
             unkinded: Default::default(),
             branches_to: Default::default(),
+            callers: Default::default(),
             addressed: Default::default(),
             float_readers: Default::default(),
             result_reads: Default::default(),
@@ -80,11 +101,14 @@ type Lifted = Result<Arc<Vec<Block>>, LiftError>;
 /// the same is the lift made again.
 #[derive(Debug, Default)]
 pub struct Lifts {
-    kept: Mutex<FxHashMap<LiftKey, Vec<Arc<CachedLift>>>>,
+    kept: Mutex<FxHashMap<u64, KeptLifts>>,
     bodies: Mutex<FxHashMap<u64, Arc<Body>>>,
 }
 
-type LiftKey = (u64, u64, Vec<u64>);
+/// The size of the function and the block starts asked for.
+type LiftKey = (u64, Vec<u64>);
+
+type KeptLifts = FxHashMap<LiftKey, Vec<Arc<CachedLift>>>;
 
 #[derive(Debug)]
 struct CachedLift {
@@ -106,10 +130,10 @@ pub struct Body {
 /// with them.
 pub const KEPT_LIFTS: usize = 3;
 
-fn key(addr: u64, size: u64, targets: &FxHashSet<u64>) -> LiftKey {
+fn key(size: u64, targets: &FxHashSet<u64>) -> LiftKey {
     let mut targets: Vec<_> = targets.iter().copied().collect();
     targets.sort_unstable();
-    (addr, size, targets)
+    (size, targets)
 }
 
 impl Lifts {
@@ -127,7 +151,8 @@ impl Lifts {
             .kept
             .lock()
             .expect("lifts lock")
-            .get(&key(addr, size, targets))
+            .get(&addr)
+            .and_then(|kept| kept.get(&key(size, targets)))
             .cloned()
             .unwrap_or_default();
         kept.iter()
@@ -151,7 +176,11 @@ impl Lifts {
         blocks: Lifted,
     ) -> Lifted {
         let mut lifts = self.kept.lock().expect("lifts lock");
-        let kept = lifts.entry(key(addr, size, targets)).or_default();
+        let kept = lifts
+            .entry(addr)
+            .or_default()
+            .entry(key(size, targets))
+            .or_default();
         if let Some(lift) = kept.iter().find(|lift| lift.answers == answers) {
             return lift.blocks.clone();
         }
@@ -174,27 +203,27 @@ impl Lifts {
     /// asks for one again lifts again.
     pub fn forget_summarized(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
         let mut lifts = self.kept.lock().expect("lifts lock");
-        if let Some(kept) = lifts.get_mut(&key(addr, size, targets)) {
+        if let Some(kept) = lifts
+            .get_mut(&addr)
+            .and_then(|kept| kept.get_mut(&key(size, targets)))
+        {
             kept.retain(|lift| lift.without_summaries);
         }
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
     pub fn forget(&self, addr: u64, size: u64, targets: &FxHashSet<u64>) {
-        self.kept
-            .lock()
-            .expect("lifts lock")
-            .remove(&key(addr, size, targets));
+        if let Some(kept) = self.kept.lock().expect("lifts lock").get_mut(&addr) {
+            kept.remove(&key(size, targets));
+        }
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
     /// Drops every lift of one function, whatever block starts it was asked
     /// for, and its body.
     pub fn forget_function(&self, addr: u64) {
-        self.kept
-            .lock()
-            .expect("lifts lock")
-            .retain(|(lifted, _, _), _| *lifted != addr);
+        let forgotten = self.kept.lock().expect("lifts lock").remove(&addr);
+        drop(forgotten);
         self.bodies.lock().expect("bodies lock").remove(&addr);
     }
 
@@ -220,7 +249,12 @@ impl Lifts {
 
     pub fn most_kept(&self) -> usize {
         let lifts = self.kept.lock().expect("lifts lock");
-        lifts.values().map(Vec::len).max().unwrap_or(0)
+        lifts
+            .values()
+            .flat_map(FxHashMap::values)
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
     }
 }
 

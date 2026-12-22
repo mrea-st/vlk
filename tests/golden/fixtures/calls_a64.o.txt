@@ -66,7 +66,7 @@ int32_t square(uint32_t a0) {
 == 0x10 pick_op
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x10 */
-int32_t pick_op(int32_t a0) {
+uint64_t pick_op(int32_t a0) {
     return (a0 == 0 ? 0 : (uintptr_t)square);
 }
 
@@ -74,7 +74,7 @@ int32_t pick_op(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x2c */
 /* ref: 0x290 .data.rel.ro */
-int32_t apply_table(uint32_t a0, int32_t a1) {
+int64_t apply_table(uint32_t a0, int32_t a1) {
     return ((uint64_t (*)())(table[a0 % 3]))(a1 & 0xffffffff);
 }
 -- references

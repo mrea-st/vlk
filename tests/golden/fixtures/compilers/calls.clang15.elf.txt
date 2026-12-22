@@ -184,8 +184,8 @@ int factorial(int n) {
                 struct vlk_vector vector_22 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_20.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_20.high.u64) };
                 uint64_t v148 = (vector.high.u64 & 0xffffffff) * (vector_18.high.u64 & 0xffffffff);
                 uint64_t v149 = (vector.low.u64 * vector_18.low.u64) & 0xffffffff | v148 << 32;
-                struct vlk_vector vector_23 = { .low.u32 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u64 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
-                uint64_t v152 = vector_23.low.u32 | vector_23.high.u64 << 32;
+                struct vlk_vector vector_23 = { .low.u64 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u64 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
+                uint64_t v152 = vector_23.low.u64 & 0xffffffff | vector_23.high.u64 << 32;
                 t1 = vector_22.low.u64 >> 32;
                 uint32_t v153 = t1 | (uint64_t)t1 << 32;
                 uint64_t v154 = (vector_22.low.u64 & 0xffffffff) * (vector_19.low.u64 & 0xffffffff);

@@ -113,7 +113,7 @@ fn disconnected_exception_returns_read_the_assigned_local() {
     let returned = returns.first().unwrap().trim_start_matches("return ");
     let variable = returned.trim_end_matches(';');
     assert!(
-        code.contains(&format!("{variable} = imported_value();")),
+        code.contains(&format!("{variable} = imported_value(a0);")),
         "{code}"
     );
 }

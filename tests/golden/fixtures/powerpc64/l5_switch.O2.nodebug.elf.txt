@@ -317,7 +317,7 @@ int32_t c15(void) {
 == 0x100107c0 sparse
 -- decompile
 /* vlk pseudo-C: sparse @ 0x100107c0 */
-int64_t sparse(int32_t a0) {
+int32_t sparse(int32_t a0) {
     if (a0 == 1) {
         return 100;
     }

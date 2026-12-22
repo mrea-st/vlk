@@ -24,8 +24,8 @@ uint64_t sub_105a8();
 int32_t report(const char *s) {
     puts(s);
     size_t len = strlen(s);
-    int32_t v4 = sub_104e0(s, 3);
-    return v4 + len;
+    int32_t v6 = sub_104e0(s, 3);
+    return v6 + len;
 }
 -- references
 0x20660 .got
@@ -58,8 +58,8 @@ int32_t sub_104e0(const char *a0, uint32_t a1) {
 /* vlk pseudo-C: forward @ 0x10538 */
 /* ref: 0x20660 .got */
 int32_t forward(const char *s) {
-    int32_t v1 = puts(s);
-    return v1;
+    int32_t v2 = puts(s);
+    return v2;
 }
 -- references
 0x20660 .got
@@ -91,8 +91,8 @@ int32_t sub_105a8(int32_t a0) {
 int32_t copy(char *dst, const char *s) {
     size_t len = strlen(s);
     memcpy(dst, s, len + 1);
-    int32_t v7 = sub_104e0(dst, 1);
-    return v7;
+    int32_t v9 = sub_104e0(dst, 1);
+    return v9;
 }
 -- references
 0x20668 .got

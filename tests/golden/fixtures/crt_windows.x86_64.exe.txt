@@ -177,7 +177,7 @@ int crt_ctype(int C) {
 /* vlk pseudo-C: crt_format @ 0x1400010d2 */
 /* ref: 0x140002000 "%d\n" */
 int crt_format(int a0) {
-    return printf("%d\n", a0 & 0xffffffff);
+    return printf("%d\n", a0);
 }
 -- references
 0x140002000 "%d\n"

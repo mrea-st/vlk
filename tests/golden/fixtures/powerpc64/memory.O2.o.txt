@@ -194,8 +194,8 @@ int64_t pointer_distance(int64_t a0, int64_t a1) {
 == 0x102d0 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x102d0 */
-int64_t read_volatile(uint32_t *a0) {
-    return (int32_t)(*a0 + *a0);
+int32_t read_volatile(uint32_t *a0) {
+    return *a0 + *a0;
 }
 
 == 0x102f0 swap_ints

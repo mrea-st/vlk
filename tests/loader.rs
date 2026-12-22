@@ -700,6 +700,49 @@ fn object_constants_that_no_relocation_writes_are_read() {
     assert!(code.contains("3.25e0"), "{code}");
 }
 
+/// A conditional jump of an x86 object to a function of another file is a call whose
+/// result is returned. Skipped for a target the compiler does not have.
+#[test]
+fn a_conditional_jump_out_of_an_object_is_a_call() {
+    let scratch = common::root().join("target/conditional-calls");
+    std::fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("conditional.c");
+    std::fs::write(
+        &source,
+        "long outside(long); long out(long v) { return v ? outside(v) : 0; }\n\
+         __attribute__((noinline)) long inside(long v) { return outside(v) * 3; }\n\
+         long in(long v) { return v ? inside(v) : 0; }\n",
+    )
+    .unwrap();
+    for target in [
+        "x86_64-linux-gnu",
+        "x86_64-apple-macos",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let object = scratch.join(format!("{target}.o"));
+        let compiled = std::process::Command::new("clang")
+            .arg(format!("--target={target}"))
+            .args(["-O2", "-ffunction-sections", "-c"])
+            .arg(&source)
+            .arg("-o")
+            .arg(&object)
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !compiled {
+            vlk_base::skip_test(format!("conditional calls: no compiler for {target}"));
+            continue;
+        }
+        let mut binary = Binary::open(&object).unwrap();
+        let prefix = if target.contains("apple") { "_" } else { "" };
+        for (name, callee) in [("out", "outside("), ("in", "inside(")] {
+            let address = binary.find(&format!("{prefix}{name}")).unwrap().addr;
+            let code = binary.decompile(address, None, None).unwrap();
+            let body = &code[code.find("vlk pseudo-C").unwrap()..];
+            assert!(body.contains(callee), "{target}: {code}");
+        }
+    }
+}
+
 /// The code of a shared library starts low, yet a function's address takes a whole
 /// pointer once the library is loaded. Skipped for a target the compiler does not have.
 #[test]

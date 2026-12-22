@@ -10,7 +10,7 @@
 == 0x100101e0 count_bits
 -- decompile
 /* vlk pseudo-C: count_bits @ 0x100101e0 */
-int64_t count_bits(uint32_t a0) {
+int32_t count_bits(uint32_t a0) {
     int32_t result = 0;
     if (a0 != 0) {
         do {
@@ -25,17 +25,17 @@ int64_t count_bits(uint32_t a0) {
 == 0x10010220 sum_until
 -- decompile
 /* vlk pseudo-C: sum_until @ 0x10010220 */
-int64_t sum_until(int32_t a0) {
+int32_t sum_until(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }
-    return (int32_t)(((uint64_t)a0 << 1 & 0xfffffffe) + ((uint64_t)((uint32_t)a0 - 1) * ((uint32_t)a0 - 2) >> 1) - 1);
+    return ((uint64_t)a0 << 1 & 0xfffffffe) + ((uint64_t)((uint32_t)a0 - 1) * ((uint32_t)a0 - 2) >> 1) - 1;
 }
 
 == 0x10010270 sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x10010270 */
-int64_t sum_till_neg(uint32_t *a0, int32_t a1) {
+int32_t sum_till_neg(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
@@ -57,7 +57,7 @@ int64_t sum_till_neg(uint32_t *a0, int32_t a1) {
 == 0x100102e0 sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x100102e0 */
-int64_t sum_until_zero(uint32_t *a0, int32_t a1) {
+int32_t sum_until_zero(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }

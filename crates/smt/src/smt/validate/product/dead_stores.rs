@@ -18,6 +18,12 @@ pub(super) const UNADDRESSABLE_SAVES: &str = "callee-save slots are not addressa
 /// What [`unpassed`] takes on trust of calls whose arguments are not known.
 pub(super) const UNPASSED_SAVES: &str =
     "a callee of unknown arguments takes no saved register as a stack argument";
+pub(super) const UNPASSED_GO_FRAME_POINTER: &str =
+    "a callee of unknown arguments takes no saved Go frame pointer as a stack argument";
+pub(super) const UNPASSED_RETURN_ADDRESS: &str =
+    "a callee of unknown arguments takes no saved return address as a stack argument";
+
+const PASSED: &str = "a removed store is followed by a call of unknown arguments";
 
 /// What [`unspecified`] takes on trust of the registers' entry values.
 pub(super) const MEANINGLESS_SCRATCH: &str =
@@ -402,10 +408,20 @@ pub(super) fn assumes_unaddressable_saves(application: &Application) -> bool {
     }) && Frame::of(application, 0).is_some_and(|frame| frame.escaped)
 }
 
-/// Whether [`check`] takes [`UNPASSED_SAVES`] on trust: it removes a callee save that a call
-/// of unknown arguments finds in its slot.
-pub(super) fn assumes_unpassed_saves(application: &Application) -> bool {
-    matches!(walked(application), Some(Ok(true)))
+/// What [`check`] takes on trust of the saves it removes that a call of unknown arguments
+/// finds in their slots.
+pub(super) fn assumed_unpassed(application: &Application) -> BTreeSet<&'static str> {
+    walked(application).and_then(Result::ok).unwrap_or_default()
+}
+
+/// The register Go keeps its frame pointer in.
+fn go_frame_pointer(convention: vlk_types::types::Convention) -> Option<u16> {
+    use vlk_types::types::Convention;
+    match convention {
+        Convention::GoAmd64 | Convention::GoAbi0 => Some(5),
+        Convention::GoArm64 | Convention::GoAbi0Arm64 => Some(29),
+        _ => None,
+    }
 }
 
 /// The registers the convention keeps that Swift passes its context, error and self in.
@@ -419,16 +435,16 @@ fn context_registers(convention: vlk_types::types::Convention) -> &'static [u16]
     }
 }
 
-/// Whether the store at `at` fills a callee-save slot with a value no call may mean to pass:
-/// the caller's own in a register the convention keeps and that carries nothing into the
-/// function. Nothing else is stored in the slot, and the register is reloaded from it
+/// What is assumed for the store at `at` to fill a callee-save slot with a value no call may
+/// mean to pass, or none where it may: the caller's own in a register the convention keeps
+/// and that carries no argument into the function. Nothing else is stored in the slot, and the register is reloaded from it
 /// before each return, or tail call, that a path after the store writes it on the way to.
 fn unpassed(
     application: &Application,
     frame: &Frame,
     index: &rustc_hash::FxHashMap<u64, usize>,
     at: (usize, usize),
-) -> bool {
+) -> Option<&'static str> {
     use vlk_types::types::Convention;
     let (blocks, convention, sp) = (&application.before, application.convention, frame.sp);
     let Stmt::Store {
@@ -440,22 +456,28 @@ fn unpassed(
         ..
     } = &blocks[at.0].stmts[at.1]
     else {
-        return false;
+        return None;
     };
     let (register, width) = (*register, *width);
-    let Some(start) = frame.slot(addr, at) else {
-        return false;
-    };
+    let start = frame.slot(addr, at)?;
     let carries = matches!(
         convention,
         Convention::GoAmd64 | Convention::GoArm64 | Convention::GoAbi0 | Convention::GoAbi0Arm64
     ) || convention.clobbered().contains(&register)
         || convention.arguments().contains(&register)
         || convention.fixed().contains(&register)
-        || context_registers(convention).contains(&register)
-        || link_register(convention) == Some(register);
-    if carries || !saves(application, frame, at, sp) {
-        return false;
+        || context_registers(convention).contains(&register);
+    let assumed = if link_register(convention) == Some(register) {
+        UNPASSED_RETURN_ADDRESS
+    } else if go_frame_pointer(convention) == Some(register) {
+        UNPASSED_GO_FRAME_POINTER
+    } else if carries {
+        return None;
+    } else {
+        UNPASSED_SAVES
+    };
+    if !saves(application, frame, at, sp) {
+        return None;
     }
     let disturbed = statements(blocks).any(|(other, stmt)| {
         matches!(stmt, Stmt::Store { addr, value, width: written, .. }
@@ -468,7 +490,7 @@ fn unpassed(
                     && saves(application, frame, other, sp)))
     });
     if disturbed {
-        return false;
+        return None;
     }
     let mut entered = BTreeSet::new();
     let mut pending = vec![((at.0, at.1 + 1), false)];
@@ -487,7 +509,7 @@ fn unpassed(
                     }
             );
             if returns && written {
-                return false;
+                return None;
             }
             if vlk_ir::ir::visit::statement_writes_register(stmt, register) {
                 written = !restored(stmt).is_some_and(|(_, addr, read)| {
@@ -495,9 +517,7 @@ fn unpassed(
                 });
             }
             let mut next = Vec::new();
-            let Ok(over) = follow(application, (block, stmt), index, &mut next) else {
-                return false;
-            };
+            let over = follow(application, (block, stmt), index, &mut next).ok()?;
             pending.extend(next.into_iter().map(|place| (place, written)));
             ended = over;
             if ended {
@@ -506,12 +526,12 @@ fn unpassed(
         }
         if !ended {
             if block + 1 >= blocks.len() {
-                return false;
+                return None;
             }
             pending.push(((block + 1, 0), written));
         }
     }
-    true
+    Some(assumed)
 }
 
 /// What a call of unknown arguments may read of the `width` bytes at `start` of the frame,
@@ -705,8 +725,8 @@ pub(super) fn check(application: &Application) -> Option<Result<(), &'static str
     walked(application).map(|walked| walked.map(|_| ()))
 }
 
-/// As [`check`], with whether it rests on [`UNPASSED_SAVES`].
-fn walked(application: &Application) -> Option<Result<bool, &'static str>> {
+/// As [`check`], with what it assumes by [`unpassed`].
+fn walked(application: &Application) -> Option<Result<BTreeSet<&'static str>, &'static str>> {
     let sp = application.stack_entries.0;
     let removed = removed(&application.before, &application.after)?;
     // Removed assignments alone are for the solver: an assignment is not
@@ -813,9 +833,9 @@ fn dead(
     application: &Application,
     sp: u16,
     removed: &[(usize, usize)],
-) -> Result<bool, &'static str> {
+) -> Result<BTreeSet<&'static str>, &'static str> {
     let blocks = &application.before;
-    let mut trusted = false;
+    let mut trusted = BTreeSet::new();
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
     let removed: Vec<(usize, usize)> = removed
@@ -824,7 +844,7 @@ fn dead(
         .filter(|&at| !overwritten(application, &absent, at))
         .collect();
     if removed.is_empty() {
-        return Ok(false);
+        return Ok(trusted);
     }
     let unspecified: BTreeSet<(usize, usize)> = removed
         .iter()
@@ -837,7 +857,7 @@ fn dead(
     let unfollowed = "a store was removed from a frame whose addresses are not followed";
     let Some(frame) = Frame::of(application, 0) else {
         return if unspecified.len() == removed.len() {
-            Ok(false)
+            Ok(trusted)
         } else {
             Err(unfollowed)
         };
@@ -934,17 +954,15 @@ fn dead(
                     // arguments are not known may read anything passed on
                     // the stack.
                     Stmt::Call { args: None, .. } => {
-                        match passed(&frame, stmt, (current, number), start, *width) {
-                            Some(false) => {}
-                            None if unpassed(application, &frame, &index, (block, position)) => {
-                                trusted = true;
-                            }
-                            _ => {
-                                return Err(
-                                    "a removed store is followed by a call of unknown arguments",
-                                );
-                            }
-                        }
+                        let assumed = match passed(&frame, stmt, (current, number), start, *width) {
+                            Some(false) => None,
+                            Some(true) => return Err(PASSED),
+                            None => Some(
+                                unpassed(application, &frame, &index, (block, position))
+                                    .ok_or(PASSED)?,
+                            ),
+                        };
+                        trusted.extend(assumed);
                         match follow(application, (current, stmt), &index, &mut pending) {
                             Ok(over) => ended = over,
                             Err(reason) => return Err(reason),
@@ -1019,8 +1037,9 @@ fn unread(
     Ok(())
 }
 
-/// Every move of the stack pointer is gone, the moves balance at each return, and
-/// nothing kept uses the stack pointer or the frame.
+/// Every move of the stack pointer is gone, and nothing kept uses the stack pointer or the
+/// frame. What it holds at a return is not compared, here or by the solver: an earlier pass
+/// may have dropped the last move already.
 fn unframed(
     blocks: &[Block],
     frame: &Frame,
@@ -1029,11 +1048,6 @@ fn unframed(
     for (block, contents) in blocks.iter().enumerate() {
         for (number, stmt) in contents.stmts.iter().enumerate() {
             let at = (block, number);
-            if matches!(stmt, Stmt::Ret { .. })
-                && frame.states[block][number].bases.get(&frame.sp) != Some(&0)
-            {
-                return Err("the stack pointer's moves were removed and do not cancel");
-            }
             if absent.contains(&at) {
                 continue;
             }

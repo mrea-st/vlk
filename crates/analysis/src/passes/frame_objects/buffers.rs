@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap;
 use vlk_ir::ir::{ArgumentReach, Expr, FunctionIr, Stmt};
 
 use super::{FrameAccess, frame_after};
+use crate::passes::stack_origins::{Origins, origin, transfer};
 
 /// Slots below are its own elements as `indexed_end` takes those above, down to a saved
 /// register, a non-element slot or the frame bottom. A buffer below already reaches up
@@ -158,19 +159,12 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
 /// calls reach through arguments as their callees' declarations say.
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
-    sp: u16,
+    entries: &[Option<Origins>],
     call_names: &dyn Fn(&Stmt) -> Option<String>,
     accesses: &[FrameAccess],
 ) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
-    use crate::passes::stack_origins::{origin, origins, transfer};
     let mut extents = FxHashMap::default();
     let mut reaches = Vec::new();
-    if ir.blocks.is_empty() {
-        return (extents, reaches);
-    }
-    let Some(entries) = origins(ir, &std::collections::BTreeMap::from([(sp, Some(0))])) else {
-        return (extents, reaches);
-    };
     // A frame address kept in a frame slot reaches a call that takes the
     // slot's value, loaded directly or through a register, as far as one
     // passed directly does.

@@ -127,7 +127,7 @@ pub(super) struct Cli {
     /// Select a Mach-O architecture (default: host architecture).
     #[arg(long, value_enum, conflicts_with_all = ["run", "mcp", "serve"])]
     pub(super) arch: Option<vlk::loader::Architecture>,
-    /// Analyze this member of a static library or ZIP file, such as a native library in an APK.
+    /// Analyze this member of a static library or ZIP file, this image of a dyld shared cache, or this entry of a kernel collection.
     #[arg(long, conflicts_with_all = ["run", "mcp", "serve", "raw_arch"])]
     pub(super) member: Option<String>,
     /// Set one annotation from a JSON object.

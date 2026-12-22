@@ -62,7 +62,7 @@ int64_t _Counter_Extra__twice__(int32_t a0, int32_t a1, uint64_t a2) {
 /* vlk pseudo-C: _send_value @ 0x100000960 */
 /* ref: 0x100004060 __got */
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
-int32_t send_value(int64_t a0, int64_t a1, int64_t a2) {
+int64_t send_value(int64_t a0, int64_t a1, int64_t a2) {
     int64_t v3 = g_1000081e0;
     uint32_t v1 = objc_msgSend_100004060;
     return objc_msgSend(a0, v3 /* @selector(add:with:) */, a1, a2);

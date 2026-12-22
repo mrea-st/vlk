@@ -972,6 +972,44 @@ fn expressions(stmt: &Stmt) -> Vec<&Expr> {
     }
 }
 
+/// The size in bytes up to which the term of an expression is written without naming
+/// parts of it. A load writes its address once for each byte, so that the term of a
+/// load from a loaded address grows by that factor with each level.
+const WRITTEN_WHOLE: usize = 1 << 16;
+
+/// About how many bytes the term of `expr` takes.
+fn written_size(expr: &Expr) -> usize {
+    let parts: Vec<usize> = vlk_ir::ir::visit::children(expr)
+        .into_iter()
+        .map(written_size)
+        .collect();
+    size_from_parts(expr, &parts)
+}
+
+/// About how many bytes the term of `expr` takes when those of its children take `parts`.
+fn size_from_parts(expr: &Expr, parts: &[usize]) -> usize {
+    let sum = parts
+        .iter()
+        .fold(32usize, |sum, part| sum.saturating_add(*part));
+    match expr {
+        Expr::Load { width, .. } => sum.saturating_mul(usize::from(*width)),
+        // The comparison is written again in the condition of being defined.
+        Expr::Select { .. } | Expr::Apply { .. } => sum.saturating_mul(2),
+        _ => sum,
+    }
+}
+
+/// Whether `expr` divides, and so may be undefined.
+fn divides(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Bin {
+            op: BinOp::DivU | BinOp::DivS | BinOp::ModU | BinOp::ModS,
+            ..
+        }
+    ) || vlk_ir::ir::visit::children(expr).into_iter().any(divides)
+}
+
 fn pointer_bits(isa: vlk_base::target::Isa) -> u32 {
     u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8
 }
@@ -1415,9 +1453,40 @@ impl Block {
 
     fn read(&mut self, expr: &Expr) -> Value {
         self.prepare(expr);
+        let mut named = Vec::new();
+        if written_size(expr) > WRITTEN_WHOLE {
+            self.name_parts(expr, &mut named);
+        }
+        self.written(expr, &named)
+    }
+
+    fn written(&mut self, expr: &Expr, named: &[(&Expr, String)]) -> Value {
         let target = (self.pointer_bits, self.big_endian);
-        let value = super::memory_value_resolved(expr, &self.registers, &self.memory, target, &[]);
+        let named: Vec<(&Expr, &str)> = named
+            .iter()
+            .map(|(part, name)| (*part, name.as_str()))
+            .collect();
+        let value =
+            super::memory_value_resolved(expr, &self.registers, &self.memory, target, &named);
         self.script.normal_value(value)
+    }
+
+    /// Gives the largest parts of `expr` that are defined on every input names of their
+    /// own in `named`, and returns the size of its term with those names in it.
+    fn name_parts<'e>(&mut self, expr: &'e Expr, named: &mut Vec<(&'e Expr, String)>) -> usize {
+        let parts: Vec<usize> = vlk_ir::ir::visit::children(expr)
+            .into_iter()
+            .map(|part| self.name_parts(part, named))
+            .collect();
+        let size = size_from_parts(expr, &parts);
+        if size <= WRITTEN_WHOLE || divides(expr) {
+            return size;
+        }
+        let term = self.written(expr, named).term;
+        let name = self.define(BITS, term);
+        let size = name.len();
+        named.push((expr, name));
+        size
     }
 
     fn assume_defined(&mut self, defined: &str) {

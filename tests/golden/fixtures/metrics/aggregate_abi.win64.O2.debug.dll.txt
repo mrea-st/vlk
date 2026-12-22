@@ -117,8 +117,8 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
 == 0x1800010b0 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x1800010b0 */
-unsigned long long abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
-    struct S1 *v2 = (struct S1 *)a5;
+unsigned long long abi_exhaust_five(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S1 *a5, uint64_t a6) {
+    struct S1 *v2 = a5;
     return a6 * 19 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3)) + v2->f_0 * 13 + v2->f_8 * 17; /* also returns  */
 }
 
@@ -154,8 +154,8 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
 == 0x1800011c0 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x1800011c0 */
-unsigned long long abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
-    struct S1 *v2 = (struct S1 *)a5;
+unsigned long long abi_exhaust_five_aligned(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, struct S1 *a5, uint64_t a6) {
+    struct S1 *v2 = a5;
     return a6 * 19 + (a4 * 11 + (a2 * 5 + (a1 * 3 + a0) + a3 * 8 - a3)) + v2->f_0 * 13 + v2->f_8 * 17; /* also returns  */
 }
 

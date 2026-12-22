@@ -94,8 +94,8 @@ void twice();
 == 0x10010300 twice
 -- decompile
 /* vlk pseudo-C: twice @ 0x10010300 */
-int64_t twice(int32_t a0) {
-    return (int32_t)((uint64_t)a0 << 1 & 0xfffffffe);
+int32_t twice(int32_t a0) {
+    return (uint64_t)a0 << 1 & 0xfffffffe;
 }
 
 == 0x10010320 square
@@ -109,7 +109,7 @@ int32_t square(int32_t a0) {
 == 0x10010340 pick_op
 -- decompile
 /* vlk pseudo-C: pick_op @ 0x10010340 */
-int32_t pick_op(int32_t a0) {
+uint64_t pick_op(int32_t a0) {
     return (a0 == 0 ? (uintptr_t)twice : (uintptr_t)square);
 }
 
@@ -136,7 +136,7 @@ int32_t apply_pointer(void *a0, int64_t a1) {
 == 0x10010420 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x10010420 */
-int64_t factorial(int32_t a0) {
+int32_t factorial(int32_t a0) {
     uint32_t v2;
 
     int32_t v1 = 1;
@@ -231,7 +231,7 @@ L_1001060c:;
 == 0x10010670 is_odd
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x10010670 */
-int32_t is_odd(int32_t a0) {
+int64_t is_odd(int32_t a0) {
     if (a0 == 0) {
         return 0;
     }
@@ -241,7 +241,7 @@ int32_t is_odd(int32_t a0) {
 == 0x100106b0 is_even
 -- decompile
 /* vlk pseudo-C: is_even @ 0x100106b0 */
-int32_t is_even(int32_t a0) {
+int64_t is_even(int32_t a0) {
     if (a0 == 0) {
         return 1;
     }
@@ -265,12 +265,12 @@ int64_t call_sum9(int64_t a0) {
 == 0x10010790 sum_varargs
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10010790 */
-int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
+int32_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
     uint8_t *arg_28 = sum_varargs_10010790_arg_28;
+    int32_t v4;
     uint64_t v32;
-    int32_t v136;
-    int64_t v137;
-    uint64_t v146;
+    int64_t v136;
+    uint64_t v145;
     int64_t local_0; /* [sp-38] */
 
     *(uint64_t *)(arg_28) = a1;
@@ -282,24 +282,23 @@ int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
     *(uint64_t *)(arg_28 + 0x30) = a7;
     local_0 = (uintptr_t)(arg_28);
     if ((int32_t)a0 <= 0) {
-        int32_t v4 = 0;
-        return v4;
+        return 0;
     }
     uint64_t v1 = local_0;
     uint64_t v2 = 0;
     if ((uint32_t)a0 < 3) {
-        v136 = 0;
-        v137 = v1;
+        v4 = 0;
+        v136 = v1;
     } else {
         uint64_t v3 = (uintptr_t)((uint8_t *)&local_0 + 0x8);
         if ((uintptr_t)&local_0 < v1 + (((uint64_t)a0 - 0x1) << 3 & 0x7fffffff8) + 4 && v1 < v3) {
-            v136 = 0;
-            v137 = v1;
+            v4 = 0;
+            v136 = v1;
         } else {
             int64_t v6 = a0 & 0xffffffff;
             v2 = 0;
-            v136 = 0;
-            v137 = v1;
+            v4 = 0;
+            v136 = v1;
             if ((uint32_t)a0 >= 17) {
                 uint8_t v7 = v6 & 0xf;
                 struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
@@ -313,7 +312,7 @@ int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
                 struct vlk_vector vector_8 = { .low.u64 = 0, .high.u64 = 0 };
                 uint64_t *v27 = (uint64_t *)v1;
                 v2 = v6 - v18;
-                v137 = v1 + (v2 << 3);
+                v136 = v1 + (v2 << 3);
                 uint64_t v28 = ((v2 - 0x10) >> 4) + 1;
                 uint64_t v30 = 8;
                 do {
@@ -353,59 +352,59 @@ int64_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, 
                     vector_8.high.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v65, v66), vector_8.high.u64);
                     --v28;
                 } while (v28 != 0);
-                uint64_t v138 = vlk_add_lanes32(vector_5.high.u64, vlk_add_lanes32(vector_4.high.u64, vlk_add_lanes32(vector_3.high.u64, vlk_add_lanes32(vector_2.high.u64, vector.high.u64))));
-                uint64_t v139 = vlk_add_lanes32(vector_8.high.u64, vlk_add_lanes32(vector_7.high.u64, vlk_add_lanes32(vector_6.high.u64, v138)));
+                uint64_t v137 = vlk_add_lanes32(vector_5.high.u64, vlk_add_lanes32(vector_4.high.u64, vlk_add_lanes32(vector_3.high.u64, vlk_add_lanes32(vector_2.high.u64, vector.high.u64))));
+                uint64_t v138 = vlk_add_lanes32(vector_8.high.u64, vlk_add_lanes32(vector_7.high.u64, vlk_add_lanes32(vector_6.high.u64, v137)));
                 local_0 = v32 + v30 + 120;
-                v136 = vlk_add_lanes32(v139, (v139 >> 32) * 0x100000001);
+                v4 = vlk_add_lanes32(v138, (v138 >> 32) * 0x100000001);
                 if (v18 < 3) {
                     goto L_10010a38;
                 }
             }
             uint64_t v93 = v2;
-            int64_t v140 = v137;
-            uint32_t v95 = v136;
+            int64_t v139 = v136;
+            uint32_t v95 = v4;
             v2 = (v6 | 0xfffffffffffffffe) + v6;
-            v137 = v1 + (v2 << 3);
-            uint64_t v141 = ((v2 - v93 - 0x2) >> 1) + 1;
+            v136 = v1 + (v2 << 3);
+            uint64_t v140 = ((v2 - v93 - 0x2) >> 1) + 1;
             struct vlk_vector vector_9 = { .low.u64 = vlk_interleave_high32(v95, 0), .high.u64 = vlk_interleave_low32(v95, 0) };
-            uint64_t v143 = 8;
-            int64_t v144 = 0;
+            uint64_t v142 = 8;
+            int64_t v143 = 0;
             do {
-                int64_t v145 = v140;
-                v140 = (uint64_t)v140 + 16;
-                v146 = v145 + v143;
-                struct S1 *v104 = (struct S1 *)((uint64_t)v145 + v144);
-                uint64_t v147 = v104->f_8;
-                uint64_t v148 = v104->f_0;
-                vector_9.low.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v148, v147), vector_9.low.u64);
-                vector_9.high.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v148, v147), vector_9.high.u64);
-                --v141;
-            } while (v141 != 0);
-            local_0 = v146 + 8;
-            v136 = vlk_add_lanes32(vector_9.high.u64, (vector_9.high.u64 >> 32) * 0x100000001);
+                int64_t v144 = v139;
+                v139 = (uint64_t)v139 + 16;
+                v145 = v144 + v142;
+                struct S1 *v104 = (struct S1 *)((uint64_t)v144 + v143);
+                uint64_t v146 = v104->f_8;
+                uint64_t v147 = v104->f_0;
+                vector_9.low.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v147, v146), vector_9.low.u64);
+                vector_9.high.u64 = vlk_add_lanes32(vlk_narrow_lanes64(v147, v146), vector_9.high.u64);
+                --v140;
+            } while (v140 != 0);
+            local_0 = v145 + 8;
+            v4 = vlk_add_lanes32(vector_9.high.u64, (vector_9.high.u64 >> 32) * 0x100000001);
         }
     }
 L_10010a38:;
-    uint32_t v149 = a0 - v2;
-    uint8_t v112 = v149 & 0x7;
+    uint32_t v148 = a0 - v2;
+    uint8_t v112 = v148 & 0x7;
     if (v112 != 0) {
-        uint32_t *v113 = (uint32_t *)((uint64_t)v137 - 8);
+        uint32_t *v113 = (uint32_t *)((uint64_t)v136 - 8);
         uint64_t i = (uint64_t)((uint32_t)v112 - 1) + 1;
         do {
-            v137 = (uintptr_t)(v113 + 0x4);
-            local_0 = v137;
+            v136 = (uintptr_t)(v113 + 0x4);
+            local_0 = v136;
             uint32_t v115 = v113[2];
             v113 += 0x2;
-            v136 = v115 + v136;
+            v4 = v115 + v4;
             --i;
         } while (i != 0);
     }
     uint32_t v116 = v2 - a0;
     if (v116 <= 0xfffffff8) {
-        uint64_t v151 = (uint64_t)v137 + 64;
-        uint32_t v152 = v149 - v112 - 8;
-        uint64_t v153 = (v152 >> 3) + 1;
-        uint32_t *v118 = (uint32_t *)((uint64_t)v137 - 64);
+        uint64_t v150 = (uint64_t)v136 + 64;
+        uint32_t v151 = v148 - v112 - 8;
+        uint64_t v152 = (v151 >> 3) + 1;
+        uint32_t *v118 = (uint32_t *)((uint64_t)v136 - 64);
         uint32_t *v122 = v118;
         do {
             local_0 = (uintptr_t)(v118 + 0x12);
@@ -414,23 +413,23 @@ L_10010a38:;
             local_0 = (uintptr_t)(v122 + 0x4);
             uint32_t v124 = v118[18];
             local_0 = (uintptr_t)(v122 + 0x6);
-            uint32_t v154 = v124 + (v123 + v136);
-            uint32_t v155 = v122[4];
+            uint32_t v153 = v124 + (v123 + v4);
+            uint32_t v154 = v122[4];
             local_0 = (uintptr_t)(v122 + 0x8);
             uint32_t v128 = v122[6];
             local_0 = (uintptr_t)(v122 + 0xa);
-            uint32_t v156 = v122[8];
+            uint32_t v155 = v122[8];
             local_0 = (uintptr_t)(v122 + 0xc);
             uint32_t v131 = v122[10];
             local_0 = (uintptr_t)(v122 + 0xe);
-            uint32_t v157 = v131 + (v156 + (v128 + (v155 + v154)));
-            uint32_t v158 = v122[12];
-            local_0 = v151;
-            v151 += 64;
+            uint32_t v156 = v131 + (v155 + (v128 + (v154 + v153)));
+            uint32_t v157 = v122[12];
+            local_0 = v150;
+            v150 += 64;
             v118 = v122;
-            v136 = v122[14] + (v158 + v157);
-            --v153;
-        } while (v153 != 0);
+            v4 = v122[14] + (v157 + v156);
+            --v152;
+        } while (v152 != 0);
     }
-    return v136;
+    return v4;
 }

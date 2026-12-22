@@ -30,7 +30,12 @@ pub(crate) fn declaration(program: &Program, address: u64, depth: u8) -> Option<
         .sources
         .contains(&vlk_loader::loader::NameSource::Plt)
     {
-        return None;
+        let (params, ret) = crate::analysis::import_arguments::declared_by_calls(program, address)?;
+        return Some(Declaration {
+            params,
+            ret,
+            homogeneous: None,
+        });
     }
     let Some(size) = function.size else {
         return None;

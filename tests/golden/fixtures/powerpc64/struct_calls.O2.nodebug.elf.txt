@@ -23,8 +23,8 @@ struct S1 {
 struct S2 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
 struct state_fill_s1 { uint8_t *f_0; uint32_t f_8; };
 
+int32_t state_step();
 int64_t state_fill();
-int64_t state_step();
 void state_tally();
 /* end vlk prelude */
 
@@ -69,7 +69,7 @@ int64_t state_fill(struct S1 *a0, int64_t a1) {
 == 0x10010310 state_step
 -- decompile
 /* vlk pseudo-C: state_step @ 0x10010310 */
-int64_t state_step(struct S1 *a0, int64_t a1) {
+int32_t state_step(struct S1 *a0, int64_t a1) {
     int32_t v2 = state_fill(a0, a1);
     int32_t result = -1;
     if (v2 == 0 && a0->f_1c != 0) {

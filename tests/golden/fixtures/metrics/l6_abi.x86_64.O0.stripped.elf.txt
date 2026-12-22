@@ -27,7 +27,7 @@ int32_t sub_201200(uint32_t a0) {
 == 0x201220 -
 -- decompile
 /* vlk pseudo-C: sub_201220 @ 0x201220 */
-int32_t sub_201220(void *a0, uint32_t a1) {
+int64_t sub_201220(void *a0, uint32_t a1) {
     return ((uint64_t (*)())a0)(a1 + 1);
 }
 

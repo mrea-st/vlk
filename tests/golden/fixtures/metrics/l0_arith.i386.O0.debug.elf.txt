@@ -10,32 +10,32 @@
 == 0x1280 add3
 -- decompile
 /* vlk pseudo-C: add3 @ 0x1280 */
-int add3(uint32_t a0, uint32_t a1, uint32_t a2) {
-    return a0 + a1 + a2;
+int add3(int a, int b, int c) {
+    return (uint32_t)a + b + c;
 }
 
 == 0x12a0 scale
 -- decompile
 /* vlk pseudo-C: scale @ 0x12a0 */
-int scale(uint32_t a0) {
-    return a0 * 7 + 3;
+int scale(int x) {
+    return (uint32_t)x * 7 + 3;
 }
 
 == 0x12b0 pick
 -- decompile
 /* vlk pseudo-C: pick @ 0x12b0 */
-int pick(uint32_t a0, uint32_t a1) {
-    if ((int32_t)a0 <= (int32_t)a1) {
-        int32_t v1 = a1;
+int pick(int a, int b) {
+    if (a <= b) {
+        int32_t v1 = b;
         return v1;
     }
-    int32_t v2 = a0;
+    int32_t v2 = a;
     return v2;
 }
 
 == 0x12e0 negate
 -- decompile
 /* vlk pseudo-C: negate @ 0x12e0 */
-int negate(uint32_t a0) {
-    return -a0;
+int negate(int x) {
+    return -(uint32_t)x;
 }
