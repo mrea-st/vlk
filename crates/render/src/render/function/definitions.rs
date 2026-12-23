@@ -1,6 +1,6 @@
 use crate::render::unit::Definition;
 
-use super::{CType, FunctionIr, FxHashMap, layouts, naming};
+use super::{CType, Ctx, FunctionIr, layouts};
 
 /// A structure's definition: on one line when short, else a member a line. An array
 /// inside it holds the elements that fit before the next member, and the bytes left over
@@ -149,30 +149,34 @@ pub(super) fn defined(name: &str, members: &[String], packed: bool) -> String {
 /// The definitions from the debug info that the printed code needs to
 /// compile: those reached by member access, held by value, or sized for
 /// pointer arithmetic, after those they hold by value in turn.
-pub(super) fn debug_definitions(
-    ir: &FunctionIr,
-    code: &str,
-    arrays: &FxHashMap<String, naming::Layout>,
-    symbols: &crate::render::Symbols,
-) -> Vec<Definition> {
+pub(super) fn debug_definitions(ir: &FunctionIr, code: &str, ctx: &Ctx<'_>) -> Vec<Definition> {
     let named = |name: &str| {
         code.match_indices(name).any(|(at, _)| {
             !code[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         })
     };
     let accessed: rustc_hash::FxHashSet<&str> = super::identifiers(code)
-        .filter_map(|(member, name)| member.then_some(name))
+        .filter_map(|(place, name)| (place == super::Place::Member).then_some(name))
+        .collect();
+    let printed = ctx.members_printed.borrow();
+    // The records whose members the finished code has: the printer drops some of what
+    // it prints. A member inside another is named by its path.
+    let reached: rustc_hash::FxHashSet<&str> = printed
+        .iter()
+        .filter(|(_, member)| {
+            member
+                .split(['.', '['])
+                .next()
+                .is_some_and(|member| accessed.contains(member))
+        })
+        .map(|(structure, _)| structure.as_str())
         .collect();
     let needed = |definition: &vlk_types::types::Definition| {
         named(&definition.name)
             && (definition
                 .name
                 .strip_prefix("struct ")
-                .is_some_and(|name| arrays.contains_key(name))
-                || definition
-                    .fields
-                    .iter()
-                    .any(|field| accessed.contains(field.as_str()))
+                .is_some_and(|name| ctx.arrays.contains_key(name) || reached.contains(name))
                 || code
                     .match_indices(&format!("{} ", definition.name))
                     .any(|(at, _)| !code[at + definition.name.len() + 1..].starts_with('*')))
@@ -233,11 +237,11 @@ pub(super) fn debug_definitions(
             .chain(&ir.union_members)
             .collect(),
         pointer: vlk_arch::arch::pointer_bytes(ir.isa),
-        scalar: layouts::most_scalar_alignment(ir.isa, symbols.target_format),
+        scalar: layouts::most_scalar_alignment(ir.isa, ctx.symbols.target_format),
     };
     ordered
         .iter()
-        .filter(|definition| !symbols.user_definitions.contains(&definition.name))
+        .filter(|definition| !ctx.symbols.user_definitions.contains(&definition.name))
         .map(|definition| {
             let (members, packed) = layouts.declared(definition);
             let text = defined(&definition.name, &members, packed);

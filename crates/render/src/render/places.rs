@@ -32,6 +32,24 @@ pub(super) fn key(addr: &Expr, sp: u16) -> Option<Key> {
     }
 }
 
+/// The slot each address means, of those that mean one wherever they are used: the
+/// stack pointer may move between two uses.
+pub(super) fn slots_meant(
+    uses: impl IntoIterator<Item = (Key, Option<i64>)>,
+) -> FxHashMap<Key, i64> {
+    let mut meant: FxHashMap<Key, Option<i64>> = FxHashMap::default();
+    for (key, slot) in uses {
+        let known = meant.entry(key).or_insert(slot);
+        if *known != slot {
+            *known = None;
+        }
+    }
+    meant
+        .into_iter()
+        .filter_map(|(key, slot)| Some((key, slot?)))
+        .collect()
+}
+
 /// Bytes of a stack parameter that an access narrower than the parameter covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Part {
@@ -195,5 +213,22 @@ mod tests {
         assert_eq!(key(&Expr::reg(7, 64), sp), Some((7, 0)));
         let indexed = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::reg(7, 64));
         assert_eq!(key(&indexed, sp), None);
+    }
+
+    #[test]
+    fn an_address_that_means_two_slots_means_none() {
+        let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
+        let uses = [
+            ((sp, 0), Some(-8)),
+            ((sp, 8), Some(0)),
+            ((sp, 0), Some(-24)),
+            ((sp, 8), Some(0)),
+            ((sp, 16), Some(8)),
+            ((sp, 16), None),
+        ];
+        assert_eq!(
+            slots_meant(uses).into_iter().collect::<Vec<_>>(),
+            [((sp, 8), 0)]
+        );
     }
 }

@@ -739,6 +739,24 @@ impl Machine for Lifter<'_> {
         branch_target(instruction, self.image.relocations.get(&pc).copied())
     }
 
+    fn released(&self, instruction: &Instruction) -> Option<u16> {
+        (instruction.flow_control() == FlowControl::Return).then(|| {
+            if instruction.op_count() == 0 {
+                0
+            } else {
+                instruction.immediate16()
+            }
+        })
+    }
+
+    fn is_breakpoint(&self, instruction: &Instruction) -> bool {
+        match instruction.mnemonic() {
+            Mnemonic::Int3 => true,
+            Mnemonic::Int => instruction.immediate8() == 3,
+            _ => false,
+        }
+    }
+
     fn prepare(
         &mut self,
         decoded: &[Decoded<Instruction>],

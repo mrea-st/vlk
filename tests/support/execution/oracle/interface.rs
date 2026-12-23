@@ -294,8 +294,8 @@ impl Program {
                 clobbered: self.clobbered,
             },
             registers: &registers,
-            memory: &[],
             step_limit: trials::STEP_LIMIT / 4,
+            ..Default::default()
         };
         let mut watch = Watch {
             program: self,

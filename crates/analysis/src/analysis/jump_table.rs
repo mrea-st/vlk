@@ -18,6 +18,8 @@ mod graph;
 pub struct Recovered {
     pub block_start: u64,
     pub index: Expr,
+    /// The low bits of the index the cases are compared with.
+    pub width: u8,
     /// Where in the block the index has to be read, when not at its end.
     pub read_at: Option<usize>,
     pub cases: Vec<(i64, u64)>,
@@ -103,7 +105,7 @@ impl Tables<'_> {
                 .jumps(blocks)
                 .into_iter()
                 .filter(|(block, ..)| ranges.executable(*block))
-                .filter_map(|(block, own, target)| {
+                .map(|(block, own, target)| {
                     let jump = Jump {
                         graph: &graph,
                         ranges: &ranges,
@@ -112,29 +114,29 @@ impl Tables<'_> {
                         target: &target,
                         facts: RefCell::default(),
                     };
-                    let (index, entries) = self.entries(&jump)?;
-                    let default = default(&jump, &index);
-                    Some((
-                        block,
-                        own,
-                        jump.without_offset(&index),
-                        index,
-                        entries,
-                        default,
-                    ))
+                    let found = self.entries(&jump).into_iter().map(|(index, entries)| {
+                        let default = default(&jump, &index);
+                        (jump.without_offset(&index), index, entries, default)
+                    });
+                    (block, own, found.collect::<Vec<_>>())
                 })
                 .collect()
         };
         found
             .into_iter()
-            .filter_map(|(block, own, shifted, index, entries, default)| {
+            .filter_map(|(block, own, found)| {
                 let end = blocks[own].stmts.len() - 1;
-                let (index, read_at) =
-                    read_index(&mut graph, block, end, shifted.as_ref(), &index)?;
+                let (shifted, (index, width, read_at), entries, default) = found
+                    .into_iter()
+                    .find_map(|(shifted, index, entries, default)| {
+                        let read = read_index(&mut graph, block, end, shifted.as_ref(), &index)?;
+                        Some((shifted, read, entries, default))
+                    })?;
                 let (_, offset, bits) = shifted.unwrap_or((Expr::number(0), 0, 64));
                 Some(Recovered {
                     block_start: blocks[own].start,
                     index,
+                    width,
                     read_at: (read_at < end).then_some(read_at),
                     cases: entries
                         .cases
@@ -149,24 +151,37 @@ impl Tables<'_> {
             .collect()
     }
 
-    fn entries(&self, jump: &Jump) -> Option<(Expr, Entries)> {
-        let entry = jump.entry()?;
-        let read = jump.graph.memory.read_of(entry)?;
+    /// The indices the entry the jump reads may be counted with, the best first, each with
+    /// the entries it leads to.
+    fn entries(&self, jump: &Jump) -> Vec<(Expr, Entries)> {
+        let Some((entry, read)) = jump
+            .entry()
+            .and_then(|entry| Some((entry, jump.graph.memory.read_of(entry)?)))
+        else {
+            return Vec::new();
+        };
         let width = u64::from(read.width);
         // An index counts entries from where the table is; an address or a distance in
-        // bytes takes its place only where no such index is found.
+        // bytes takes its place only where no such index is found or left to read.
         let (mut ways, others): (Vec<_>, Vec<_>) = jump
             .indexed(&read.address)
             .into_iter()
             .partition(|way| way.base != 0 && way.scale.is_multiple_of(width));
         ways.extend(others);
+        let limited: Vec<_> = ways
+            .iter()
+            .filter_map(|way| Some(counted(way, width, self.limited(jump, entry, width, way)?)))
+            .collect();
+        if !limited.is_empty() {
+            return limited;
+        }
         ways.iter()
-            .find_map(|way| Some((way, self.limited(jump, entry, width, way)?)))
-            .or_else(|| {
-                ways.iter()
-                    .find_map(|way| Some((way, self.unlimited(jump, entry, width, way)?)))
+            .find_map(|way| {
+                let entries = self.unlimited(jump, entry, width, way)?;
+                Some((way.index.clone(), entries))
             })
-            .map(|(way, entries)| (way.index.clone(), entries))
+            .into_iter()
+            .collect()
     }
 
     /// The entries of a table whose index the code on the way to the jump limits.
@@ -244,6 +259,26 @@ impl Tables<'_> {
     }
 }
 
+/// The index of `way` with its `entries`, of `width` bytes each: a distance in bytes that
+/// leads only to whole entries is divided to count them.
+fn counted(way: &Indexed, width: u64, mut entries: Entries) -> (Expr, Entries) {
+    let parts = width / way.scale;
+    let whole = way.base != 0
+        && parts > 1
+        && entries
+            .cases
+            .iter()
+            .all(|(value, _)| value.is_multiple_of(parts));
+    if !whole {
+        return (way.index.clone(), entries);
+    }
+    for (value, _) in &mut entries.cases {
+        *value /= parts;
+    }
+    let by = Expr::number(parts.trailing_zeros().into());
+    (Expr::bin(BinOp::Shr, way.index.clone(), by), entries)
+}
+
 /// Where the branch that limits `index` goes when the index is past the table.
 fn default(jump: &Jump, index: &Expr) -> Option<u64> {
     let dominators = jump.graph.ssa.cfg.dominators();
@@ -260,25 +295,28 @@ fn default(jump: &Jump, index: &Expr) -> Option<u64> {
         .and_then(|(from, to)| jump.graph.other_way(from, to))
 }
 
-/// The index as the block's registers and memory hold it, and the last statement of the
-/// block before which they do: the value it was before a constant was added to it, when
-/// that is `shifted`.
+/// The index as the block's registers and memory hold it, how many of its bits count, and
+/// the last statement of the block before which they do: the value it was before a
+/// constant was added to it, when that is `shifted`.
 fn read_index(
     graph: &mut Graph,
     block: usize,
     end: usize,
     shifted: Option<&(Expr, u64, u32)>,
     index: &Expr,
-) -> Option<(Expr, usize)> {
+) -> Option<(Expr, u8, usize)> {
     (0..=end).rev().find_map(|at| {
         let Some((value, offset, bits)) = shifted else {
-            return Some((graph.readable(index, block, at)?, at));
+            return Some((graph.readable(index, block, at)?, 64, at));
         };
         let value = graph.readable(value, block, at).or_else(|| {
             let index = graph.readable(index, block, at)?;
             Some(Expr::bin(BinOp::Sub, index, Expr::number(*offset)))
         })?;
-        Some((low_bits(value, *bits), at))
+        Some(match bits {
+            8 | 16 | 32 => (value, *bits as u8, at),
+            _ => (low_bits(value, *bits), 64, at),
+        })
     })
 }
 
@@ -333,7 +371,7 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
         block.stmts.push(Stmt {
             at,
             kind: StmtKind::Switch {
-                width: 64,
+                width: entry.width,
                 index,
                 cases: entry.cases.clone(),
                 default: entry.default,

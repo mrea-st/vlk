@@ -2053,3 +2053,39 @@ fn a_register_passed_at_32_bits_is_a_32_bit_parameter() {
         assert_eq!(ir.params[0].ty, expected, "{width}");
     }
 }
+
+#[test]
+fn a_sum_with_a_signed_parameter_is_signed_whatever_is_shifted_beside_it() {
+    use vlk_ir::ir::Cond;
+    let word = || Expr::reg(7, 32);
+    let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let halved = Expr::bin(
+        BinOp::Shr,
+        low(Expr::bin(BinOp::Mul, word(), word())),
+        Expr::number(1),
+    );
+    let sum = low(Expr::bin(BinOp::Add, halved.clone(), word()));
+    let tested = |cond| {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: 0,
+                width: 32,
+            },
+            Expr::choice(
+                cond,
+                word(),
+                Expr::number(5),
+                Expr::number(1),
+                Expr::number(2),
+            ),
+        )
+    };
+    for (cond, value, expected) in [
+        (Cond::Lt, sum.clone(), CType::I32),
+        (Cond::Cc, sum, CType::U32),
+        (Cond::Lt, halved, CType::U32),
+    ] {
+        let (_, result) = typed(vec![tested(cond), Stmt::ret(value)]);
+        assert_eq!(result, expected, "{cond:?}");
+    }
+}

@@ -56,13 +56,14 @@ pub fn prepare(ir: &FunctionIr, inputs: &Inputs<'_>) -> Prepared {
         super::dce::drop_self_copies(&mut folded);
         super::call_targets::inline_target_loads(&mut folded, inputs.keeps_target);
         super::call_targets::inline_com_tables(&mut folded, inputs.format);
+        let kept = super::va_list::release(&mut folded);
         if let Some(facts) = &inputs.va_list {
             super::va_list::recover(&mut folded, facts);
         }
-        crate::analysis::variadic::drop_register_saves(&mut folded);
-        // Nothing looks for a list from here on.
-        if std::mem::take(&mut folded.keeps_further_arguments) {
+        if kept {
+            super::memory::forward_stored_values(&mut folded);
             super::frame::drop_dead_frame_stores(&mut folded);
+            super::dce::drop_idle_branches(&mut folded);
             super::dce::dce(&mut folded);
         }
         super::parameters::fold_saved_parameters(&mut folded);

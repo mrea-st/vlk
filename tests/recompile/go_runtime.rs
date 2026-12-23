@@ -13,10 +13,7 @@ fn integer_runtime_results_used_as_pointers_are_typed_once() {
                 .map(|dest| {
                     vec![CallOutput {
                         register: 0,
-                        dest: RegRef {
-                            index: dest,
-                            width: 64,
-                        },
+                        dest: RegRef::new(dest, 64),
                     }]
                 })
                 .unwrap_or_default(),
@@ -77,10 +74,7 @@ fn runtime_pointer_return_variables_keep_their_pointer_type() {
                 Some(vec![]),
                 vec![CallOutput {
                     register: 0,
-                    dest: RegRef {
-                        index: result,
-                        width: 64,
-                    },
+                    dest: RegRef::new(result, 64),
                 }],
                 None,
             )],
@@ -130,11 +124,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
         for partial in [false, true] {
             let sp = vlk::arch::stack_pointer(isa);
             let slot = Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(8));
-            let load = Expr::Load {
-                addr: Box::new(slot.clone()),
-                width: 8,
-                signed: false,
-            };
+            let load = Expr::load(slot.clone(), 8);
             let mut stmts = vec![Stmt::store(slot.clone(), Expr::reg(0, 64), 8)];
             if partial {
                 stmts.push(Stmt::store(slot, Expr::number(0x5a), 1));
@@ -155,11 +145,7 @@ fn go_spilled_pointer_arguments_preserve_full_and_partial_writes() {
             stmts.push(Stmt::ret(load));
             let mut ir = synthetic_ir(
                 "spilled_pointer",
-                vec![Param {
-                    index: 0,
-                    name: "input".into(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(0, "input", CType::U64)],
                 CType::U64,
                 stmts,
             );

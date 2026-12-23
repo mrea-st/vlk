@@ -75,11 +75,7 @@ fn printed(op: Operation, name: &str, ret: &str) -> String {
     ir.params = registers
         .iter()
         .enumerate()
-        .map(|(position, index)| Param {
-            index: *index,
-            name: format!("a{position}"),
-            ty: CType::U64,
-        })
+        .map(|(position, index)| Param::new(*index, format!("a{position}"), CType::U64))
         .collect();
     vlk::render::render(&ir, &[], &vlk::render::Symbols::default(), &[])
 }

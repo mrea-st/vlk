@@ -804,6 +804,8 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
     };
     let pointer = || Expr::reg(7, 64);
     let frame = || slot(-8);
+    let mut on_slot = atomic(Add);
+    *on_slot.operands_mut().into_iter().next().unwrap() = frame();
     for (name, stmts, fused) in [
         (
             "a pointer with no atomic between",
@@ -821,8 +823,13 @@ fn a_load_update_store_fuses_across_an_atomic_only_in_the_private_frame() {
             true,
         ),
         (
-            "a frame slot across an atomic that writes a register",
+            "a frame slot across an atomic that writes another register",
             update(frame(), Some(atomic(Add))),
+            true,
+        ),
+        (
+            "a frame slot across an atomic on that slot",
+            update(frame(), Some(on_slot)),
             false,
         ),
     ] {
@@ -1234,19 +1241,26 @@ fn a_slot_becomes_a_variable_unless_code_after_an_exception_reads_it() {
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![
-            Stmt::store(slot(-8), Expr::reg(0, 64), 8),
-            Stmt::store(slot(-16), Expr::reg(1, 64), 8),
+            Stmt::assign(
+                RegRef {
+                    index: sp,
+                    width: 64,
+                },
+                slot(-32),
+            ),
+            Stmt::store(slot(24), Expr::reg(0, 64), 8),
+            Stmt::store(slot(16), Expr::reg(1, 64), 8),
             Stmt {
                 at: Some(4),
                 kind: StmtKind::Call(call),
             },
-            Stmt::store(slot(-16), Expr::number(0), 8),
-            Stmt::ret(Expr::bin(BinOp::Add, load(-8), load(-16))),
+            Stmt::store(slot(16), Expr::number(0), 8),
+            Stmt::ret(Expr::bin(BinOp::Add, load(24), load(16))),
         ],
     );
     ir.blocks.push(vlk_ir::ir::Block {
         start: 0x40,
-        stmts: vec![Stmt::ret(load(-16))],
+        stmts: vec![Stmt::ret(load(16))],
     });
     ir.landing_pads = vec![(0x40, vec![(0, 0x10)])];
 

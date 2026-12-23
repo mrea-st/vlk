@@ -68,11 +68,7 @@ fn printed_vector_operations_define_their_helpers() {
             let params = [7, 6][..op.arity().expect("a fixed count")]
                 .iter()
                 .enumerate()
-                .map(|(i, index)| Param {
-                    index: *index,
-                    name: format!("a{i}"),
-                    ty: CType::U64,
-                })
+                .map(|(i, index)| Param::new(*index, format!("a{i}"), CType::U64))
                 .collect();
             let ir = synthetic_ir(
                 &format!("vector_{bits}_{i}"),
@@ -120,28 +116,19 @@ fn printed_stack_address_with_low_bits_set_reaches_the_local() {
         |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
     let mut ir = synthetic_ir(
         "frame_bits",
-        vec![Param {
-            index: 0,
-            name: "value".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(0, "value", CType::U64)],
         CType::U64,
         vec![
             Stmt::store(address(-24), Expr::reg(0, 64), 8),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::bin(BinOp::Or, address(-32), Expr::number(8))),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(
+                Expr::bin(BinOp::Or, address(-32), Expr::number(8)),
+                8,
+            )),
         ],
     );
     ir.isa = Isa::AArch64;
     ir.convention = Convention::Aapcs64;
-    let original = ir.clone();
-    vlk::passes::frame_slots::settle(&mut ir);
-    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(!code.contains("sp"), "{code}");
-    let mut candidate = printed_candidate(
+    let candidate = optimized_candidate(
         ir,
         vec![
             vec![0],
@@ -150,7 +137,11 @@ fn printed_stack_address_with_low_bits_set_reaches_the_local() {
             vec![0x1234_5678_90ab_cdef],
         ],
     );
-    candidate.ir = original;
+    assert!(
+        candidate.code.contains("return local_0;"),
+        "{}",
+        candidate.code
+    );
     check_candidates("frame-low-bits", vec![candidate], Mode::Registers, &[]);
 }
 

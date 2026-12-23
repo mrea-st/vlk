@@ -95,30 +95,17 @@ fn printed_implicit_call_output_keeps_its_high_bits() {
     use vlk::types::Registers;
     let ir = synthetic_ir(
         "keep_output",
-        vec![Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "input", CType::U64)],
         CType::U64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: 2,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
+            Stmt::assign(RegRef::new(2, 64), Expr::reg(7, 64)),
             call(
                 Convention::SysV,
                 Some(0x1000),
                 Some(vec![Expr::reg(2, 32)]),
                 vec![CallOutput {
                     register: 2,
-                    dest: RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    dest: RegRef::new(VARIABLE_BASE, 64),
                 }],
                 Some(Registers::default()),
             ),

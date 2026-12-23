@@ -31,17 +31,9 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                     bytes * 8
                 );
                 for count in constants.into_iter().map(Some).chain(std::iter::once(None)) {
-                    let mut params = vec![Param {
-                        index: 7,
-                        name: "value".to_owned(),
-                        ty: ty.clone(),
-                    }];
+                    let mut params = vec![Param::new(7, "value", ty.clone())];
                     if count.is_none() {
-                        params.push(Param {
-                            index: 6,
-                            name: "count".to_owned(),
-                            ty: CType::int(1, false),
-                        });
+                        params.push(Param::new(6, "count", CType::int(1, false)));
                     }
                     let suffix =
                         count.map_or_else(|| "variable8".to_owned(), |count| count.to_string());
@@ -71,16 +63,8 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                     let ir = synthetic_ir(
                         &format!("{prefix}_variable64"),
                         vec![
-                            Param {
-                                index: 7,
-                                name: "value".to_owned(),
-                                ty: ty.clone(),
-                            },
-                            Param {
-                                index: 6,
-                                name: "count".to_owned(),
-                                ty: CType::U64,
-                            },
+                            Param::new(7, "value", ty.clone()),
+                            Param::new(6, "count", CType::U64),
                         ],
                         CType::U64,
                         vec![Stmt::ret(Expr::unfolded(
@@ -98,35 +82,13 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                 let ir = synthetic_ir(
                     &format!("{prefix}_update"),
                     vec![
-                        Param {
-                            index: 7,
-                            name: "value".to_owned(),
-                            ty: CType::pointer_to(ty.clone()),
-                        },
-                        Param {
-                            index: 6,
-                            name: "count".to_owned(),
-                            ty: CType::int(1, false),
-                        },
+                        Param::new(7, "value", CType::pointer_to(ty.clone())),
+                        Param::new(6, "count", CType::int(1, false)),
                     ],
                     CType::U64,
                     vec![
-                        Stmt {
-                            at: None,
-                            kind: StmtKind::Store {
-                                addr: address.clone(),
-                                width: 8,
-                                value: Expr::number(0x0123_4567_89ab_cdef),
-                            },
-                        },
-                        Stmt {
-                            at: None,
-                            kind: StmtKind::Store {
-                                addr: address.clone(),
-                                width: bytes,
-                                value: Expr::number(raw),
-                            },
-                        },
+                        Stmt::store(address.clone(), Expr::number(0x0123_4567_89ab_cdef), 8),
+                        Stmt::store(address.clone(), Expr::number(raw), bytes),
                         Stmt::store(
                             address.clone(),
                             Expr::unfolded(
@@ -140,11 +102,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
                             ),
                             bytes,
                         ),
-                        Stmt::ret(Expr::Load {
-                            addr: Box::new(address),
-                            width: 8,
-                            signed: false,
-                        }),
+                        Stmt::ret(Expr::load(address, 8)),
                     ],
                 );
                 let candidate = printed_candidate(
@@ -164,11 +122,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
         for count in [0, 1, 31, 64, 65, u64::MAX] {
             let ir = synthetic_ir(
                 &format!("shr_mask_{mask:x}_{count}"),
-                vec![Param {
-                    index: 7,
-                    name: "value".to_owned(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "value", CType::U64)],
                 CType::U64,
                 vec![Stmt::ret(Expr::bin(
                     BinOp::And,
@@ -190,11 +144,7 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
     ] {
         let ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "value".to_owned(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "value", CType::U64)],
             ret_type,
             vec![Stmt::ret(Expr::bin(
                 BinOp::Shl,
@@ -248,32 +198,13 @@ fn printed_shifts_preserve_counts_widths_and_updates() {
         let ir = synthetic_ir(
             name,
             vec![
-                Param {
-                    index: 7,
-                    name: "value".to_owned(),
-                    ty: CType::U32,
-                },
-                Param {
-                    index: 6,
-                    name: "index".to_owned(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "value", CType::U32),
+                Param::new(6, "index", CType::U64),
             ],
             CType::U64,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Store {
-                        addr: address,
-                        width: 1,
-                        value: Expr::number(0x5a),
-                    },
-                },
-                Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::number(REGION + 0x2000)),
-                    width: 8,
-                    signed: false,
-                }),
+                Stmt::store(address, Expr::number(0x5a), 1),
+                Stmt::ret(Expr::load(Expr::number(REGION + 0x2000), 8)),
             ],
         );
         let code = vlk::render::render(&ir, &[], &Default::default(), &[(base, 0x1_0001_0000)]);

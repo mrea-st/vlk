@@ -1,5 +1,5 @@
-//! What a model of a library function needs of the engine that runs the
-//! program, so that one model serves concrete and symbolic execution.
+//! What an instruction on memory and a model of a library function need of the
+//! engine that runs the program, so that one body serves every engine.
 
 use super::library::process::Process;
 use super::stdio::Files;
@@ -22,24 +22,14 @@ pub(super) struct Token {
     pub(super) canonical: bool,
 }
 
-pub(super) trait Domain {
+/// Values and the memory that holds them.
+pub(super) trait Values {
     /// A value of up to 64 bits, zero-extended; also one byte of memory.
     type Value: Clone;
-    /// A byte as a file holds it.
-    type Byte: Clone;
     type Error;
 
-    fn error(&self, message: &str) -> Self::Error;
-    fn image(&self) -> &Image;
-    /// The longest string that a model reads.
-    fn bound(&self) -> usize;
-    /// The most bytes that a model reads or writes at a size the program
-    /// gives.
-    fn largest(&self) -> u64;
-    fn tick(&mut self) -> Result<(), Self::Error>;
+    fn invalid(message: &'static str) -> Self::Error;
 
-    fn stored(value: Self::Value) -> Self::Byte;
-    fn loaded(byte: Self::Byte) -> Self::Value;
     fn constant(&self, value: u64) -> Self::Value;
     fn known(&self, value: &Self::Value) -> Option<u64>;
     /// The only value `value` can have on this path.
@@ -66,6 +56,26 @@ pub(super) trait Domain {
         first: bool,
     ) -> Result<bool, Self::Error>;
 
+    fn load(&mut self, address: u64, width: u8) -> Result<Self::Value, Self::Error>;
+    fn store(&mut self, address: u64, value: &Self::Value, width: u8) -> Result<(), Self::Error>;
+}
+
+pub(super) trait Domain: Values {
+    /// A byte as a file holds it.
+    type Byte: Clone;
+
+    fn error(&self, message: &str) -> Self::Error;
+    fn image(&self) -> &Image;
+    /// The longest string that a model reads.
+    fn bound(&self) -> usize;
+    /// The most bytes that a model reads or writes at a size the program
+    /// gives.
+    fn largest(&self) -> u64;
+    fn tick(&mut self) -> Result<(), Self::Error>;
+
+    fn stored(value: Self::Value) -> Self::Byte;
+    fn loaded(byte: Self::Byte) -> Self::Value;
+
     /// The low `bits` bits of a parameter of the called function.
     fn parameter(&mut self, index: usize, bits: u32) -> Result<Self::Value, Self::Error>;
     /// The address that the caller passes for a result returned in memory.
@@ -73,8 +83,6 @@ pub(super) trait Domain {
 
     fn read(&mut self, address: u64, length: usize) -> Result<Vec<Self::Value>, Self::Error>;
     fn write(&mut self, address: u64, bytes: &[Self::Value]) -> Result<(), Self::Error>;
-    fn load(&mut self, address: u64, width: u8) -> Result<Self::Value, Self::Error>;
-    fn store(&mut self, address: u64, value: &Self::Value, width: u8) -> Result<(), Self::Error>;
     /// Writes a pointer as the program loader does, read-only memory included.
     fn relocate(&mut self, address: u64, value: u64) -> Result<(), Self::Error>;
     /// Takes zeroed memory from the heap.

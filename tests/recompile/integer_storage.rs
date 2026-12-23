@@ -47,22 +47,14 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                 vec![],
                 CType::U64,
                 vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Call(Call {
-                            target: Some(0x1000),
-                            args: Some(vec![]),
-                            floats_named: true,
-                            outputs: vec![CallOutput {
-                                register: 0,
-                                dest: RegRef {
-                                    index: VARIABLE_BASE,
-                                    width: 64,
-                                },
-                            }],
-                            ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                        }),
-                    },
+                    Stmt::from(Call {
+                        floats_named: true,
+                        outputs: vec![CallOutput {
+                            register: 0,
+                            dest: RegRef::new(VARIABLE_BASE, 64),
+                        }],
+                        ..Call::to(0x1000, Convention::SysV).with_args(vec![])
+                    }),
                     Stmt::ret(Expr::bin(
                         op,
                         if op == BinOp::Sar {
@@ -118,40 +110,21 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
 fn fused_memory_updates_keep_the_original_operand() {
     let mut candidates = Vec::new();
     for inline in [false, true] {
-        let load = Expr::Load {
-            addr: Box::new(Expr::reg(7, 64)),
-            width: 4,
-            signed: false,
-        };
+        let load = Expr::load(Expr::reg(7, 64), 4);
         let mut statements = Vec::new();
         if !inline {
-            statements.push(Stmt::assign(
-                RegRef {
-                    index: 0,
-                    width: 64,
-                },
-                load.clone(),
-            ));
+            statements.push(Stmt::assign(RegRef::new(0, 64), load.clone()));
         }
         statements.extend([
             Stmt::assign(
-                RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                RegRef::new(0, 64),
                 Expr::bin(
                     BinOp::And,
                     if inline { load } else { Expr::reg(0, 64) },
                     Expr::reg(6, 32),
                 ),
             ),
-            Stmt::assign(
-                RegRef {
-                    index: 6,
-                    width: 64,
-                },
-                Expr::reg(2, 32),
-            ),
+            Stmt::assign(RegRef::new(6, 64), Expr::reg(2, 32)),
             Stmt::store(Expr::reg(7, 64), Expr::reg(0, 64), 8),
             Stmt::ret(Expr::reg(6, 32)),
         ]);
@@ -162,27 +135,15 @@ fn fused_memory_updates_keep_the_original_operand() {
                 "separate_update"
             },
             vec![
-                Param {
-                    index: 7,
-                    name: "p".into(),
-                    ty: CType::pointer_to(CType::U64),
-                },
-                Param {
-                    index: 6,
-                    name: "mask".into(),
-                    ty: CType::U32,
-                },
-                Param {
-                    index: 2,
-                    name: "replacement".into(),
-                    ty: CType::U32,
-                },
+                Param::new(7, "p", CType::pointer_to(CType::U64)),
+                Param::new(6, "mask", CType::U32),
+                Param::new(2, "replacement", CType::U32),
             ],
             CType::U32,
             statements,
         );
         let original = ir.clone();
-        vlk::passes::memory::fuse_load_op_store(&mut ir);
+        ir = common::optimized(ir);
         let mut candidate = printed_candidate(
             ir,
             vec![vec![REGION, 0xffff_ffff, 0xfffa], vec![REGION, 0, 1]],
@@ -198,26 +159,13 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
     let mut candidates = Vec::new();
     for inline in [false, true] {
         for intervening_store in [false, true] {
-            let load = Expr::Load {
-                addr: Box::new(Expr::reg(7, 64)),
-                width: 8,
-                signed: false,
-            };
+            let load = Expr::load(Expr::reg(7, 64), 8);
             let mut statements = Vec::new();
             if !inline {
-                statements.push(Stmt::assign(
-                    RegRef {
-                        index: 0,
-                        width: 64,
-                    },
-                    load.clone(),
-                ));
+                statements.push(Stmt::assign(RegRef::new(0, 64), load.clone()));
             }
             statements.push(Stmt::assign(
-                RegRef {
-                    index: 0,
-                    width: 64,
-                },
+                RegRef::new(0, 64),
                 Expr::bin(
                     BinOp::And,
                     Expr::bin(
@@ -245,16 +193,12 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
                     u8::from(inline),
                     u8::from(intervening_store)
                 ),
-                vec![Param {
-                    index: 7,
-                    name: "p".into(),
-                    ty: CType::pointer_to(CType::U64),
-                }],
+                vec![Param::new(7, "p", CType::pointer_to(CType::U64))],
                 CType::U64,
                 statements,
             );
             let original = ir.clone();
-            vlk::passes::memory::fuse_load_op_store(&mut ir);
+            ir = common::optimized(ir);
             let mut candidate = printed_candidate(ir, vec![vec![REGION]]);
             candidate.ir = original;
             candidates.push(candidate);
@@ -265,7 +209,6 @@ fn fused_memory_updates_keep_truncation_and_memory_order() {
 
 #[test]
 fn indexed_stack_elements_share_storage_with_partial_reads() {
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let mut statements = Vec::new();
     for index in 0..10 {
         statements.push(Stmt::store(
@@ -274,34 +217,21 @@ fn indexed_stack_elements_share_storage_with_partial_reads() {
             8,
         ));
     }
-    let mut value = Expr::Load {
-        addr: Box::new(Expr::bin(
+    let mut value = Expr::load(
+        Expr::bin(
             BinOp::Add,
             slot(-128),
             Expr::bin(BinOp::Mul, Expr::reg(7, 64), Expr::number(8)),
-        )),
-        width: 8,
-        signed: false,
-    };
+        ),
+        8,
+    );
     for offset in [-96, -80] {
-        value = Expr::bin(
-            BinOp::Xor,
-            value,
-            Expr::Load {
-                addr: Box::new(slot(offset)),
-                width: 4,
-                signed: false,
-            },
-        );
+        value = Expr::bin(BinOp::Xor, value, Expr::load(slot(offset), 4));
     }
     statements.push(Stmt::ret(value));
     let ir = synthetic_ir(
         "partial_elements",
-        vec![Param {
-            index: 7,
-            name: "index".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "index", CType::U64)],
         CType::U64,
         statements,
     );

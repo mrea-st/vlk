@@ -15,10 +15,12 @@ mod candidates;
 mod dead_stores;
 mod entry;
 mod facts;
+pub mod frame;
 mod hints;
 mod horn;
 mod loops;
 mod poison;
+mod reads;
 mod run;
 mod samples;
 mod side;
@@ -113,8 +115,8 @@ pub struct Application {
     /// frame.
     pub private_frame: Option<u16>,
     /// What each side's registers and memory hold of the frame on entry to each
-    /// block, where [`vlk_ir::ir::memory::frame_addresses`] follows them.
-    pub frame_addresses: [Option<Vec<vlk_ir::ir::memory::FrameAddresses>>; 2],
+    /// block, where [`frame::frame_addresses`] follows them.
+    pub frame_addresses: [Option<Vec<frame::FrameAddresses>>; 2],
     /// Only when constants alone move each side's stack pointer and no atomic or barrier
     /// can write the frame below the entry stack pointer.
     pub frames: Option<Frames>,
@@ -415,6 +417,10 @@ fn check_with(
     let verdict = crate::constants::with(&application.constant_reads, || {
         check_result(application, solver, rlimit, bounded_rlimit)
     });
+    let verdict = match verdict {
+        Verdict::Proved => reads::more(application).unwrap_or(Verdict::Proved),
+        verdict => verdict,
+    };
     // A pass may rely on a frame its own analysis finds private, which the check takes from
     // none but its own.
     if application.frame_disputed {
@@ -944,7 +950,8 @@ impl Product {
         }
         let blocks = vlk_ir::ir::cfg::index(before);
         let reread = OnceCell::new();
-        let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
+        let masked = poison::registers(application)
+            .ok_or("a register whose number the check gives to a mask")?;
         let (mut candidates, all) = candidates(application, every);
         candidates.extend(masked.iter().map(|&register| poison::candidate(register)));
         let too_many = "more candidate equations and blocks than the check takes";

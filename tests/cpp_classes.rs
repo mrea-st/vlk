@@ -212,15 +212,7 @@ fn named_class_views_preserve_virtual_dispatch_and_base_offsets() {
             }) = &mut statement.kind
             {
                 via.candidates = vec![candidate];
-                *through = Some(Expr::Load {
-                    addr: Box::new(Expr::Load {
-                        addr: Box::new(Expr::reg(parameter, 64)),
-                        width: 8,
-                        signed: false,
-                    }),
-                    width: 8,
-                    signed: false,
-                });
+                *through = Some(Expr::load(Expr::load(Expr::reg(parameter, 64), 8), 8));
                 *args = Some(vec![Expr::reg(parameter, 64)]);
             }
         }

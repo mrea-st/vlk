@@ -74,14 +74,13 @@ fn crackme_fixture_functions_compile(name: &str, flags: &[&str]) {
             .filter(|function| !function.sources.contains(&vlk::loader::NameSource::Plt))
             .map(|function| function.addr)
             .collect();
-        let mut program = String::new();
-        for code in binary
+        let units: Vec<_> = binary
             .decompile_program(&defined, None)
             .expect("program decompiles")
-        {
-            program.push_str(&code.expect("function decompiles"));
-        }
-        let code = vlk::render::combine(&program);
+            .into_iter()
+            .map(|unit| unit.expect("function decompiles"))
+            .collect();
+        let code = vlk::render::join(&units);
         let path = scratch.join(format!("binary-{binaries}.c"));
         std::fs::write(&path, &code).expect("saved combined C");
         let output = Command::new(compiler())

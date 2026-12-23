@@ -161,13 +161,7 @@ impl Runner<'_> {
         size: u64,
         access: Access,
     ) -> Result<(), Stop> {
-        match self
-            .machine
-            .strict_memory
-            .as_mut()
-            .expect("strict memory")
-            .protect_pages(address, size, access)
-        {
+        match self.machine.space.protect_pages(address, size, access) {
             Ok(()) => Ok(()),
             Err(error) => Err(Stop::Error(error)),
         }
@@ -196,7 +190,7 @@ impl Runner<'_> {
         let protections = &self.windows_state().protections;
         let old = protections.get(&start).copied().unwrap_or(initial);
         self.machine.store(args[3], old.into(), 4);
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         if memory
             .protect_pages(start, end - start, permissions)
             .is_err()
@@ -243,11 +237,7 @@ impl Runner<'_> {
                 ));
             }
             self.windows_state_mut().virtual_allocations.remove(&base);
-            self.machine
-                .strict_memory
-                .as_mut()
-                .expect("strict memory")
-                .unmap(base);
+            self.machine.space.unmap(base);
             self.machine
                 .memory
                 .retain(|at, _| *at < base || *at >= allocation_end);
@@ -342,7 +332,7 @@ impl Runner<'_> {
             if total.saturating_add(size) > HEAP_SIZE {
                 return self.windows_failure(8);
             }
-            let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+            let memory = &mut self.machine.space;
             let base = if args[0] == 0 {
                 match memory.map_zeroed(size, false) {
                     Ok(base) => base,

@@ -49,18 +49,15 @@ fn whole_binary_c_and_navigation_are_identical_across_thread_limits() {
         // definitions declare.
         let mut binary = Binary::open(&common::fixtures_dir().join(fixture)).unwrap();
         let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-        let mut expected = String::new();
-        for code in binary
+        let units: Vec<_> = binary
             .decompile_program(&addresses, None)
             .unwrap()
             .into_iter()
             .flatten()
-        {
-            expected.push_str(&code);
-        }
+            .collect();
         assert_eq!(
             String::from_utf8(one.stdout).unwrap(),
-            vlk::render::combine(&expected),
+            vlk::render::join(&units),
             "{fixture}"
         );
 
@@ -147,8 +144,11 @@ fn a_program_prints_each_function_alike_whatever_the_order_it_is_asked_in() {
         second.reverse();
         for ((address, one), other) in addresses.iter().zip(first).zip(second) {
             assert_eq!(
-                one.map_err(|error| error.to_string()),
-                other.map_err(|error| error.to_string()),
+                one.map(|unit| unit.code())
+                    .map_err(|error| error.to_string()),
+                other
+                    .map(|unit| unit.code())
+                    .map_err(|error| error.to_string()),
                 "{fixture} 0x{address:x}"
             );
         }
@@ -375,13 +375,13 @@ void *top(unsigned long n) { return invoke(n); }
 fn a_printed_program_tests_a_narrow_result_of_its_own_function_in_place() {
     let mut binary = Binary::open(&common::fixtures_dir().join("rust_probe")).unwrap();
     let addresses: Vec<_> = binary.image().functions.keys().copied().collect();
-    let code: String = binary
+    let units: Vec<_> = binary
         .decompile_program(&addresses, None)
         .unwrap()
         .into_iter()
         .flatten()
         .collect();
-    let program = vlk::render::combine(&code);
+    let program = vlk::render::join(&units);
     let narrow = ["int8_t", "uint8_t", "int16_t", "uint16_t"];
     // The functions the program defines, with the type each returns.
     let returns: std::collections::HashMap<&str, &str> = program

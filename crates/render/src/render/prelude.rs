@@ -391,8 +391,8 @@ pub(super) fn section(definitions: &str) -> String {
     }
 }
 
-pub fn project_section(declarations: &str) -> String {
-    section(&format!("{PROJECT}#include <stdint.h>\n{declarations}\n"))
+pub(super) fn project_definition(declarations: &str) -> String {
+    format!("{PROJECT}#include <stdint.h>\n{declarations}")
 }
 
 /// Combine standalone outputs with their support definitions printed once.

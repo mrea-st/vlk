@@ -3,23 +3,9 @@ pub(super) mod roles;
 use crate::render::expr::Ctx;
 use crate::render::globals::View;
 use crate::render::int::Printed;
-use vlk_ir::ir::visit::sum_terms;
+use vlk_ir::ir::visit::{scaled, sum_terms};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::{CType, Precision};
-
-/// `index * scale` as its index and scale; anything else is itself once.
-fn scaled(term: &Expr) -> (&Expr, u64) {
-    let Expr::Bin { op, lhs, rhs, .. } = term else {
-        return (term, 1);
-    };
-    match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Shl, index, Expr::Const(shift, _)) if *shift < 64 => (index, 1 << shift),
-        (BinOp::Mul, Expr::Const(scale, _), index) | (BinOp::Mul, index, Expr::Const(scale, _)) => {
-            (index, *scale)
-        }
-        _ => (term, 1),
-    }
-}
 
 /// `*(T *)(base + a * k1 + b * k2)`, with each scale a multiple of the
 /// element size, indexes the table at `base` by `a * (k1 / size) + ...`:
@@ -133,11 +119,7 @@ pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Pri
     Some(view.printed(format!("{name}[{}]", index.text), 13))
 }
 
-pub(super) fn global_access(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<String> {
-    global_access_as(addr, View::Unsigned(width), ctx)
-}
-
-pub(super) fn global_access_as(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<String> {
+pub(super) fn global_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<String> {
     global_pointer(addr, view, ctx).map(|pointer| dereferenced(&pointer))
 }
 
@@ -349,7 +331,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(&ctx.register(base, 64), &member.name),
+            text: arrow(&ctx.register(base, 64), member, ctx),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -362,7 +344,7 @@ fn member_access_anew(addr: &Expr, width: u8, ctx: &Ctx<'_>) -> Option<Place> {
         && let Some(member) = field_of(&pointee, offset, u64::from(width), ctx)
     {
         return Place {
-            text: arrow(name, &member.name),
+            text: arrow(name, member, ctx),
             ty: member.ty.clone(),
         }
         .scalar(u64::from(width));
@@ -578,7 +560,7 @@ fn array_field(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)> {
     Some((
         Place {
             text: match index {
-                Expr::Const(0, _) => arrow(&name, &member.name),
+                Expr::Const(0, _) => arrow(&name, member, ctx),
                 index => format!(
                     "{name}[{}].{}",
                     crate::render::expr::integer_sum(&index, ctx).text,
@@ -620,13 +602,13 @@ pub(crate) fn member_pointer(addr: &Expr, ctx: &Ctx<'_>) -> Option<(Place, u64)>
         .find(|member| member.structure == structure && member.offset == offset)
     {
         let place = Place {
-            text: format!("&{}", arrow(&pointer, &member.name)),
+            text: format!("&{}", arrow(&pointer, member, ctx)),
             ty: member.ty.clone(),
         };
         return Some((place, member.width));
     }
     let member = ctx.members.get(&(structure, offset))?;
-    let text = arrow(&pointer, &member.name);
+    let text = arrow(&pointer, member, ctx);
     let place = match &member.ty {
         CType::Array(element) => Place {
             text,
@@ -971,10 +953,13 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
 
 /// A member through a pointer: one written as the address of an object,
 /// `(&object)`, is the object's own member.
-fn arrow(pointer: &str, member: &str) -> String {
+fn arrow(pointer: &str, member: &vlk_types::types::Member, ctx: &Ctx<'_>) -> String {
+    ctx.members_printed
+        .borrow_mut()
+        .insert((member.structure.clone(), member.name.clone()));
     match object(pointer) {
-        Some(object) => format!("{object}.{member}"),
-        None => format!("{pointer}->{member}"),
+        Some(object) => format!("{object}.{}", member.name),
+        None => format!("{pointer}->{}", member.name),
     }
 }
 

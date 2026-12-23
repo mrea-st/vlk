@@ -50,30 +50,20 @@ impl FloatAbi {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Isa {
     #[serde(rename = "x86_64")]
     X86_64,
-    #[serde(rename = "i386")]
     I386,
-    #[serde(rename = "aarch64")]
     AArch64,
-    #[serde(rename = "arm32")]
     Arm32,
-    #[serde(rename = "riscv32")]
     RiscV32,
-    #[serde(rename = "riscv64")]
     RiscV64,
-    #[serde(rename = "mips32")]
     Mips32,
-    #[serde(rename = "mips64")]
     Mips64,
-    #[serde(rename = "powerpc")]
     PowerPc,
-    #[serde(rename = "powerpc64")]
     PowerPc64,
-    #[serde(rename = "wasm32")]
     Wasm32,
-    #[serde(rename = "unsupported")]
     Unsupported,
 }
 

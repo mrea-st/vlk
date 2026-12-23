@@ -1,7 +1,8 @@
 use super::{Changes, Fact, MAX_GUARD_DEPTH, Ranges, decide, expression, refine, simplify};
+use crate::testing::{self, assign};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::{evaluate, holds, mask};
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, Stmt, StmtKind};
 
 /// A small deterministic generator, so a failure reproduces.
 struct Random(u64);
@@ -225,21 +226,8 @@ fn join_and_meet_bound_the_values_of_both_facts() {
     }
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
-
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
-    ir.blocks = blocks
-        .into_iter()
-        .enumerate()
-        .map(|(index, stmts)| Block {
-            start: 0x10 * index as u64,
-            stmts,
-        })
-        .collect();
-    ir
+    testing::function(Isa::X86_64, blocks)
 }
 
 fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Stmt {

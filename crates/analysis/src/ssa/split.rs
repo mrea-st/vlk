@@ -2,7 +2,10 @@ use super::{Phi, Ssa, build, explicit_reads, lower_with, named, rename_reads};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet};
 use vlk_ir::ir::cfg::{Cfg, Dominators, live_in};
-use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind, VALUE_BASE};
+use vlk_ir::ir::visit::{assignment, children, statement_loads};
+use vlk_ir::ir::{
+    BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind, VALUE_BASE, VARIABLE_BASE,
+};
 
 #[derive(Clone, Copy)]
 enum UpdateScope {
@@ -10,40 +13,56 @@ enum UpdateScope {
     Parameters,
 }
 
-/// The values joined through φs: each set is one variable of the program.
-/// A φ whose value nothing in `needed` reads joins nothing.
-fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) -> Vec<usize> {
-    let mut parent: Vec<usize> = (0..ssa.origin.len()).collect();
-    fn find(parent: &mut [usize], mut index: usize) -> usize {
-        while parent[index] != index {
-            parent[index] = parent[parent[index]];
-            index = parent[index];
+/// Values joined into variables: each set is named by one of its values.
+struct Classes(Vec<usize>);
+
+impl Classes {
+    /// Every value a variable of its own.
+    fn apart(values: usize) -> Self {
+        Self((0..values).collect())
+    }
+
+    fn root(&mut self, mut index: usize) -> usize {
+        while self.0[index] != index {
+            self.0[index] = self.0[self.0[index]];
+            index = self.0[index];
         }
         index
     }
-    for phi in ssa.phis.iter().flatten() {
-        if !needed.contains(&phi.value) {
-            continue;
-        }
-        let value = usize::from(phi.value - VALUE_BASE);
+
+    fn of(&mut self, value: u16) -> usize {
+        self.root(usize::from(value - VALUE_BASE))
+    }
+
+    fn webs(mut self) -> Webs {
+        Webs((0..self.0.len()).map(|index| self.root(index)).collect())
+    }
+}
+
+/// The values a φ joins are one variable. A φ whose value nothing in `needed` reads joins
+/// nothing.
+fn joined_by_phis(ssa: &Ssa, needed: &FxHashSet<u16>) -> Classes {
+    let mut classes = Classes::apart(ssa.origin.len());
+    for phi in needed_phis(ssa, needed) {
         for arg in &phi.args {
-            let (a, b) = (
-                find(&mut parent, value),
-                find(&mut parent, usize::from(arg - VALUE_BASE)),
-            );
-            parent[a] = b;
+            let (value, arg) = (classes.of(phi.value), classes.of(*arg));
+            classes.0[value] = arg;
         }
     }
-    // Intermediate updates of a loop-carried local belong to that local too,
-    // including a value restored from a spill before the final increment.
-    let mut joined_phi = vec![false; parent.len()];
-    for phi in ssa.phis.iter().flatten() {
-        if needed.contains(&phi.value) {
-            let root = find(&mut parent, usize::from(phi.value - VALUE_BASE));
-            joined_phi[root] = true;
-        }
-    }
-    fn note_address(expr: &Expr, values: &mut FxHashSet<u16>) {
+    classes
+}
+
+fn needed_phis<'a>(ssa: &'a Ssa, needed: &'a FxHashSet<u16>) -> impl Iterator<Item = &'a Phi> {
+    ssa.phis
+        .iter()
+        .flatten()
+        .filter(|phi| needed.contains(&phi.value))
+}
+
+/// The values the code reads or writes memory at, with what a constant was added to for
+/// it, and those it returns as a pointer.
+fn addresses(ssa: &Ssa) -> FxHashSet<u16> {
+    fn note(expr: &Expr, values: &mut FxHashSet<u16>) {
         match expr {
             Expr::Reg {
                 index,
@@ -52,130 +71,140 @@ fn congruence_classes(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope) ->
                 values.insert(*index);
             }
             Expr::Bin {
-                op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
+                op: BinOp::Add | BinOp::Sub,
                 lhs,
                 rhs,
                 ..
-            } if matches!(rhs.as_ref(), Expr::Const(..)) => note_address(lhs, values),
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => note(lhs, values),
             _ => {}
         }
     }
-    fn memory_addresses(expr: &Expr, values: &mut FxHashSet<u16>) {
-        if let Expr::Load { addr, .. } = expr {
-            note_address(addr, values);
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            memory_addresses(child, values);
-        }
-    }
-    let mut addresses = FxHashSet::default();
+    let mut values = FxHashSet::default();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
         match &stmt.kind {
-            StmtKind::Store { addr, .. } => note_address(addr, &mut addresses),
-            StmtKind::Ret { value, .. } if ssa.ir.ret_type.is_pointer() => {
-                note_address(value, &mut addresses)
-            }
+            StmtKind::Store { addr, .. } => note(addr, &mut values),
+            StmtKind::Ret { value, .. } if ssa.ir.ret_type.is_pointer() => note(value, &mut values),
             _ => {}
         }
-        for operand in stmt.operands() {
-            memory_addresses(operand, &mut addresses);
+        for (addr, _) in statement_loads(stmt) {
+            note(addr, &mut values);
         }
     }
-    let mut addressed = vec![false; parent.len()];
-    for value in addresses {
-        let root = find(&mut parent, usize::from(value - VALUE_BASE));
-        addressed[root] = true;
+    values
+}
+
+/// What the code says of the variable a value belongs to.
+#[derive(Clone, Copy, Default)]
+struct Use {
+    /// A φ joins it with another value.
+    joined: bool,
+    /// It holds an address the code uses.
+    address: bool,
+}
+
+/// A value computed from another one of the same register.
+struct Update {
+    value: u16,
+    from: u16,
+    /// The value moves a pointer by a constant.
+    pointer: bool,
+}
+
+/// Joins a value with the one it updates where a reader takes both for one variable, which
+/// no φ asks for: `x = x | 1` of a local, `p = p + 8` of a pointer the code reads at, and
+/// every step between two values a φ joins, as one restored from a spill before the last
+/// increment of a loop.
+fn join_updates(ssa: &Ssa, needed: &FxHashSet<u16>, scope: UpdateScope, classes: &mut Classes) {
+    let mut uses = vec![Use::default(); classes.0.len()];
+    for phi in needed_phis(ssa, needed) {
+        uses[classes.of(phi.value)].joined = true;
     }
+    for value in addresses(ssa) {
+        uses[classes.of(value)].address = true;
+    }
+    let join = |classes: &mut Classes, uses: &mut [Use], value: usize, from: usize| {
+        classes.0[from] = value;
+        uses[value].joined |= uses[from].joined;
+        uses[value].address |= uses[from].address;
+    };
     let mut updates = Vec::new();
     for stmt in ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-        if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
-            let defined = usize::from(dest.index - VALUE_BASE);
-            let origin = ssa.origin[defined];
-            let parameter = ssa.ir.params.iter().find(|param| param.index == origin);
-            if origin < vlk_ir::ir::VARIABLE_BASE
-                && (matches!(scope, UpdateScope::Locals) || parameter.is_none())
-            {
+        let Some((dest, value)) = assignment(stmt) else {
+            continue;
+        };
+        let origin = ssa.register_of(dest.index);
+        let local = origin >= VARIABLE_BASE;
+        let parameter = ssa.ir.params.iter().find(|param| param.index == origin);
+        if !local && (matches!(scope, UpdateScope::Locals) || parameter.is_none()) {
+            continue;
+        }
+        let pointer =
+            parameter.is_some_and(|param| param.ty.is_pointer()) || holds_pointer(&ssa.ir, origin);
+        let bitwise = matches!(
+            value,
+            Expr::Bin {
+                op: BinOp::And | BinOp::Or | BinOp::Xor,
+                ..
+            }
+        );
+        let whole = dest.width >= vlk_arch::arch::pointer_bytes(ssa.ir.isa) * 8;
+        let updated = whole
+            && match value {
+                Expr::Bin { op, lhs, rhs, .. } if pointer => {
+                    matches!(op, BinOp::Add | BinOp::Sub)
+                        && matches!(rhs.as_ref(), Expr::Const(..))
+                        && matches!(lhs.as_ref(), Expr::Reg { index, width }
+                            if *width == dest.width && ssa.register_of(*index) == origin)
+                }
+                Expr::Bin { .. } => bitwise || !local,
+                _ => false,
+            };
+        for from in explicit_reads(stmt) {
+            if ssa.register_of(from) != origin {
                 continue;
             }
-            let pointer = parameter.is_some_and(|param| param.ty.is_pointer())
-                || ssa
-                    .ir
-                    .value_types
+            updates.push(Update {
+                value: dest.index,
+                from,
+                pointer: pointer && updated,
+            });
+            let entered = |classes: &mut Classes| {
+                ssa.entry
                     .get(&origin)
-                    .is_some_and(vlk_types::types::CType::is_pointer)
-                || ssa.ir.pointer_values.contains(&origin)
-                || ssa
-                    .ir
-                    .structures
-                    .iter()
-                    .any(|structure| structure.elements.contains(&origin));
-            let updated = dest.width >= vlk_arch::arch::pointer_bytes(ssa.ir.isa) * 8
-                && match value {
-                    Expr::Bin {
-                        op: vlk_ir::ir::BinOp::And | vlk_ir::ir::BinOp::Or | vlk_ir::ir::BinOp::Xor,
-                        ..
-                    } => !pointer,
-                    Expr::Bin {
-                        op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
-                        lhs,
-                        rhs,
-                        ..
-                    } if pointer => {
-                        matches!((lhs.as_ref(), rhs.as_ref()), (Expr::Reg { index, width }, Expr::Const(..)) if *width == dest.width && ssa.register_of(*index) == origin)
-                    }
-                    Expr::Bin { .. } if origin < vlk_ir::ir::VARIABLE_BASE && !pointer => true,
-                    _ => false,
-                };
-            for read in explicit_reads(stmt) {
-                let used = usize::from(read - VALUE_BASE);
-                if origin == ssa.origin[used] {
-                    updates.push((defined, used, pointer && updated));
-                    let entry_update = origin >= vlk_ir::ir::VARIABLE_BASE
-                        || pointer
-                        || matches!(
-                            value,
-                            Expr::Bin {
-                                op: vlk_ir::ir::BinOp::And
-                                    | vlk_ir::ir::BinOp::Or
-                                    | vlk_ir::ir::BinOp::Xor,
-                                ..
-                            }
-                        )
-                        || ssa.entry.get(&origin).is_some_and(|entry| {
-                            find(&mut parent, usize::from(*entry - VALUE_BASE))
-                                == find(&mut parent, used)
-                        });
-                    let address_update = !pointer || addressed[find(&mut parent, defined)];
-                    if updated && entry_update && address_update {
-                        let a = find(&mut parent, defined);
-                        let b = find(&mut parent, used);
-                        parent[b] = a;
-                        joined_phi[a] |= joined_phi[b];
-                        addressed[a] |= addressed[b];
-                    }
-                }
+                    .is_some_and(|entry| classes.of(*entry) == classes.of(from))
+            };
+            let (into, joined) = (classes.of(dest.index), classes.of(from));
+            if updated
+                && (local || pointer || bitwise || entered(classes))
+                && (!pointer || uses[into].address)
+            {
+                join(classes, &mut uses, into, joined);
             }
         }
     }
-    loop {
-        let mut changed = false;
-        for &(defined, used, pointer_update) in &updates {
-            let a = find(&mut parent, defined);
-            let b = find(&mut parent, used);
-            if a != b && (joined_phi[a] || (pointer_update && addressed[a])) {
-                parent[b] = a;
-                joined_phi[a] |= joined_phi[b];
-                addressed[a] |= addressed[b];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for update in &updates {
+            let (into, joined) = (classes.of(update.value), classes.of(update.from));
+            if into != joined && (uses[into].joined || (update.pointer && uses[into].address)) {
+                join(classes, &mut uses, into, joined);
                 changed = true;
             }
         }
-        if !changed {
-            break;
-        }
     }
-    (0..parent.len())
-        .map(|index| find(&mut parent, index))
-        .collect()
+}
+
+/// Whether the analyses before took `variable` for a pointer.
+fn holds_pointer(ir: &FunctionIr, variable: u16) -> bool {
+    ir.value_types
+        .get(&variable)
+        .is_some_and(vlk_types::types::CType::is_pointer)
+        || ir.pointer_values.contains(&variable)
+        || ir
+            .structures
+            .iter()
+            .any(|structure| structure.elements.contains(&variable))
 }
 
 /// Vector register halves holding vector data rather than a scalar float: loaded with
@@ -193,12 +222,20 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
             if let StmtKind::Assign { dest, value, .. } = &stmt.kind
                 && half(dest.index)
             {
+                let mut applied = Vec::new();
+                operations(value, &mut applied);
+                let float = applied.iter().any(|(op, _)| op.on_floats());
                 let mut lanes = false;
-                let mut float = false;
-                lane_operands(value, &mut lanes, &mut float, &mut vectors, &half);
+                for (_, args) in applied.iter().filter(|(op, _)| op.on_lanes()) {
+                    lanes = true;
+                    vectors.extend(args.iter().filter_map(|arg| match arg {
+                        Expr::Reg { index, .. } if half(*index) => Some(*index),
+                        _ => None,
+                    }));
+                }
                 // Integer sums and products of halves are lane arithmetic too.
                 if let Expr::Bin {
-                    op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub | vlk_ir::ir::BinOp::Mul,
+                    op: BinOp::Add | BinOp::Sub | BinOp::Mul,
                     lhs,
                     rhs,
                     ..
@@ -292,69 +329,13 @@ fn vector_values(ssa: &Ssa) -> FxHashSet<u16> {
     }
 }
 
-/// Notes whether `expr` holds an integer lane operation or floating-point
-/// arithmetic, adding the vector halves a lane operation reads to `vectors`.
-fn lane_operands(
-    expr: &Expr,
-    lanes: &mut bool,
-    float: &mut bool,
-    vectors: &mut FxHashSet<u16>,
-    half: &dyn Fn(u16) -> bool,
-) {
-    use vlk_ir::ir::Operation;
+/// The operations in `expr` with their arguments.
+fn operations<'e>(expr: &'e Expr, found: &mut Vec<(Operation, &'e [Expr])>) {
     if let Expr::Apply { op, args } = expr {
-        match op {
-            Operation::Lanes(..)
-            | Operation::InterleaveLow(_)
-            | Operation::InterleaveHigh(_)
-            | Operation::SignBits(_)
-            | Operation::SumLanes(_)
-            | Operation::Pack { .. }
-            | Operation::MultiplyAddPairs
-            | Operation::SumAbsoluteDifferences
-            | Operation::SumLanesLong { .. } => {
-                *lanes = true;
-                for arg in args {
-                    if let Expr::Reg { index, .. } = arg
-                        && half(*index)
-                    {
-                        vectors.insert(*index);
-                    }
-                }
-            }
-            Operation::FloatAdd(_)
-            | Operation::FloatSub(_)
-            | Operation::FloatMul(_)
-            | Operation::FloatDiv(_)
-            | Operation::FloatSqrt(_)
-            | Operation::FloatNegate(_)
-            | Operation::FloatAbs(_)
-            | Operation::FloatMulAdd(_)
-            | Operation::FloatExtreme { .. }
-            | Operation::FloatEqual(_)
-            | Operation::FloatLess(_)
-            | Operation::FloatLessEqual(_)
-            | Operation::FloatUnordered(_)
-            | Operation::Extended(
-                vlk_ir::ir::ExtendedOp::Equal
-                | vlk_ir::ir::ExtendedOp::Less
-                | vlk_ir::ir::ExtendedOp::LessEqual
-                | vlk_ir::ir::ExtendedOp::Unordered,
-            )
-            | Operation::IntToFloat { .. }
-            | Operation::FloatToInt { .. }
-            | Operation::FloatRound(..)
-            | Operation::FloatConvert { .. }
-            | Operation::ExtendSignificand(_)
-            | Operation::ExtendTop(_)
-            | Operation::RoundExtended(_)
-            | Operation::FloatQuiet(_)
-            | Operation::Extended(_) => *float = true,
-            _ => {}
-        }
+        found.push((*op, args));
     }
-    for child in vlk_ir::ir::visit::children(expr) {
-        lane_operands(child, lanes, float, vectors, half);
+    for child in children(expr) {
+        operations(child, found);
     }
 }
 
@@ -478,7 +459,9 @@ fn split(ir: &mut FunctionIr, registers: &[u16], scope: UpdateScope) {
         return;
     };
     let (needed, implicit) = needed_values(&ssa);
-    let webs = Webs(congruence_classes(&ssa, &needed, scope));
+    let mut classes = joined_by_phis(&ssa, &needed);
+    join_updates(&ssa, &needed, scope, &mut classes);
+    let webs = classes.webs();
     let mut kept = webs.kept(&ssa, &needed, &implicit, scope);
     // The printed code does not unwind into the middle of a block, so its names are left free.
     if matches!(scope, UpdateScope::Locals) {
@@ -613,8 +596,7 @@ impl Webs {
         for output in stmts().flat_map(Stmt::call_outputs) {
             let root = self.of(output.dest.index);
             if !read.contains(&root)
-                || (matches!(scope, UpdateScope::Parameters)
-                    && ssa.origin[root] < vlk_ir::ir::VARIABLE_BASE)
+                || (matches!(scope, UpdateScope::Parameters) && ssa.origin[root] < VARIABLE_BASE)
             {
                 kept.insert(root);
             }
@@ -698,9 +680,9 @@ impl Webs {
             .iter()
             .chain(variables.keys())
             .copied()
-            .filter(|index| (vlk_ir::ir::VARIABLE_BASE..VALUE_BASE).contains(index))
+            .filter(|index| (VARIABLE_BASE..VALUE_BASE).contains(index))
             .max()
-            .map_or(vlk_ir::ir::VARIABLE_BASE, |index| index.saturating_add(1));
+            .map_or(VARIABLE_BASE, |index| index.saturating_add(1));
         (order.len() <= usize::from(VALUE_BASE.saturating_sub(next))).then(|| {
             order
                 .into_iter()

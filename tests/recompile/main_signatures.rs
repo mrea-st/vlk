@@ -5,29 +5,13 @@ fn main_parameters_use_standard_types_and_preserve_byte_addresses() {
     for isa in [Isa::X86_64, Isa::AArch64] {
         let convention = Convention::of(isa, vlk::target::Format::Elf, false);
         let registers = convention.arguments();
-        let load = |address, width| Expr::Load {
-            addr: Box::new(address),
-            width,
-            signed: false,
-        };
+        let load = |address, width| Expr::load(address, width);
         let mut ir = synthetic_ir(
             "main",
             vec![
-                Param {
-                    index: registers[0],
-                    name: "a0".into(),
-                    ty: CType::U32,
-                },
-                Param {
-                    index: registers[1],
-                    name: "a1".into(),
-                    ty: CType::pointer_to(CType::int(1, false)),
-                },
-                Param {
-                    index: registers[2],
-                    name: "a2".into(),
-                    ty: CType::U64,
-                },
+                Param::new(registers[0], "a0", CType::U32),
+                Param::new(registers[1], "a1", CType::pointer_to(CType::int(1, false))),
+                Param::new(registers[2], "a2", CType::U64),
             ],
             CType::U32,
             vec![Stmt::ret(Expr::bin(
@@ -67,11 +51,7 @@ fn main_with_only_argc_adds_argv_and_no_inputs_use_void() {
         let params = if count == 0 {
             vec![]
         } else {
-            vec![Param {
-                index: 7,
-                name: "count".into(),
-                ty: CType::U32,
-            }]
+            vec![Param::new(7, "count", CType::U32)]
         };
         let ir = synthetic_ir(
             "main",

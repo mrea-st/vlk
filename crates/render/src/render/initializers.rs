@@ -1,6 +1,7 @@
 use super::function::declarations::Declaration;
+use super::function::mentioned_names;
 use super::lines::{Body, Code, Line};
-use super::variables::{Mentions, WordSearch};
+use super::variables::{Mentions, mentions};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The blocks around each line, by the lines that open them.
@@ -33,14 +34,14 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
     let lines = &body.lines;
     let scopes = Scopes::of(lines);
     let texts: Vec<_> = lines.iter().map(|line| line.code.text()).collect();
-    // The lines each word is on.
-    let mut words: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
+    // The lines each name is on.
+    let mut names: FxHashMap<&str, Vec<usize>> = FxHashMap::default();
     let mut labels = FxHashMap::default();
     let mut jumps = Vec::new();
     let mut cases = Vec::new();
     for (position, (line, text)) in lines.iter().zip(&texts).enumerate() {
-        for word in text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-            let at = words.entry(word).or_default();
+        for name in mentioned_names(text) {
+            let at = names.entry(name).or_default();
             if at.last() != Some(&position) {
                 at.push(position);
             }
@@ -59,8 +60,7 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
         let Declaration::Variable { name, .. } = declaration else {
             continue;
         };
-        let search = WordSearch::new(name);
-        let Some((&position, later)) = words
+        let Some((&position, later)) = names
             .get(name.as_str())
             .and_then(|mentioned| mentioned.split_first())
         else {
@@ -73,7 +73,7 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
         };
         if assignment.target != *name
             || assignment.operator.is_some()
-            || search.contains(&assignment.value.text)
+            || mentions(&assignment.value.text, name)
         {
             continue;
         }
@@ -120,7 +120,7 @@ pub(super) fn fold(declarations: &mut Vec<Declaration>, body: &mut Body) {
         if declarations
             .iter()
             .enumerate()
-            .any(|(other, text)| other != declared && search.contains(text.text()))
+            .any(|(other, text)| other != declared && mentions(text.text(), name))
         {
             continue;
         }

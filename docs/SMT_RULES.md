@@ -451,7 +451,7 @@ a time, the application is checked as a whole:
   minus constants, the check computes its distance from the entry value at the start of each
   block, which must be the same on every path. Such a register holds its distance until it is
   written, whatever memory holds, as the stack pointer does
-  ([`stack_offsets`](../crates/ir/src/ir/memory.rs)).
+  ([`stack_offsets`](../crates/validate/src/product/frame.rs)).
 
 ### Assumptions
 
@@ -596,7 +596,7 @@ The whole-function check assumes the following:
   assumed of the callers not seen, and counted apart.
 - A slot of the frame that a register is saved in and reloaded from is not written by a store
   through an address the walk does not follow, nor by a callee.
-- A load that a pass adds or removes has no effect of its own, constant data is never written,
+- A load that a pass removes has no effect of its own, constant data is never written,
   and a division by zero on x86 faults, so nothing after it is compared.
 
 Each is a value of [`Assumption`](../crates/validate/src/product/assumption.rs), recorded
@@ -619,6 +619,14 @@ applications that take each.
 What the callers read is found in every function of the fixture as it was lifted, before any
 application is checked as a whole.
 
+### How often memory is read
+
+Two reads of one place with no store or call between them give one value in the comparison. Where
+the memory is volatile or another thread writes it, the second read may give a value the original
+never saw. So an application is also refuted where a path of the rewritten side loads from outside
+the frame more often than the same path of the original. Loads from constant addresses in constant
+data do not count, and a load split into adjoining parts counts once.
+
 ### What is not checked, and the results
 
 The run counts unchecked applications by reason: applications that add, remove or reorder blocks,
@@ -628,7 +636,8 @@ outside the blocks; and branches on flags, indirect branches and unsupported sta
 A refutation the check may also give of a right rewrite is counted apart as unsure, with its
 reason: the frame is private by the passes' analysis alone, the original hands on an undefined
 value in a statement other than an assignment, a callee of unknown arguments may read the slot
-that differs, or the walk loses a register at a return.
+that differs, a load that is added may be from the frame, or the walk loses a register at a
+return.
 
 The test fails when an application is not proved, when a fixture does not open or a function of it
 does not decompile, and when a pass has more unsure, undecided or unchecked applications than

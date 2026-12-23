@@ -49,7 +49,9 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
     if !found {
         return None;
     }
-    let first = registers.last().map_or(0, |register| register + 1);
+    let first = registers
+        .last()
+        .map_or(Some(0), |register| register.checked_add(1))?;
     let mut assigned = application.clone();
     assigned.scratch_reads.clear();
     for (index, (old, new)) in application

@@ -27,6 +27,20 @@ pub fn sum_terms<'e>(expr: &'e Expr, negative: bool, out: &mut Vec<(&'e Expr, bo
     }
 }
 
+/// `index * scale`, also as a shift, as its index and scale; anything else is itself once.
+pub fn scaled(term: &Expr) -> (&Expr, u64) {
+    let Expr::Bin { op, lhs, rhs, .. } = term else {
+        return (term, 1);
+    };
+    match (op, lhs.as_ref(), rhs.as_ref()) {
+        (BinOp::Shl, index, Expr::Const(shift, _)) if *shift < 64 => (index, 1 << shift),
+        (BinOp::Mul, Expr::Const(scale, _), index) | (BinOp::Mul, index, Expr::Const(scale, _)) => {
+            (index, *scale)
+        }
+        _ => (term, 1),
+    }
+}
+
 pub fn children(expr: &Expr) -> impl IntoIterator<Item = &Expr> {
     // Unused places of the array.
     let none = &Expr::Const(0, super::Origin::Number);

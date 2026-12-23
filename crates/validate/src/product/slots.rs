@@ -3,7 +3,7 @@
 //!
 //! An access is private to its side when that side hands out no address in its frame
 //! ([`super::facts::frame_private`]), the access's address is a frame base plus a constant
-//! ([`vlk_ir::ir::memory::FrameAddresses::offset`]), and every byte it reaches lies below
+//! ([`FrameAddresses::offset`]), and every byte it reaches lies below
 //! the stack pointer's value on entry, or where the convention has the caller leave room
 //! for the function to keep its register arguments. Nothing but the function then reaches those bytes,
 //! and a callee only from its own stack pointer, as far as [`call_reach`] says. Each slot,
@@ -14,11 +14,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vlk_ir::ir::memory::{CallReach, FrameAddresses, call_reach, sp_offset};
+use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Block, Expr, RegRef, Stmt, StmtKind};
 
 use super::Application;
 use super::facts::frame_private;
+use super::frame::FrameAddresses;
 use super::run::observable;
 use crate::registers_read;
 

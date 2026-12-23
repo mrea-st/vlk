@@ -1,12 +1,12 @@
-//! Atomic operations on memory, for both runs.
+//! Atomic operations on memory.
 
-use super::domain::Domain;
+use super::domain::Values;
 use vlk_ir::ir::{AtomicOp, BinOp, Cond};
 
 /// Carries out `op` on `width` bytes of memory with the inputs `args`: the
 /// address, then an operand and an expected value for each of `parts` equal
 /// parts. Returns what each part of memory held.
-pub(super) fn execute<D: Domain>(
+pub(super) fn execute<D: Values>(
     domain: &mut D,
     op: AtomicOp,
     width: u8,
@@ -15,21 +15,21 @@ pub(super) fn execute<D: Domain>(
 ) -> Result<Vec<D::Value>, D::Error> {
     let part = width / parts as u8;
     let bits = u32::from(part) * 8;
-    let Some((address, inputs)) = args.split_first().filter(|_| part != 0) else {
-        return Err(domain.error("invalid atomic operands"));
+    let Some((address, inputs)) = args.split_first().filter(|_| (1..=8).contains(&part)) else {
+        return Err(D::invalid("invalid atomic operands"));
     };
     let address = domain.resolve(address)?;
     let mut places = Vec::new();
     for index in 0..parts {
         let Some(at) = address.checked_add(index as u64 * u64::from(part)) else {
-            return Err(domain.error("atomic memory address overflows"));
+            return Err(D::invalid("atomic memory address overflows"));
         };
         places.push((at, domain.load(at, part)?));
     }
     let old = places.iter().map(|(_, old)| old.clone()).collect();
     let input = |domain: &mut D, index: usize| match inputs.get(index) {
         Some(value) => domain.low(value, bits),
-        None => Err(domain.error("missing atomic operand")),
+        None => Err(D::invalid("missing atomic operand")),
     };
     match op {
         AtomicOp::Load => {}
@@ -64,7 +64,7 @@ pub(super) fn execute<D: Domain>(
 
 /// What memory that holds `held` holds after an operation without a
 /// condition.
-fn stored<D: Domain>(
+fn stored<D: Values>(
     domain: &mut D,
     op: AtomicOp,
     held: &D::Value,

@@ -9,11 +9,7 @@ fn argument_register(position: usize) -> Expr {
 }
 
 pub(super) fn sc_load(address: u64) -> Expr {
-    Expr::Load {
-        addr: Box::new(Expr::number(address)),
-        width: 8,
-        signed: false,
-    }
+    Expr::load(Expr::number(address), 8)
 }
 
 pub(super) fn sc_store(address: u64, value: Expr) -> Stmt {
@@ -41,11 +37,7 @@ pub(super) fn sc_ir(name: &str, types: Vec<CType>, blocks: Vec<Block>) -> Functi
         .into_iter()
         .zip([7, 6, 2])
         .enumerate()
-        .map(|(position, (ty, index))| Param {
-            index,
-            name: format!("argument_{position}"),
-            ty,
-        })
+        .map(|(position, (ty, index))| Param::new(index, format!("argument_{position}"), ty))
         .collect();
     let mut ir = synthetic_ir(name, params, CType::U64, Vec::new());
     ir.blocks = blocks;
@@ -286,11 +278,7 @@ fn printed_short_circuit_conditions_keep_order_and_effects() {
         nonzero(1),
         (
             Cond::Eq,
-            Expr::Load {
-                addr: Box::new(argument_register(0)),
-                width: 8,
-                signed: false,
-            },
+            Expr::load(argument_register(0), 8),
             Expr::number(0x1234),
         ),
         false,

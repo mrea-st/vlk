@@ -7,7 +7,12 @@ mod words;
 
 pub(crate) use words::Layout;
 pub use words::join_words;
-use words::{Half, record_packed, record_word, rejoin, unpack};
+use words::{Packed, Words, record_packed, record_word, rejoin, unpack};
+
+use super::remembered::Remembered;
+
+/// The value each register is a copy of the sign of, in its low bits.
+type Signs = Remembered<(u16, u32), Expr>;
 
 const WORD: u64 = 0xffff_ffff;
 
@@ -34,9 +39,9 @@ fn simplify_unchecked(ir: &mut FunctionIr) {
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     for block in &mut ir.blocks {
         let mut constants: FxHashMap<u16, u64> = FxHashMap::default();
-        let mut signs: FxHashMap<(u16, u32), Expr> = FxHashMap::default();
-        let mut words: FxHashMap<u16, (Half, Expr)> = FxHashMap::default();
-        let mut packed: FxHashMap<u16, (Expr, Expr)> = FxHashMap::default();
+        let mut signs = Signs::default();
+        let mut words = Words::default();
+        let mut packed = Packed::default();
         for stmt in &mut block.stmts {
             for operand in stmt.operands_mut() {
                 unpack(operand, &packed);
@@ -167,7 +172,7 @@ fn frame_distance(expr: &Expr, sp: u16) -> Option<u64> {
 /// signed one. The quotient of such a dividend fits unless the divisor is zero
 /// or the smallest value is divided by minus one, where the processor faults on
 /// the narrow division as it does on the wide one.
-fn narrow_divisions(expr: &mut Expr, signs: &FxHashMap<(u16, u32), Expr>) {
+fn narrow_divisions(expr: &mut Expr, signs: &Signs) {
     use vlk_ir::ir::Operation;
     for child in vlk_ir::ir::visit::children_mut(expr) {
         narrow_divisions(child, signs);
@@ -190,7 +195,7 @@ fn narrow_divisions(expr: &mut Expr, signs: &FxHashMap<(u16, u32), Expr>) {
     };
     let extends = if *signed {
         let of = match low_bits(high, bits) {
-            Expr::Reg { index, .. } => signs.get(&(*index, bits)),
+            Expr::Reg { index, .. } => signs.get((*index, bits)),
             value => sign_copied(value, bits),
         };
         of.is_some_and(|value| low_bits(value, bits) == low_bits(low, bits))
@@ -258,25 +263,17 @@ fn sign_copied(expr: &Expr, bits: u32) -> Option<&Expr> {
 }
 
 /// Records a register whose low 16, 32 or 64 bits are copies of the sign of a
-/// value of as many bits, until a statement writes it or what the value reads.
-fn record_signs(stmt: &Stmt, signs: &mut FxHashMap<(u16, u32), Expr>) {
-    let writes = |register: u16| vlk_ir::ir::visit::statement_writes_register(stmt, register);
-    signs.retain(|(register, _), value| {
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(value, &mut reads);
-        !writes(*register) && !reads.into_iter().any(writes)
-    });
+/// value of as many bits.
+fn record_signs(stmt: &Stmt, signs: &mut Signs) {
+    signs.step(stmt);
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return;
     };
     for bits in [16, 32, 64] {
-        let Some(of) = sign_copied(value, bits) else {
-            continue;
-        };
-        if !vlk_ir::ir::visit::reads_register(of, dest.index)
+        if let Some(of) = sign_copied(value, bits)
             && !vlk_ir::ir::visit::reads_memory(of)
         {
-            signs.insert((dest.index, bits), of.clone());
+            signs.insert((dest.index, bits), of.clone(), dest.index, &[of]);
         }
     }
 }

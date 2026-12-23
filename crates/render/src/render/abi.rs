@@ -1,11 +1,9 @@
-use rustc_hash::FxHashSet;
-
-use vlk_ir::ir::{FunctionIr, StmtKind};
+use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{AbiPiece, CType, Param};
 
-use super::{Symbols, abi_objects, declaration, expr, vacant_name};
+use super::names::Names;
+use super::{abi_objects, declaration, expr, vacant_name};
 use vlk_analysis::passes::abi_plan;
-use vlk_types::types::sanitize;
 
 #[derive(Clone)]
 pub(super) struct Capture {
@@ -39,11 +37,8 @@ pub(super) struct Plan {
     pub captures: Vec<Capture>,
     pub pointers: Vec<abi_objects::Binding>,
     pub result: Option<ResultObject>,
-    pointer_parameters: Vec<Option<usize>>,
     pub big_endian: bool,
     words: bool,
-    /// The parameters the body reads under their own names, which keep them.
-    fixed: Vec<usize>,
     /// The parameters that arrive in a register of their own.
     kept: Vec<Param>,
     ret: CType,
@@ -63,10 +58,61 @@ enum ResultAddress {
 
 pub use vlk_analysis::passes::abi_plan::prints_declaration;
 
+fn physical(ir: &FunctionIr, register: u16) -> Param {
+    ir.params
+        .iter()
+        .find(|param| param.index == register)
+        .expect("a physical parameter the plan keeps")
+        .clone()
+}
+
+/// Names the logical parameters of `plan` as the source does where C and the names in
+/// `taken` allow it.
+pub(super) fn name_parameters(plan: &mut abi_plan::Plan, ir: &FunctionIr, taken: &mut Names<'_>) {
+    for &abi_plan::Fixed { position, register } in &plan.fixed {
+        plan.params[position].0 = match register {
+            Some(register) => physical(ir, register).name,
+            None => ir
+                .stack_params
+                .iter()
+                .find(|param| param.position == position)
+                .expect("a stack parameter the plan keeps")
+                .name
+                .clone(),
+        };
+        taken.insert(plan.params[position].0.clone());
+    }
+    if plan.words {
+        taken.extend(
+            plan.captures
+                .iter()
+                .filter(|capture| capture.field.is_none())
+                .map(|capture| physical(ir, capture.register).name),
+        );
+    }
+    let mut rename = Vec::new();
+    for (position, (name, _)) in plan.params.iter_mut().enumerate() {
+        if plan.fixed.iter().any(|fixed| fixed.position == position) {
+            continue;
+        }
+        if name.is_empty() || name.starts_with(|character: char| character.is_ascii_digit()) {
+            *name = format!("arg_{position}");
+            rename.push(position);
+        } else if !taken.insert(name.clone()) || vlk_types::types::reserved_identifier(name) {
+            rename.push(position);
+        }
+    }
+    for position in rename {
+        let name = &mut plan.params[position].0;
+        *name = vacant_name(name, taken);
+    }
+}
+
 impl Plan {
-    /// The plan the analysis recorded for `ir`, with names for the
-    /// variables the body reads the entry values through.
-    pub fn named(facts: abi_plan::Plan, ir: &FunctionIr, symbols: &Symbols) -> Self {
+    /// The plan the analysis recorded for `ir`, its parameters named by
+    /// [`name_parameters`], with names for the variables the body reads the entry
+    /// values through.
+    pub fn named(facts: abi_plan::Plan, ir: &FunctionIr, names: &mut Names<'_>) -> Self {
         let declared = facts.declared().collect();
         let abi_plan::Plan {
             params,
@@ -75,78 +121,30 @@ impl Plan {
             result,
             big_endian,
             words,
-            fixed,
+            fixed: _,
             kept,
             ret,
             result_address,
         } = facts;
-        let mut reserved = super::names::Names::over(
-            [
-                &symbols.reserved_names,
-                &symbols.written().functions,
-                &symbols.written().data,
-            ],
-            ir.params
-                .iter()
-                .map(|param| param.name.clone())
-                .chain(ir.stack_params.iter().map(|param| param.name.clone()))
-                .chain(
-                    ir.declared_signature
-                        .iter()
-                        .flat_map(|signature| &signature.params)
-                        .map(|(name, _)| sanitize(name)),
-                )
-                .chain(
-                    ir.definitions
-                        .iter()
-                        .flat_map(|definition| definition.fields.iter().cloned()),
-                ),
-        );
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            if let StmtKind::Assign { dest, .. } = &stmt.kind {
-                reserved.insert(vlk_ir::ir::reg_name(ir.isa, dest.index, 64));
-            }
-        }
-        let physical = |register: u16| {
-            ir.params
-                .iter()
-                .find(|param| param.index == register)
-                .expect("a physical parameter the plan keeps")
-                .clone()
-        };
-        let mut params = params;
-        for &abi_plan::Fixed { position, register } in &fixed {
-            params[position].0 = match register {
-                Some(register) => physical(register).name,
-                None => ir
-                    .stack_params
-                    .iter()
-                    .find(|param| param.position == position)
-                    .expect("a stack parameter the plan keeps")
-                    .name
-                    .clone(),
-            };
-        }
-        let kept = kept.iter().map(|param| physical(param.index)).collect();
-        let fixed = fixed.into_iter().map(|fixed| fixed.position).collect();
+        let kept = kept.iter().map(|param| physical(ir, param.index)).collect();
         let object = |parameter: usize| params[parameter].0.clone();
-        let mut names: Vec<Option<String>> = captures
+        let mut captured: Vec<Option<String>> = captures
             .iter()
             .map(|capture| match &capture.field {
-                None if words => Some(physical(capture.register).name),
+                None if words => Some(physical(ir, capture.register).name),
                 None => Some(vacant_name(
                     &format!("{}_bits", object(capture.parameter)),
-                    &mut reserved,
+                    names,
                 )),
                 Some(_) => None,
             })
             .collect();
         let result = result.map(|result| {
-            let name = vacant_name("result", &mut reserved);
+            let name = vacant_name("result", names);
             let pieces = result
                 .pieces
                 .into_iter()
-                .map(|piece| (piece, vacant_name("result_bits", &mut reserved)))
+                .map(|piece| (piece, vacant_name("result_bits", names)))
                 .collect();
             ResultObject {
                 name,
@@ -157,7 +155,7 @@ impl Plan {
             }
         });
         let result_address = result_address.map(|register| {
-            let address = physical(register);
+            let address = physical(ir, register);
             let written = ir
                 .blocks
                 .iter()
@@ -169,29 +167,18 @@ impl Plan {
                 ResultAddress::Object(address)
             }
         });
-        reserved.extend(
-            params
-                .iter()
-                .map(|(name, _)| name.clone())
-                .chain(result.iter().map(|result| result.name.clone()))
-                .chain(
-                    result
-                        .iter()
-                        .flat_map(|result| result.pieces.iter().map(|(_, name)| name.clone())),
-                ),
-        );
-        for (name, capture) in names.iter_mut().zip(&captures) {
+        for (name, capture) in captured.iter_mut().zip(&captures) {
             if let (None, Some(field)) = (&*name, &capture.field) {
                 let base = format!("{}_{}", object(capture.parameter), field.name);
                 if vlk_types::types::reserved_identifier(&base) {
-                    reserved.insert(base.clone());
+                    names.insert(base.clone());
                 }
-                *name = Some(vacant_name(&base, &mut reserved));
+                *name = Some(vacant_name(&base, names));
             }
         }
         let captures = captures
             .into_iter()
-            .zip(names)
+            .zip(captured)
             .map(|(capture, name)| {
                 let object = object(capture.parameter);
                 Capture {
@@ -223,17 +210,14 @@ impl Plan {
                     .clone(),
             })
             .collect();
-        let pointer_parameters = pointers.iter().map(|pointer| pointer.parameter).collect();
-        let pointers = abi_objects::bindings(ir, &pointers, &objects, symbols);
+        let pointers = abi_objects::bindings(&pointers, &objects, names);
         Self {
             params,
             captures,
             pointers,
             result,
-            pointer_parameters,
             big_endian,
             words,
-            fixed,
             kept,
             ret,
             result_address,
@@ -284,86 +268,6 @@ impl Plan {
         &self.ret
     }
 
-    pub fn resolve_names(
-        &mut self,
-        mut reserved: FxHashSet<String>,
-        types: impl IntoIterator<Item = String>,
-    ) {
-        reserved.extend(self.captures.iter().map(|capture| capture.name.clone()));
-        reserved.extend(self.pointers.iter().map(|binding| binding.name.clone()));
-        reserved.extend(
-            self.result
-                .iter()
-                .flat_map(|result| result.pieces.iter().map(|(_, name)| name.clone())),
-        );
-        for ty in types
-            .into_iter()
-            .chain(self.params.iter().map(|(_, ty)| ty.to_string()))
-            .chain(self.result.iter().map(|result| result.ty.to_string()))
-        {
-            let mut tag = false;
-            for word in ty
-                .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-                .filter(|word| !word.is_empty())
-            {
-                if tag {
-                    tag = false;
-                } else if matches!(word, "struct" | "union" | "enum") {
-                    tag = true;
-                } else {
-                    reserved.insert(word.to_owned());
-                }
-            }
-        }
-        reserved.extend(
-            self.fixed
-                .iter()
-                .map(|&position| self.params[position].0.clone()),
-        );
-        let mut rename = Vec::new();
-        for (position, (name, _)) in self.params.iter_mut().enumerate() {
-            if self.fixed.contains(&position) {
-                reserved.insert(name.clone());
-                continue;
-            }
-            if name.is_empty() || name.starts_with(|character: char| character.is_ascii_digit()) {
-                *name = format!("arg_{position}");
-                rename.push(position);
-                continue;
-            }
-            if !reserved.insert(name.clone()) || vlk_types::types::reserved_identifier(name) {
-                rename.push(position);
-            }
-        }
-        for position in rename {
-            let name = &mut self.params[position].0;
-            *name = vacant_name(name, &mut reserved);
-        }
-        if let Some(result) = &mut self.result {
-            result.name = vacant_name(&result.name, &mut reserved);
-        }
-        for capture in &mut self.captures {
-            capture.object = self.params[capture.parameter].0.clone();
-            if capture.direct.is_some() {
-                capture.direct = Some(match capture.parts.as_slice() {
-                    [member] => format!("{}.{}", capture.object, member.name),
-                    _ => capture.object.clone(),
-                });
-            }
-        }
-        for (binding, parameter) in self.pointers.iter_mut().zip(&self.pointer_parameters) {
-            binding.object = match parameter {
-                Some(parameter) => self.params[*parameter].0.clone(),
-                None => self
-                    .result
-                    .as_ref()
-                    .expect("an indirect result object")
-                    .name
-                    .clone(),
-            };
-        }
-    }
-
     /// Whether `register` captures an entry word declared as an integer.
     pub fn integer_capture(&self, register: u16) -> bool {
         self.captures
@@ -381,18 +285,6 @@ impl Plan {
         if self.words && piece.bytes <= 4 { 4 } else { 8 }
     }
 
-    pub fn reserved_names(&self) -> Vec<String> {
-        self.params
-            .iter()
-            .map(|(name, _)| name.clone())
-            .chain(self.result.iter().map(|result| result.name.clone()))
-            .chain(
-                self.result
-                    .iter()
-                    .flat_map(|result| result.pieces.iter().map(|(_, name)| name.clone())),
-            )
-            .collect()
-    }
     pub fn param_types(&self) -> impl Iterator<Item = &CType> {
         self.params.iter().map(|(_, ty)| ty)
     }

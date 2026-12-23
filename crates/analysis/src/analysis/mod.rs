@@ -119,5 +119,11 @@ pub fn lifted_ir(program: &Program, function: &Function) -> Result<FunctionIr, E
     }
 }
 
+/// What the passes make of a function given as lifted.
+pub fn optimized_ir(program: &Program, ir: FunctionIr) -> Result<Analysis, Error> {
+    let lifted = lifted::Lifted { ir, declared: None };
+    optimize(program, lifted, None)
+}
+
 #[cfg(test)]
 mod tests;

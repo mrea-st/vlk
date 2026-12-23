@@ -60,6 +60,12 @@ pub fn spill_range(ir: &FunctionIr) -> Option<(i64, i64)> {
         vlk_types::types::Convention::Win64 => Some((8, 40)),
         // The sixteen bytes the caller keeps for a0 to a3.
         vlk_types::types::Convention::O32 if ir.stack_params.is_empty() => Some((0, 16)),
+        // The caller of a variadic function keeps places for the argument registers.
+        convention if ir.variadic && ir.stack_spills.is_none() => {
+            let (start, word) = convention.variadic()?.joined_saves()?;
+            let bytes = i64::from(word) * convention.arguments().len() as i64;
+            Some((start, start + bytes))
+        }
         _ => ir.stack_spills,
     }
 }

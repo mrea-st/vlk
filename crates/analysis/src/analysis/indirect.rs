@@ -980,7 +980,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                         stmts.push(Stmt::trap());
                     }
                 }
-                remove_call_target_assignments(stmts, position, &through, false);
+                remove_call_target_assignments(stmts, position, &through);
             }
             Decision::Import(slot) => {
                 let imported = Expr::Load {
@@ -992,7 +992,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                 keep_placed(&mut call);
                 call.at = at;
                 stmts[position] = call;
-                remove_call_target_assignments(stmts, position, &through, true);
+                remove_call_target_assignments(stmts, position, &through);
             }
             Decision::Slot(found) => {
                 let arity = common_arity(program, &found.candidates);
@@ -1092,34 +1092,18 @@ fn common_arity(program: &Program, candidates: &[u64]) -> Option<usize> {
 
 /// Drops the assignments that only computed the address of a call now direct, when
 /// nothing reads them before the call. A call that does not name its arguments reads
-/// every argument register, but the one that held its target is no argument, nor is the
-/// one with the address of the table whose slot of an import, `imported`, that came from.
-fn remove_call_target_assignments(
-    stmts: &mut Vec<Stmt>,
-    mut position: usize,
-    through: &Expr,
-    imported: bool,
-) {
+/// every argument register, but the one that held its target is no argument.
+fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, through: &Expr) {
     let mut pending = FxHashSet::default();
     vlk_ir::ir::visit::collect_reads(through, &mut pending);
     let unnamed = matches!(
         &stmts[position].kind,
         StmtKind::Call(Call { args: None, .. })
     );
-    let table = |loaded: &Expr, into: &mut FxHashSet<u16>| {
-        if imported && let Expr::Load { addr, .. } = loaded {
-            vlk_ir::ir::visit::collect_reads(addr, into);
-        }
+    let target = match crate::passes::memory::strip_mask(through) {
+        Expr::Reg { index, .. } if unnamed => Some(*index),
+        _ => None,
     };
-    let mut no_arguments = FxHashSet::default();
-    let mut target = match crate::passes::memory::strip_mask(through) {
-        Expr::Reg { index, .. } => Some(*index),
-        loaded => {
-            table(loaded, &mut no_arguments);
-            None
-        }
-    };
-    no_arguments.extend(target);
     while let Some(register) = pending.iter().next().copied() {
         pending.remove(&register);
         let overwritten = match stmts[position + 1..]
@@ -1157,16 +1141,12 @@ fn remove_call_target_assignments(
         let StmtKind::Assign { value, .. } = &stmts[at].kind else {
             continue;
         };
-        let end = position + usize::from(!(unnamed && no_arguments.contains(&register)));
+        let end = position + usize::from(target != Some(register));
         let read_later = stmts[at + 1..end]
             .iter()
             .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register));
         if read_later {
             continue;
-        }
-        if target == Some(register) {
-            table(value, &mut no_arguments);
-            target = None;
         }
         vlk_ir::ir::visit::collect_reads(value, &mut pending);
         stmts.remove(at);

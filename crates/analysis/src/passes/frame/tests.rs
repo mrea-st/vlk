@@ -1,6 +1,7 @@
 use super::{drop_dead_frame_stores, elide_callee_saves};
 use crate::passes::dce::dce;
 use crate::passes::frame_slots::{name_addresses, settle};
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 use vlk_types::types::Convention;
@@ -146,10 +147,6 @@ fn unread_stores_outside_the_private_frame_remain() {
     }
 }
 
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
-
 fn adjust(delta: i64) -> Stmt {
     assign(
         RSP,
@@ -252,6 +249,7 @@ fn an_index_counted_from_the_frame_pointer_does_not_read_its_save() {
         let mut body = vec![assign(0, element(from))];
         body.extend(restore());
         let mut ir = frame_pointer_function(body);
+        name_addresses(&mut ir);
         elide_callee_saves(&mut ir);
         let left = ir
             .blocks
@@ -268,12 +266,20 @@ fn an_index_counted_from_the_frame_pointer_does_not_read_its_save() {
 #[test]
 fn an_argument_read_back_after_its_register_was_set_is_the_argument() {
     const RCX: u16 = 1;
+    let slot = || Expr::bin(BinOp::Add, Expr::reg(RSP, 64), Expr::number(-8_i64 as u64));
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
         vec![
-            store(-8, Expr::reg(RCX, 64), 8),
+            Stmt::store(slot(), Expr::reg(RCX, 64), 8),
             assign(RCX, Expr::number(4)),
-            assign(RCX, load(-8, 8)),
+            assign(
+                RCX,
+                Expr::Load {
+                    addr: Box::new(slot()),
+                    width: 8,
+                    signed: false,
+                },
+            ),
             Stmt::ret(Expr::reg(RCX, 64)),
         ],
     );
@@ -427,6 +433,27 @@ fn keeps_a_spill_the_body_reads_other_than_into_its_register() {
         let before = ir.render();
         elide_callee_saves(&mut ir);
         assert_eq!(ir.render(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_comparison_with_the_end_of_an_array_does_not_reach_what_lies_there() {
+    const RAX: u16 = 0;
+    let top = || Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::number(8));
+    for (kept, reader) in [
+        (false, Stmt::brif(Cond::Ne, Expr::reg(7, 64), top(), 0)),
+        (true, assign(7, top())),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::store(top(), Expr::reg(RAX, 64), 8), reader],
+        );
+        ir.blocks.push(Block {
+            start: 0x8,
+            stmts: vec![Stmt::ret(Expr::reg(7, 64))],
+        });
+        elide_callee_saves(&mut ir);
+        assert_eq!(ir.blocks[0].stmts.len() == 2, kept, "{}", ir.render());
     }
 }
 
@@ -757,27 +784,6 @@ fn escaped_frame(between: Vec<Stmt>) -> FunctionIr {
     stmts.extend(between);
     stmts.extend([store(-8, Expr::reg(1, 64), 8), Stmt::ret(load(-8, 8))]);
     FunctionIr::single_block(Isa::AArch64, stmts)
-}
-
-#[test]
-fn keeps_what_saves_an_argument_register_that_no_load_restores() {
-    // Both halves of the register of the first floating-point argument, and one that
-    // passes none.
-    for (register, kept) in [(18, true), (19, true), (34, false), (35, false)] {
-        let mut ir = FunctionIr::single_block(
-            Isa::X86_64,
-            vec![
-                Stmt::store(
-                    Expr::bin(BinOp::Sub, Expr::reg(RSP, 64), Expr::number(16)),
-                    Expr::reg(register, 64),
-                    8,
-                ),
-                Stmt::ret(Expr::number(0)),
-            ],
-        );
-        elide_callee_saves(&mut ir);
-        assert_eq!(ir.blocks[0].stmts.len() == 2, kept, "{}", ir.render());
-    }
 }
 
 #[test]

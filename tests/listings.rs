@@ -295,16 +295,17 @@ fn aarch64(_: Isa, (addr, listed): (u64, &str), reference: &str) -> bool {
 /// The listing leaves out the size of an operand where a register gives it and
 /// the segment of an address without a base, names one instruction differently
 /// (`mov` for `movabs`), and has a repeated operand once.
-fn x86(_: Isa, (_, listed): (u64, &str), reference: &str) -> bool {
+fn x86(isa: Isa, (_, listed): (u64, &str), reference: &str) -> bool {
     let mut listed = listed
         .replace("short ", "")
         .replace("near ptr ", "")
         .replace("ds:[", "[")
         .to_lowercase();
-    let mut reference = reference
-        .replace("movabs ", "mov ")
-        .replace("cs:[", "[")
-        .to_lowercase();
+    let mut reference = reference.replace("movabs ", "mov ").to_lowercase();
+    // 64-bit code ignores the prefix.
+    if isa == Isa::X86_64 {
+        reference = reference.replace("cs:[", "[");
+    }
     match (listed.as_str(), reference.as_str()) {
         ("int 3", "int3") | ("xchg ax,ax", "nop") | ("(bad)", "<unknown>") => return true,
         _ => {}

@@ -47,11 +47,11 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                     let result = Expr::reg(TEMP_BASE, 64);
                     let mut ir = synthetic_ir(
                         &name,
-                        vec![Param {
-                            index: 7,
-                            name: "p".into(),
-                            ty: CType::pointer_to(CType::int(width, false)),
-                        }],
+                        vec![Param::new(
+                            7,
+                            "p",
+                            CType::pointer_to(CType::int(width, false)),
+                        )],
                         CType::U64,
                         vec![Stmt::machine(
                             MachineInstruction::Atomic {
@@ -63,10 +63,7 @@ fn printed_atomic_tests_preserve_width_order_and_old_values() {
                             if op == AtomicOp::Store {
                                 vec![]
                             } else {
-                                vec![RegRef {
-                                    index: TEMP_BASE,
-                                    width: width * 8,
-                                }]
+                                vec![RegRef::new(TEMP_BASE, width * 8)]
                             },
                         )],
                     );
@@ -189,11 +186,7 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
     for (name, expected) in [("wide_expected", 0x101), ("failure_test", 1)] {
         let mut ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "p".into(),
-                ty: CType::pointer_to(CType::int(1, false)),
-            }],
+            vec![Param::new(7, "p", CType::pointer_to(CType::int(1, false)))],
             CType::U64,
             vec![
                 Stmt::machine(
@@ -203,10 +196,7 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
                         ordering: Ordering::AcqRel,
                     },
                     vec![Expr::reg(7, 64), Expr::number(3), Expr::number(expected)],
-                    vec![RegRef {
-                        index: TEMP_BASE,
-                        width: 8,
-                    }],
+                    vec![RegRef::new(TEMP_BASE, 8)],
                 ),
                 Stmt::brif(
                     Cond::Ne,
@@ -245,20 +235,10 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
             } else {
                 "desired_uses_output"
             },
-            vec![Param {
-                index: 7,
-                name: "p".into(),
-                ty: CType::pointer_to(CType::U64),
-            }],
+            vec![Param::new(7, "p", CType::pointer_to(CType::U64))],
             CType::U64,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: TEMP_BASE,
-                        width: 64,
-                    },
-                    Expr::number(5),
-                ),
+                Stmt::assign(RegRef::new(TEMP_BASE, 64), Expr::number(5)),
                 Stmt::machine(
                     MachineInstruction::Atomic {
                         op: if shared_comparison {
@@ -270,20 +250,13 @@ fn printed_compare_exchange_keeps_a_wider_expected_test() {
                         ordering: Ordering::SeqCst,
                     },
                     vec![Expr::reg(7, 64), Expr::reg(TEMP_BASE, 64), Expr::number(1)],
-                    vec![RegRef {
-                        index: TEMP_BASE,
-                        width: 64,
-                    }],
+                    vec![RegRef::new(TEMP_BASE, 64)],
                 ),
                 Stmt::brif(
                     Cond::Eq,
                     Expr::reg(TEMP_BASE, 64),
                     if shared_comparison {
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(7, 64)),
-                            width: 8,
-                            signed: false,
-                        }
+                        Expr::load(Expr::reg(7, 64), 8)
                     } else {
                         Expr::number(1)
                     },

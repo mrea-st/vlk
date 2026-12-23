@@ -26,9 +26,8 @@ pub fn short_name(name: &str) -> String {
     }
 }
 
-/// The name a function's own structures start with: its short name, which
-/// need not differ from another function's, as each function's output
-/// defines its structures afresh.
+/// The name a function's own structures start with: its short name, which another
+/// function may have too.
 pub fn structure_prefix(name: Option<&str>, addr: u64) -> String {
     match name {
         Some(name) => super::sanitize(&short_name(name)),

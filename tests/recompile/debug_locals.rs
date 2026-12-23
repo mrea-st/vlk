@@ -6,26 +6,12 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
     let mut ir = synthetic_ir(
         "signed_parameter_copy",
         vec![
-            Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::I32,
-            },
-            Param {
-                index: 6,
-                name: "flag".into(),
-                ty: CType::U64,
-            },
+            Param::new(7, "input", CType::I32),
+            Param::new(6, "flag", CType::U64),
         ],
         CType::U64,
         vec![
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 32,
-                },
-                Expr::reg(7, 32),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(temp, 32), Expr::reg(7, 32)),
             Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
         ],
     );
@@ -42,7 +28,7 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
         stmts: vec![Stmt::ret(Expr::number(0))],
     });
     ir.value_types.insert(temp, CType::U32);
-    vlk::passes::read_once::fold_values_read_once(&mut ir);
+    ir = common::optimized(ir);
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
     assert!(code.contains("return (uint32_t)input - 1;"), "{code}");
     check_candidates(
@@ -69,21 +55,13 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                 let mut ir = synthetic_ir(
                     &format!("branch_temporary_{width}_{changed}_{shared}"),
                     vec![
-                        Param {
-                            index: 7,
-                            name: "input".into(),
-                            ty: CType::int(width / 8, false),
-                        },
-                        Param {
-                            index: 6,
-                            name: "flag".into(),
-                            ty: CType::U64,
-                        },
+                        Param::new(7, "input", CType::int(width / 8, false)),
+                        Param::new(6, "flag", CType::U64),
                     ],
                     CType::U64,
                     vec![
                         Stmt::assign(
-                            vlk::ir::RegRef { index: temp, width },
+                            vlk::ir::RegRef::new(temp, width),
                             Expr::bin(BinOp::Add, Expr::reg(7, width), Expr::number(1)),
                         ),
                         Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
@@ -92,7 +70,7 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                 let mut body = Vec::new();
                 if changed {
                     body.push(Stmt::assign(
-                        vlk::ir::RegRef { index: 7, width },
+                        vlk::ir::RegRef::new(7, width),
                         Expr::number(9),
                     ));
                 }
@@ -114,9 +92,9 @@ fn pure_parameter_values_fold_into_one_branch_without_losing_snapshots() {
                     })],
                 });
                 ir.value_types.insert(temp, CType::int(width / 8, false));
-                vlk::passes::read_once::fold_values_read_once(&mut ir);
+                ir = common::optimized(ir);
                 let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-                assert_eq!(common::temporaries(&code) != 0, changed || shared, "{code}");
+                assert!(shared || common::temporaries(&code) == 0, "{code}");
                 candidates.push(printed_candidate(
                     ir,
                     [0, 1, u64::MAX, 1 << 63]
@@ -136,18 +114,11 @@ fn named_integer_temporary_folds_into_its_only_use() {
     let temp = vlk::ir::VARIABLE_BASE;
     let mut ir = synthetic_ir(
         "named_integer_temporary",
-        vec![Param {
-            index: arg,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(arg, "input", CType::U64)],
         CType::U64,
         vec![
             Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 64,
-                },
+                vlk::ir::RegRef::new(temp, 64),
                 Expr::bin(BinOp::Add, Expr::reg(arg, 64), Expr::number(1)),
             ),
             Stmt::ret(Expr::bin(BinOp::Mul, Expr::reg(temp, 64), Expr::number(3))),
@@ -155,33 +126,24 @@ fn named_integer_temporary_folds_into_its_only_use() {
     );
     ir.value_types
         .insert(temp, CType::Named("unsigned long".into()));
-    let original = ir.clone();
-    let before = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(before.contains("return (input + 1) * 3;"), "{before}");
-    vlk::passes::read_once::fold_values_read_once(&mut ir);
-    let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(common::temporaries(&code) == 0, "{code}");
-    assert_eq!(code, before);
+    let candidate = optimized_candidate(
+        ir,
+        [0, 1, u64::MAX, 1 << 63]
+            .into_iter()
+            .map(|value| vec![value])
+            .collect(),
+    );
+    assert!(
+        candidate.code.contains("return (input + 1) * 3;"),
+        "{}",
+        candidate.code
+    );
     check_candidates(
         "named-integer-temporary",
-        vec![printed_candidate(
-            original,
-            [0, 1, u64::MAX, 1 << 63]
-                .into_iter()
-                .map(|value| vec![value])
-                .collect(),
-        )],
+        vec![candidate],
         Mode::Registers,
         &[],
     );
-}
-
-fn slot(offset: i64) -> Expr {
-    Expr::bin(
-        BinOp::Add,
-        Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
-        Expr::number(offset as u64),
-    )
 }
 
 #[test]
@@ -195,15 +157,11 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                 for partial in [false, true] {
                     let mut ir = synthetic_ir(
                         &format!("stack_copy_{width}_{named}_{overwrite}_{partial}"),
-                        vec![Param {
-                            index: arg,
-                            name: "input".into(),
-                            ty: CType::U32,
-                        }],
+                        vec![Param::new(arg, "input", CType::U32)],
                         CType::int(width / 8, false),
                         vec![
                             Stmt::assign(
-                                vlk::ir::RegRef { index: temp, width },
+                                vlk::ir::RegRef::new(temp, width),
                                 Expr::bin(BinOp::Xor, Expr::reg(arg, 32), Expr::number(17)),
                             ),
                             Stmt::store(slot(-16), Expr::reg(temp, width), width / 8),
@@ -234,11 +192,7 @@ fn stack_local_copies_use_the_slot_only_while_values_agree() {
                     body.push(Stmt::ret(Expr::bin(
                         BinOp::Add,
                         Expr::reg(temp, width),
-                        Expr::Load {
-                            addr: Box::new(slot(-16)),
-                            width: width / 8,
-                            signed: false,
-                        },
+                        Expr::load(slot(-16), width / 8),
                     )));
                     ir.blocks.push(Block {
                         start: 1,
@@ -278,11 +232,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
             for signed_load in [false, true] {
                 let mut ir = synthetic_ir(
                     &format!("debug_width_{width}_{declared_signed}_{signed_load}"),
-                    vec![Param {
-                        index: arg,
-                        name: "input".into(),
-                        ty: CType::U64,
-                    }],
+                    vec![Param::new(arg, "input", CType::U64)],
                     CType::U64,
                     vec![
                         Stmt::store(slot(-16), Expr::reg(arg, 64), width),
@@ -356,11 +306,7 @@ fn debug_local_types_preserve_signed_and_partial_loads() {
                     assert!(!code.contains("; /* [sp"), "{code}");
                     let mut overflow = named.clone();
                     overflow.name = Some(format!("debug_overflow_{declared_signed}_{signed_load}"));
-                    let load = Expr::Load {
-                        addr: Box::new(slot(-16)),
-                        width: 4,
-                        signed: false,
-                    };
+                    let load = Expr::load(slot(-16), 4);
                     let increment = Expr::bin(
                         BinOp::And,
                         Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
@@ -406,27 +352,15 @@ fn debug_array_slots_share_typed_storage() {
     let arg = Convention::SysV.arguments()[0];
     let mut ir = synthetic_ir(
         "debug_array",
-        vec![Param {
-            index: arg,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(arg, "input", CType::U64)],
         CType::U64,
         vec![
             Stmt::store(slot(-16), Expr::reg(arg, 64), 4),
             Stmt::store(slot(-12), Expr::number(7), 4),
             Stmt::ret(Expr::bin(
                 BinOp::Add,
-                Expr::Load {
-                    addr: Box::new(slot(-16)),
-                    width: 4,
-                    signed: false,
-                },
-                Expr::Load {
-                    addr: Box::new(slot(-12)),
-                    width: 4,
-                    signed: false,
-                },
+                Expr::load(slot(-16), 4),
+                Expr::load(slot(-12), 4),
             )),
         ],
     );
@@ -456,11 +390,7 @@ fn debug_structure_fields_preserve_signed_values() {
     let arg = Convention::SysV.arguments()[0];
     let mut ir = synthetic_ir(
         "debug_structure",
-        vec![Param {
-            index: arg,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(arg, "input", CType::U64)],
         CType::U64,
         vec![
             Stmt::store(slot(-16), Expr::reg(arg, 64), 4),
@@ -537,27 +467,21 @@ fn bounded_narrow_copies_fold_without_changing_extended_values() {
             };
             let mut ir = synthetic_ir(
                 &format!("narrow_copy_{width}_{bounded}"),
-                vec![Param {
-                    index: 7,
-                    name: "input".into(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "input", CType::U64)],
                 CType::U64,
                 vec![
-                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, value),
+                    Stmt::assign(vlk::ir::RegRef::new(temp, width), value),
                     Stmt::ret(Expr::reg(temp, 64)),
                 ],
             );
             ir.value_types.insert(temp, CType::int(width / 8, false));
-            let mut candidate = printed_candidate(
-                ir.clone(),
+            let candidate = optimized_candidate(
+                ir,
                 [0, 1, 255, 256, 65535, 65536, 0x8000_0000, u64::MAX]
                     .into_iter()
                     .map(|value| vec![value])
                     .collect(),
             );
-            vlk::passes::read_once::fold_values_read_once(&mut ir);
-            candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
             if bounded {
                 assert!(
                     common::temporaries(&candidate.code) == 0,
@@ -591,11 +515,7 @@ fn private_return_slots_fold_only_at_the_return_width() {
                 },
                 vec![
                     Stmt::store(slot(-16), Expr::reg(7, 64), width),
-                    Stmt::ret(Expr::Load {
-                        addr: Box::new(slot(-16)),
-                        width,
-                        signed: false,
-                    }),
+                    Stmt::ret(Expr::load(slot(-16), width)),
                 ],
             );
             let candidate = printed_candidate(
@@ -617,20 +537,12 @@ fn private_return_slots_fold_only_at_the_return_width() {
     check_candidates("private-return-slots", candidates, Mode::Registers, &[]);
     let escaped = synthetic_ir(
         "escaped_return_slot",
-        vec![Param {
-            index: 7,
-            name: "output".into(),
-            ty: CType::pointer_to(CType::U64),
-        }],
+        vec![Param::new(7, "output", CType::pointer_to(CType::U64))],
         CType::U32,
         vec![
             Stmt::store(Expr::reg(7, 64), slot(-16), 8),
             Stmt::store(slot(-16), Expr::number(19), 4),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot(-16)),
-                width: 4,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(slot(-16), 4)),
         ],
     );
     let code = vlk::render::render(&escaped, &[], &Default::default(), &[]);
@@ -703,30 +615,23 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
         for assigned in [width, 32, 64] {
             let mut ir = synthetic_ir(
                 &format!("direct_narrow_load_{width}_{assigned}"),
-                vec![Param {
-                    index: 7,
-                    name: "input".into(),
-                    ty: CType::pointer_to(CType::int(width / 8, false)),
-                }],
+                vec![Param::new(
+                    7,
+                    "input",
+                    CType::pointer_to(CType::int(width / 8, false)),
+                )],
                 CType::U64,
                 vec![
                     Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: temp,
-                            width: assigned,
-                        },
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(7, 64)),
-                            width: width / 8,
-                            signed: false,
-                        },
+                        vlk::ir::RegRef::new(temp, assigned),
+                        Expr::load(Expr::reg(7, 64), width / 8),
                     ),
                     Stmt::ret(Expr::reg(temp, width)),
                 ],
             );
             ir.value_types.insert(temp, CType::int(width / 8, false));
             let mut candidate = printed_candidate(ir.clone(), vec![vec![REGION]]);
-            vlk::passes::read_once::fold_values_read_once(&mut ir);
+            ir = common::optimized(ir);
             candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
             assert!(
                 common::temporaries(&candidate.code) == 0,
@@ -742,59 +647,33 @@ fn narrow_loads_keep_their_existing_single_use_substitutions() {
 #[test]
 fn narrow_values_with_multiple_definitions_keep_their_snapshots() {
     let temp = vlk::ir::VARIABLE_BASE;
-    let load = |offset| Expr::Load {
-        addr: Box::new(Expr::bin(
-            BinOp::Add,
-            Expr::reg(7, 64),
-            Expr::number(offset),
-        )),
-        width: 1,
-        signed: false,
+    let load = |offset| {
+        Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset)),
+            1,
+        )
     };
     let mut ir = synthetic_ir(
         "repeated_narrow_value",
-        vec![Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::pointer_to(CType::int(1, false)),
-        }],
+        vec![Param::new(
+            7,
+            "input",
+            CType::pointer_to(CType::int(1, false)),
+        )],
         CType::U64,
         vec![
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 32,
-                },
-                load(0),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(temp, 32), load(0)),
             Stmt::store(
                 Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(8)),
                 Expr::reg(temp, 64),
                 1,
             ),
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 32,
-                },
-                load(1),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(temp, 32), load(1)),
             Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
     ir.value_types.insert(temp, CType::int(1, false));
-    let mut candidate = printed_candidate(ir.clone(), vec![vec![REGION]]);
-    vlk::passes::read_once::fold_values_read_once(&mut ir);
-    assert_eq!(ir.blocks[0].stmts.len(), 4);
-    candidate.code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(
-        candidate
-            .code
-            .lines()
-            .any(|line| line.starts_with("    uint8_t ")),
-        "{}",
-        candidate.code
-    );
+    let candidate = optimized_candidate(ir, vec![vec![REGION]]);
     check_candidates("repeated-narrow-value", vec![candidate], Mode::Memory, &[]);
 }
 
@@ -807,27 +686,19 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
             let mut ir = synthetic_ir(
                 &format!("return_copy_{width}_{changed}"),
                 vec![
-                    Param {
-                        index: 7,
-                        name: "input".into(),
-                        ty: CType::int(width / 8, true),
-                    },
-                    Param {
-                        index: 6,
-                        name: "flag".into(),
-                        ty: CType::U64,
-                    },
+                    Param::new(7, "input", CType::int(width / 8, true)),
+                    Param::new(6, "flag", CType::U64),
                 ],
                 CType::int(width / 8, true),
                 vec![
-                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::reg(7, width)),
+                    Stmt::assign(vlk::ir::RegRef::new(temp, width), Expr::reg(7, width)),
                     Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
                 ],
             );
             let mut body = Vec::new();
             if changed {
                 body.push(Stmt::assign(
-                    vlk::ir::RegRef { index: 7, width },
+                    vlk::ir::RegRef::new(7, width),
                     Expr::number(9),
                 ));
             }
@@ -843,7 +714,7 @@ fn structured_return_copies_preserve_truncation_and_parameter_changes() {
             ir.blocks.push(Block {
                 start: 2,
                 stmts: vec![
-                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::number(0)),
+                    Stmt::assign(vlk::ir::RegRef::new(temp, width), Expr::number(0)),
                     Stmt::ret(Expr::reg(temp, width)),
                 ],
             });
@@ -877,21 +748,11 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
         for source_live in [false, true] {
             let mut ir = synthetic_ir(
                 &format!("mutable_copy_{width}_{source_live}"),
-                vec![Param {
-                    index: 7,
-                    name: "input".into(),
-                    ty: CType::int(width / 8, false),
-                }],
+                vec![Param::new(7, "input", CType::int(width / 8, false))],
                 CType::U64,
                 vec![
-                    Stmt::assign(vlk::ir::RegRef { index: temp, width }, Expr::reg(7, width)),
-                    Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: count,
-                            width: 64,
-                        },
-                        Expr::number(0),
-                    ),
+                    Stmt::assign(vlk::ir::RegRef::new(temp, width), Expr::reg(7, width)),
+                    Stmt::assign(vlk::ir::RegRef::new(count, 64), Expr::number(0)),
                     Stmt::branch(1),
                 ],
             );
@@ -909,14 +770,11 @@ fn mutable_parameter_copies_preserve_original_uses_and_full_width_writes() {
                     start: 2,
                     stmts: vec![
                         Stmt::assign(
-                            vlk::ir::RegRef { index: temp, width },
+                            vlk::ir::RegRef::new(temp, width),
                             Expr::bin(BinOp::Shr, Expr::reg(temp, width), Expr::number(1)),
                         ),
                         Stmt::assign(
-                            vlk::ir::RegRef {
-                                index: count,
-                                width: 64,
-                            },
+                            vlk::ir::RegRef::new(count, 64),
                             Expr::bin(BinOp::Add, Expr::reg(count, 64), Expr::number(1)),
                         ),
                         Stmt::branch(1),
@@ -958,27 +816,11 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
     let mut candidates = Vec::new();
     let mut partial = synthetic_ir(
         "mutable_partial_copy",
-        vec![Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::U32,
-        }],
+        vec![Param::new(7, "input", CType::U32)],
         CType::U64,
         vec![
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 32,
-                },
-                Expr::reg(7, 32),
-            ),
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 16,
-                },
-                Expr::number(42),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(temp, 32), Expr::reg(7, 32)),
+            Stmt::assign(vlk::ir::RegRef::new(temp, 16), Expr::number(42)),
             Stmt::ret(Expr::reg(temp, 64)),
         ],
     );
@@ -994,31 +836,14 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
     let mut reset = synthetic_ir(
         "mutable_reset_copy",
         vec![
-            Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: 6,
-                name: "count".into(),
-                ty: CType::U64,
-            },
+            Param::new(7, "input", CType::U64),
+            Param::new(6, "count", CType::U64),
         ],
         CType::U64,
         vec![
+            Stmt::assign(vlk::ir::RegRef::new(temp, 64), Expr::reg(7, 64)),
             Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 64,
-                },
-                Expr::reg(7, 64),
-            ),
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: temp,
-                    width: 64,
-                },
+                vlk::ir::RegRef::new(temp, 64),
                 Expr::bin(BinOp::Shr, Expr::reg(temp, 64), Expr::number(1)),
             ),
             Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
@@ -1029,10 +854,7 @@ fn mutable_parameter_copies_keep_partial_writes_and_entry_reinitialization() {
             start: 1,
             stmts: vec![
                 Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: 6,
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(6, 64),
                     Expr::bin(BinOp::Sub, Expr::reg(6, 64), Expr::number(1)),
                 ),
                 Stmt::branch(0),

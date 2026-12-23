@@ -1,14 +1,15 @@
 use super::{Runner, Stop};
 use crate::emulation::AntiAnalysisOptions;
+use crate::eval::access::{self, Registers};
 use crate::eval::cxx::{self, Call};
-use crate::eval::domain::Domain;
+use crate::eval::domain::{Domain, Values};
 use crate::eval::library::process::Process;
 use crate::eval::library::{self, Hook};
 use crate::eval::stdio::Files;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use vlk_analysis::ssa::ranges::Fact;
-use vlk_ir::ir::{BinOp, Cond, Expr, semantics};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_types::types::{CallKind, Convention};
 
@@ -53,34 +54,25 @@ impl<'image> Runner<'image> {
     ) -> Result<Option<u64>, Stop> {
         library::call(&mut self.domain(convention, kind), hook)
     }
+
+    pub(super) fn access(
+        &mut self,
+        instruction: &MachineInstruction,
+        inputs: &[Expr],
+        outputs: &[RegRef],
+    ) -> Result<bool, Stop> {
+        // The convention matters to parameters only.
+        let mut domain = self.domain(Convention::SysV, CallKind::Invoke);
+        access::execute(&mut domain, instruction, inputs, outputs)
+    }
 }
 
-impl Domain for Adapter<'_, '_> {
+impl Values for Adapter<'_, '_> {
     type Value = u64;
-    type Byte = u8;
     type Error = Stop;
 
-    fn error(&self, message: &str) -> Stop {
-        Stop::Error(message.into())
-    }
-    fn image(&self) -> &Image {
-        self.runner.program.image()
-    }
-    fn bound(&self) -> usize {
-        crate::emulation::HEAP_SIZE as usize
-    }
-    fn largest(&self) -> u64 {
-        crate::emulation::HEAP_SIZE
-    }
-    fn tick(&mut self) -> Result<(), Stop> {
-        self.runner.tick()
-    }
-
-    fn stored(value: u64) -> u8 {
-        value as u8
-    }
-    fn loaded(byte: u8) -> u64 {
-        byte.into()
+    fn invalid(message: &'static str) -> Stop {
+        Stop::Error(message.to_owned())
     }
     fn constant(&self, value: u64) -> u64 {
         value
@@ -119,6 +111,60 @@ impl Domain for Adapter<'_, '_> {
     ) -> Result<bool, Stop> {
         Ok(semantics::holds(cond, *left, *right, 64))
     }
+    fn load(&mut self, address: u64, width: u8) -> Result<u64, Stop> {
+        if self.runner.recovery.is_some() {
+            return self
+                .runner
+                .recovery_load(address, width, false)?
+                .singleton()
+                .ok_or_else(|| self.error("undefined input bytes"));
+        }
+        self.runner.read_integer(address, width)
+    }
+    fn store(&mut self, address: u64, value: &u64, width: u8) -> Result<(), Stop> {
+        if self.runner.recovery.is_some() {
+            let value = Fact::constant(value & semantics::mask(u32::from(width) * 8));
+            return self.runner.recovery_store(address, width, value, 0);
+        }
+        self.runner.write_integer(address, width, *value)
+    }
+}
+
+impl Registers for Adapter<'_, '_> {
+    fn operand(&mut self, operand: &Expr, _bits: u32) -> Result<u64, Stop> {
+        self.runner.eval(operand)
+    }
+    fn assign(&mut self, register: RegRef, value: u64) -> Result<(), Stop> {
+        self.runner.assign_fact(register, Fact::constant(value));
+        Ok(())
+    }
+}
+
+impl Domain for Adapter<'_, '_> {
+    type Byte = u8;
+
+    fn error(&self, message: &str) -> Stop {
+        Stop::Error(message.into())
+    }
+    fn image(&self) -> &Image {
+        self.runner.program.image()
+    }
+    fn bound(&self) -> usize {
+        crate::emulation::HEAP_SIZE as usize
+    }
+    fn largest(&self) -> u64 {
+        crate::emulation::HEAP_SIZE
+    }
+    fn tick(&mut self) -> Result<(), Stop> {
+        self.runner.tick()
+    }
+
+    fn stored(value: u64) -> u8 {
+        value as u8
+    }
+    fn loaded(byte: u8) -> u64 {
+        byte.into()
+    }
 
     fn parameter(&mut self, index: usize, bits: u32) -> Result<u64, Stop> {
         // The number of a system call comes before its arguments.
@@ -151,23 +197,6 @@ impl Domain for Adapter<'_, '_> {
                 .write_byte(address + offset as u64, byte as u8)?;
         }
         Ok(())
-    }
-    fn load(&mut self, address: u64, width: u8) -> Result<u64, Stop> {
-        if self.runner.recovery.is_some() {
-            return self
-                .runner
-                .recovery_load(address, width, false)?
-                .singleton()
-                .ok_or_else(|| self.error("undefined input bytes"));
-        }
-        self.runner.read_integer(address, width)
-    }
-    fn store(&mut self, address: u64, value: &u64, width: u8) -> Result<(), Stop> {
-        if self.runner.recovery.is_some() {
-            let value = Fact::constant(value & semantics::mask(u32::from(width) * 8));
-            return self.runner.recovery_store(address, width, value, 0);
-        }
-        self.runner.write_integer(address, width, *value)
     }
     fn relocate(&mut self, address: u64, value: u64) -> Result<(), Stop> {
         let width = vlk_arch::arch::pointer_bytes(self.image().isa);

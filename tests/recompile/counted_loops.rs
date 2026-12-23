@@ -1,13 +1,9 @@
 use super::*;
-use vlk::ir::{RegRef, VARIABLE_BASE};
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
+use vlk::ir::VARIABLE_BASE;
 
 /// `assign` as the lifter makes it, from the instruction at `at`.
 fn step(at: u64, index: u16, value: Expr) -> Stmt {
-    let mut stmt = assign(index, value);
+    let mut stmt = assign(index, 64, value);
     stmt.set_origin(Some(at));
     stmt
 }
@@ -33,11 +29,11 @@ fn printed_counted_loops_match_bounds_and_exits() {
         let initial = if wrap { u64::MAX - 2 } else { 0 };
         let mut ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "bound".into(),
-                ty: if signed { CType::I64 } else { CType::U64 },
-            }],
+            vec![Param::new(
+                7,
+                "bound",
+                if signed { CType::I64 } else { CType::U64 },
+            )],
             CType::U64,
             Vec::new(),
         );
@@ -54,8 +50,8 @@ fn printed_counted_loops_match_bounds_and_exits() {
             Block {
                 start: 10,
                 stmts: vec![
-                    assign(i, Expr::number(initial)),
-                    assign(sum, Expr::number(0)),
+                    assign(i, 64, Expr::number(initial)),
+                    assign(sum, 64, Expr::number(0)),
                 ],
             },
             Block {
@@ -69,7 +65,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
             Block {
                 start: 30,
                 stmts: vec![
-                    assign(sum, Expr::bin(BinOp::Add, total(), counter())),
+                    assign(sum, 64, Expr::bin(BinOp::Add, total(), counter())),
                     step(31, i, Expr::bin(BinOp::Add, counter(), Expr::number(1))),
                     branch(
                         if signed { Cond::Lt } else { Cond::Ne },
@@ -106,18 +102,14 @@ fn printed_counted_loops_match_bounds_and_exits() {
     }
     let mut ir = synthetic_ir(
         "unsigned_down",
-        vec![Param {
-            index: 7,
-            name: "bound".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "bound", CType::U64)],
         CType::U64,
         Vec::new(),
     );
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(sum, Expr::number(0)), assign(i, bound())],
+            stmts: vec![assign(sum, 64, Expr::number(0)), assign(i, 64, bound())],
         },
         Block {
             start: 10,
@@ -126,7 +118,7 @@ fn printed_counted_loops_match_bounds_and_exits() {
         Block {
             start: 20,
             stmts: vec![
-                assign(sum, Expr::bin(BinOp::Add, total(), counter())),
+                assign(sum, 64, Expr::bin(BinOp::Add, total(), counter())),
                 step(21, i, Expr::bin(BinOp::Sub, counter(), Expr::number(1))),
                 Stmt::branch(10),
             ],
@@ -163,20 +155,12 @@ fn printed_compound_updates_preserve_arithmetic_and_shift_counts() {
         let ir = synthetic_ir(
             name,
             vec![
-                Param {
-                    index: 7,
-                    name: "value".into(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 6,
-                    name: "amount".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "value", CType::U64),
+                Param::new(6, "amount", CType::U64),
             ],
             CType::U64,
             vec![
-                assign(7, Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64))),
+                assign(7, 64, Expr::bin(op, Expr::reg(7, 64), Expr::reg(6, 64))),
                 Stmt::ret(Expr::reg(7, 64)),
             ],
         );
@@ -199,21 +183,14 @@ fn printed_compound_updates_preserve_arithmetic_and_shift_counts() {
         let ir = synthetic_ir(
             name,
             vec![
-                Param {
-                    index: 7,
-                    name: "value".into(),
-                    ty: CType::U32,
-                },
-                Param {
-                    index: 6,
-                    name: "amount".into(),
-                    ty: CType::U32,
-                },
+                Param::new(7, "value", CType::U32),
+                Param::new(6, "amount", CType::U32),
             ],
             CType::U32,
             vec![
                 assign(
                     7,
+                    64,
                     mask(Expr::bin(
                         op,
                         mask(Expr::reg(7, 64)),
@@ -242,11 +219,7 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
     let i = VARIABLE_BASE;
     let mut ir = synthetic_ir(
         "distinct_guard",
-        vec![Param {
-            index: 7,
-            name: "bound".into(),
-            ty: CType::I64,
-        }],
+        vec![Param::new(7, "bound", CType::I64)],
         CType::U64,
         Vec::new(),
     );
@@ -257,12 +230,16 @@ fn printed_do_loop_keeps_a_distinct_entry_guard() {
         },
         Block {
             start: 10,
-            stmts: vec![assign(i, Expr::number(0))],
+            stmts: vec![assign(i, 64, Expr::number(0))],
         },
         Block {
             start: 20,
             stmts: vec![
-                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1))),
+                assign(
+                    i,
+                    64,
+                    Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)),
+                ),
                 branch(Cond::Lt, Expr::reg(i, 64), Expr::reg(7, 64), 20),
             ],
         },
@@ -286,19 +263,24 @@ fn printed_continue_paths_update_the_counter_once() {
     let sum = VARIABLE_BASE + 1;
     let mut ir = synthetic_ir(
         "continued_count",
-        vec![Param {
-            index: 7,
-            name: "bound".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "bound", CType::U64)],
         CType::U64,
         Vec::new(),
     );
-    let step = || assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)));
+    let step = || {
+        assign(
+            i,
+            64,
+            Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)),
+        )
+    };
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![assign(sum, Expr::number(0)), assign(i, Expr::number(0))],
+            stmts: vec![
+                assign(sum, 64, Expr::number(0)),
+                assign(i, 64, Expr::number(0)),
+            ],
         },
         Block {
             start: 10,
@@ -313,6 +295,7 @@ fn printed_continue_paths_update_the_counter_once() {
             stmts: vec![
                 assign(
                     sum,
+                    64,
                     Expr::bin(BinOp::Add, Expr::reg(sum, 64), Expr::reg(i, 64)),
                 ),
                 step(),
@@ -338,11 +321,7 @@ fn printed_guarded_initialization_stays_conditional() {
     let i = VARIABLE_BASE;
     let mut ir = synthetic_ir(
         "guarded_initialization",
-        vec![Param {
-            index: 7,
-            name: "bound".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "bound", CType::U64)],
         CType::U64,
         Vec::new(),
     );
@@ -350,18 +329,22 @@ fn printed_guarded_initialization_stays_conditional() {
         Block {
             start: 0,
             stmts: vec![
-                assign(i, Expr::number(9)),
+                assign(i, 64, Expr::number(9)),
                 branch(Cond::Eq, Expr::reg(7, 64), Expr::number(0), 30),
             ],
         },
         Block {
             start: 10,
-            stmts: vec![assign(i, Expr::number(0))],
+            stmts: vec![assign(i, 64, Expr::number(0))],
         },
         Block {
             start: 20,
             stmts: vec![
-                assign(i, Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1))),
+                assign(
+                    i,
+                    64,
+                    Expr::bin(BinOp::Add, Expr::reg(i, 64), Expr::number(1)),
+                ),
                 branch(Cond::Ne, Expr::reg(7, 64), Expr::reg(i, 64), 20),
             ],
         },
@@ -387,11 +370,7 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
     let sum = VARIABLE_BASE + 1;
     let mut ir = synthetic_ir(
         "guarded_down",
-        vec![Param {
-            index: 7,
-            name: "bound".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "bound", CType::U64)],
         CType::U64,
         Vec::new(),
     );
@@ -402,16 +381,24 @@ fn printed_guarded_unsigned_do_countdown_preserves_zero() {
         },
         Block {
             start: 10,
-            stmts: vec![assign(sum, Expr::number(0)), assign(i, Expr::reg(7, 64))],
+            stmts: vec![
+                assign(sum, 64, Expr::number(0)),
+                assign(i, 64, Expr::reg(7, 64)),
+            ],
         },
         Block {
             start: 20,
             stmts: vec![
                 assign(
                     sum,
+                    64,
                     Expr::bin(BinOp::Add, Expr::reg(sum, 64), Expr::reg(i, 64)),
                 ),
-                assign(i, Expr::bin(BinOp::Sub, Expr::reg(i, 64), Expr::number(1))),
+                assign(
+                    i,
+                    64,
+                    Expr::bin(BinOp::Sub, Expr::reg(i, 64), Expr::number(1)),
+                ),
                 branch(Cond::Ne, Expr::reg(i, 64), Expr::number(0), 20),
             ],
         },
@@ -440,32 +427,21 @@ fn printed_stack_shifts_keep_the_stored_width() {
     for width in [1, 2, 4, 8] {
         for (op, symbol) in [(BinOp::Shl, "<<="), (BinOp::Shr, ">>=")] {
             let address = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::number(8));
-            let loaded = Expr::Load {
-                addr: Box::new(address.clone()),
-                width,
-                signed: false,
-            };
+            let loaded = Expr::load(address.clone(), width);
             let ir = synthetic_ir(
                 &format!(
                     "stack_shift_{width}_{}",
                     if op == BinOp::Shl { "left" } else { "right" }
                 ),
-                vec![Param {
-                    index: 7,
-                    name: "value".into(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "value", CType::U64)],
                 CType::U64,
                 vec![
                     Stmt::store(address.clone(), Expr::reg(7, 64), width),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Store {
-                            addr: address,
-                            width,
-                            value: Expr::bin(op, loaded.clone(), Expr::number(1)),
-                        },
-                    },
+                    Stmt::store(
+                        address,
+                        Expr::bin(op, loaded.clone(), Expr::number(1)),
+                        width,
+                    ),
                     Stmt::ret(loaded),
                 ],
             );

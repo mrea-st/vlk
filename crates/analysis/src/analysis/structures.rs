@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use vlk_arch::arch::pointer_bytes;
 use vlk_ir::ir::frame::Frame;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
-use vlk_types::types::{CType, Member, Structure};
+use vlk_program::program::Program;
+use vlk_types::types::{CType, Member, Structure, structure_prefix};
 
 mod accesses;
 mod members;
@@ -15,12 +16,31 @@ pub(crate) use accesses::Strides;
 use accesses::{Held, address_terms, summed_constant};
 pub use members::{Layout, element_name, extent};
 
+/// What the names of the structures of the function at `addr` start with: no other
+/// function's do, so that a program can define them all.
+pub(crate) fn prefix(program: &Program, name: Option<&str>, addr: u64) -> String {
+    let prefix = structure_prefix(name, addr);
+    let repeated = program.facts().repeated_prefixes.get_or_init(|| {
+        let mut seen = FxHashSet::default();
+        let functions = program.image().functions.values();
+        functions
+            .map(|function| structure_prefix(function.name.as_deref(), function.addr))
+            .filter(|prefix| !seen.insert(prefix.clone()))
+            .collect()
+    });
+    if repeated.contains(&prefix) {
+        format!("{prefix}_{addr:x}")
+    } else {
+        prefix
+    }
+}
+
 /// A pointer parameter read at several fixed offsets gets a structure, one field per
 /// offset; one indexed or stepped by multiples of one size points into an array of them.
-pub(crate) fn recover(ir: &mut FunctionIr) {
-    let function = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
+/// The names of the structures start with `function`.
+pub(crate) fn recover(ir: &mut FunctionIr, function: &str) {
     let mut accesses = Accesses::of(ir, FrameSlots::of(ir));
-    let mut structures = parameter_structures(ir, &function, &mut accesses);
+    let mut structures = parameter_structures(ir, function, &mut accesses);
     let declared = declared_slots(ir);
     let variables = declared_variables(ir, &declared);
     let declared_types: Vec<CType> = declared
@@ -33,14 +53,14 @@ pub(crate) fn recover(ir: &mut FunctionIr) {
     }
     variable_structures(
         ir,
-        &function,
+        function,
         &mut accesses,
         &mut structures,
         &declared_types,
     );
     declare_stack_parameters(ir);
     ir.slot_types.extend(declared);
-    slot_structures(ir, &function, &accesses, &mut structures);
+    slot_structures(ir, function, &accesses, &mut structures);
     ir.structures.extend(structures);
 }
 

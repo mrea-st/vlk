@@ -36,11 +36,7 @@ fn printed_fixture_simd_and_flag_joins_preserve_results() {
         for output in [0, 2, 18, 19, 50, 51] {
             let params = registers
                 .iter()
-                .map(|index| Param {
-                    index: *index,
-                    name: format!("arg{index}"),
-                    ty: CType::U64,
-                })
+                .map(|index| Param::new(*index, format!("arg{index}"), CType::U64))
                 .collect();
             let mut ir = synthetic_ir(&format!("{name}_{output}"), params, CType::U64, vec![]);
             ir.blocks = blocks.clone();
@@ -83,17 +79,19 @@ fn printed_reverse_string_copies_preserve_memory() {
         let program = vlk::program::Program::new(code_image(&code));
         let params = [1, 6, 7]
             .into_iter()
-            .map(|index| Param {
-                index,
-                name: format!("arg{index}"),
-                ty: if index == 1 {
-                    CType::U64
-                } else {
-                    CType::Pointer(Box::new(CType::Int {
-                        bytes: 1,
-                        signed: false,
-                    }))
-                },
+            .map(|index| {
+                Param::new(
+                    index,
+                    format!("arg{index}"),
+                    if index == 1 {
+                        CType::U64
+                    } else {
+                        CType::Pointer(Box::new(CType::Int {
+                            bytes: 1,
+                            signed: false,
+                        }))
+                    },
+                )
             })
             .collect();
         let mut ir = synthetic_ir(name, params, CType::U64, vec![]);
@@ -194,11 +192,7 @@ fn printed_arm64_table_shift_and_aes_preserve_results() {
         for output in [base, base + 1] {
             let params = registers
                 .iter()
-                .map(|index| Param {
-                    index: *index,
-                    name: format!("arg{index}"),
-                    ty: CType::U64,
-                })
+                .map(|index| Param::new(*index, format!("arg{index}"), CType::U64))
                 .collect();
             let mut ir = synthetic_ir(&format!("{name}_{output}"), params, CType::U64, vec![]);
             ir.isa = vlk::target::Isa::AArch64;
@@ -304,7 +298,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             vec![0xf8bf_c001, 0x2a01_03e1],
             1,
             "uint64_t data = UINT64_C(0x1234567887654321);",
-            "status == UINT64_C(0x87654321) && data == UINT64_C(0x1234567887654321)",
+            "(uint32_t)status == UINT64_C(0x87654321) && data == UINT64_C(0x1234567887654321)",
             "__atomic_load_n",
         ),
         (
@@ -312,7 +306,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             vec![0xc85f_fc01, 0x2a01_03e1],
             1,
             "uint64_t data = UINT64_C(0x1234567887654321);",
-            "status == UINT64_C(0x87654321) && data == UINT64_C(0x1234567887654321)",
+            "(uint32_t)status == UINT64_C(0x87654321) && data == UINT64_C(0x1234567887654321)",
             "ldaxr %x0",
         ),
         (
@@ -320,7 +314,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             vec![0xd53b_d041, 0x2a01_03e1],
             1,
             "uint64_t data = 0, thread; __asm__ volatile (\"mrs %0, tpidr_el0\" : \"=r\"(thread));",
-            "status == (uint32_t)thread",
+            "(uint32_t)status == (uint32_t)thread",
             "mrs %x0",
         ),
         (
@@ -357,11 +351,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
         let program = vlk::program::Program::new(instruction_image(&code, "aarch64"));
         let mut ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 0,
-                name: "p".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(0, "p", CType::U64)],
             CType::U64,
             vec![],
         );
@@ -372,7 +362,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
                 *value = Expr::reg(result, 64);
             }
         }
-        vlk::passes::optimize(&mut ir);
+        ir = common::optimized(ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("unsupported:"), "{code}");
         assert!(!code.contains("x86intrin.h"), "{code}");
@@ -450,11 +440,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
             let name = format!("structure_{case}_{output}");
             let params = [0, 10, 11, base, base + 1, base + 2, base + 3]
                 .into_iter()
-                .map(|index| Param {
-                    index,
-                    name: format!("arg{index}"),
-                    ty: CType::U64,
-                })
+                .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
                 .collect();
             let mut ir = synthetic_ir(&name, params, CType::U64, vec![]);
             ir.isa = vlk::target::Isa::AArch64;
@@ -473,7 +459,7 @@ fn printed_arm64_structure_accesses_preserve_lanes_and_writeback() {
                     *return_value = value.clone();
                 }
             }
-            vlk::passes::optimize(&mut ir);
+            ir = common::optimized(ir);
             let rendered = vlk::render::render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("unsupported:"), "{rendered}");
             code.push_str(&rendered);
@@ -534,11 +520,7 @@ fn printed_aes_round_helpers_preserve_results() {
     {
         for high in [false, true] {
             let params = (0..4)
-                .map(|index| Param {
-                    index,
-                    name: format!("arg{index}"),
-                    ty: CType::U64,
-                })
+                .map(|index| Param::new(index, format!("arg{index}"), CType::U64))
                 .collect();
             let ir = synthetic_ir(
                 &format!("aes_round_{index}_{}", u8::from(high)),
@@ -610,10 +592,7 @@ fn printed_arm64_machine_loads_share_recovered_stack_storage() {
                     instruction,
                     vec![address],
                     (0..if pair { 2 } else { 1 })
-                        .map(|offset| RegRef {
-                            index: TEMP_BASE + offset,
-                            width: 64,
-                        })
+                        .map(|offset| RegRef::new(TEMP_BASE + offset, 64))
                         .collect(),
                 ),
                 Stmt::ret(if pair {
@@ -658,10 +637,7 @@ fn printed_arm64_machine_memory_keeps_fixed_string_addresses() {
                     ordered: true,
                 },
                 vec![Expr::number(REGION)],
-                vec![RegRef {
-                    index: TEMP_BASE,
-                    width: 64,
-                }],
+                vec![RegRef::new(TEMP_BASE, 64)],
             ),
             Stmt::ret(Expr::reg(TEMP_BASE, 64)),
         ],

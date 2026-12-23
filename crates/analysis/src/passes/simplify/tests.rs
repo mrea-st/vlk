@@ -1286,3 +1286,38 @@ fn a_masked_word_shifted_up_stays_a_shift() {
         "{simplified:?}"
     );
 }
+
+#[test]
+fn words_read_on_both_sides_of_a_store_do_not_join() {
+    let whole = || Expr::Load {
+        addr: Box::new(Expr::reg(1, 64)),
+        width: 8,
+        signed: false,
+    };
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 32 }, value);
+    let joined = Expr::bin(
+        BinOp::Or,
+        Expr::reg(64, 32),
+        Expr::bin(BinOp::Shl, Expr::reg(65, 32), Expr::number(32)),
+    );
+    let low = assign(
+        64,
+        Expr::bin(BinOp::And, whole(), Expr::number(0xffff_ffff)),
+    );
+    let high = assign(65, Expr::bin(BinOp::Shr, whole(), Expr::number(32)));
+    let store = Stmt::store(Expr::reg(1, 64), Expr::reg(2, 64), 8);
+    for (between, joins) in [(Vec::new(), true), (vec![store], false)] {
+        let mut stmts = vec![low.clone()];
+        stmts.extend(between);
+        stmts.extend([high.clone(), Stmt::ret(joined.clone())]);
+        let mut ir = FunctionIr::single_block(Isa::I386, stmts);
+        simplify(&mut ir);
+        let returned = ir.blocks[0].stmts.last();
+        assert_eq!(
+            returned == Some(&Stmt::ret(whole())),
+            joins,
+            "{}",
+            ir.render()
+        );
+    }
+}

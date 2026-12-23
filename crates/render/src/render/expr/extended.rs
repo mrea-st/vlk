@@ -6,39 +6,50 @@ use super::{Ctx, integral, print};
 use crate::render::int::{ALL, Int, Printed};
 use crate::render::locals::part_of;
 use crate::render::stmt::Assignment;
+use crate::render::support::guarded;
 use std::borrow::Cow;
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::{BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
 use vlk_types::types::Precision;
 
-/// Makes a `long double` of its significand and its sign and exponent, and the
-/// other way round.
-pub(in crate::render) const HELPERS: [(&str, &str); 3] = [
-    (
-        "vlk_extended",
-        "static inline long double vlk_extended(uint64_t significand, uint64_t top) {
+/// A function of the output that takes a `long double` apart or puts one together, by
+/// its name and its text.
+type Helper = (&'static str, &'static str);
+
+/// Makes a `long double` of its significand and its sign and exponent.
+const JOINED: Helper = (
+    "vlk_extended",
+    "static inline long double vlk_extended(uint64_t significand, uint64_t top) {
     union { struct { uint64_t significand; uint16_t top; } parts; long double value; } out = {{ significand, (uint16_t)top }};
     return out.value;
 }
 ",
-    ),
-    (
-        "vlk_extended_significand",
-        "static inline uint64_t vlk_extended_significand(long double value) {
+);
+
+/// The significand of a `long double`.
+const SIGNIFICAND: Helper = (
+    "vlk_extended_significand",
+    "static inline uint64_t vlk_extended_significand(long double value) {
     union { long double value; struct { uint64_t significand; uint16_t top; } parts; } in = { value };
     return in.parts.significand;
 }
 ",
-    ),
-    (
-        "vlk_extended_top",
-        "static inline uint64_t vlk_extended_top(long double value) {
+);
+
+/// The sign and exponent of a `long double`.
+const TOP: Helper = (
+    "vlk_extended_top",
+    "static inline uint64_t vlk_extended_top(long double value) {
     union { long double value; struct { uint64_t significand; uint16_t top; } parts; } in = { value };
     return in.parts.top;
 }
 ",
-    ),
-];
+);
+
+fn call((name, body): Helper, arguments: &str, ctx: &Ctx<'_>) -> String {
+    ctx.helpers.called(name, || guarded(name, body));
+    format!("{name}({arguments})")
+}
 
 /// The value of `significand` and `top` where they are one: nothing tells what
 /// other pairs mean, and [`any`] puts them together.
@@ -203,10 +214,14 @@ fn literal(significand: u64, top: u64) -> Option<Printed> {
 fn any(significand: &Expr, top: &Expr, ctx: &Ctx<'_>) -> Printed {
     known(significand, top, ctx).unwrap_or_else(|| {
         Printed::opaque(
-            format!(
-                "vlk_extended({}, {})",
-                integral(significand, ctx, 64).text,
-                integral(top, ctx, 64).text
+            call(
+                JOINED,
+                &format!(
+                    "{}, {}",
+                    integral(significand, ctx, 64).text,
+                    integral(top, ctx, 64).text
+                ),
+                ctx,
             ),
             13,
         )
@@ -350,7 +365,7 @@ pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed
             precedence,
         )
     };
-    let helper = || super::super::vector_helpers::name(Operation::Extended(op));
+    let helper = || super::super::vector_helpers::called(Operation::Extended(op), &ctx.helpers);
     let value = |at: usize| any(&args[at], &args[at + 1], ctx).text;
     match op {
         ExtendedOp::Equal => compare("==", 7),
@@ -366,22 +381,14 @@ pub(super) fn operation(op: ExtendedOp, args: &[Expr], ctx: &Ctx<'_>) -> Printed
             Printed::opaque(format!("{}({}, {})", helper(), value(0), value(2)), 13)
         }
         ExtendedOp::ToInteger { .. } => Printed::opaque(format!("{}({})", helper(), value(0)), 13),
-        ExtendedOp::Significand(of) => Printed::word(format!(
-            "vlk_extended_significand({})",
-            arithmetic(of, args, ctx).text
-        )),
-        ExtendedOp::Top(of) => Printed::word(format!(
-            "vlk_extended_top({})",
-            arithmetic(of, args, ctx).text
-        )),
-        ExtendedOp::IntegerSignificand => Printed::word(format!(
-            "vlk_extended_significand({})",
-            from_integer(&args[0], ctx).text
-        )),
-        ExtendedOp::IntegerTop => Printed::word(format!(
-            "vlk_extended_top({})",
-            from_integer(&args[0], ctx).text
-        )),
+        ExtendedOp::Significand(of) => {
+            Printed::word(call(SIGNIFICAND, &arithmetic(of, args, ctx).text, ctx))
+        }
+        ExtendedOp::Top(of) => Printed::word(call(TOP, &arithmetic(of, args, ctx).text, ctx)),
+        ExtendedOp::IntegerSignificand => {
+            Printed::word(call(SIGNIFICAND, &from_integer(&args[0], ctx).text, ctx))
+        }
+        ExtendedOp::IntegerTop => Printed::word(call(TOP, &from_integer(&args[0], ctx).text, ctx)),
     }
 }
 

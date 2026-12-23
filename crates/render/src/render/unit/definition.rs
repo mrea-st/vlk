@@ -9,6 +9,7 @@ use vlk_types::types::CType;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
     Include,
+    Project,
     /// Records named before they are defined, and those every program of a
     /// language shares.
     Forward,
@@ -51,6 +52,14 @@ impl Definition {
             header: Some(header.to_owned()),
             ..Self::of(Group::Include, format!("#include <{header}>"))
         }
+    }
+
+    /// What the project a program is printed for declares.
+    pub(in crate::render) fn project(declarations: &str) -> Self {
+        Self::of(
+            Group::Project,
+            super::super::prelude::project_definition(declarations),
+        )
     }
 
     /// A helper the code calls, or a check of the compiler.
@@ -256,6 +265,39 @@ impl Definitions {
             .collect()
     }
 
+    pub(in crate::render) fn join(&mut self, other: &Self) {
+        for (key, definition) in &other.known {
+            if !self.known.contains_key(key) {
+                self.known.insert(key.clone(), definition.clone());
+            }
+        }
+        self.named.extend(other.named.iter().cloned());
+    }
+
+    /// Whether one defines `struct tag` or `union tag`.
+    pub(in crate::render) fn defines(&self, tag: &str) -> bool {
+        self.known.values().any(|definition| {
+            definition
+                .defines()
+                .and_then(|record| record.split_once(' '))
+                .is_some_and(|(_, name)| name == tag)
+        })
+    }
+
+    /// Declares each function of `prototypes` that a caller declares as its definition
+    /// does.
+    pub(in crate::render) fn declare_as(&mut self, prototypes: &FxHashMap<&str, &Definition>) {
+        let mut called = Vec::new();
+        self.known.retain(|_, definition| {
+            let own = definition
+                .declares(Declared::Function)
+                .and_then(|name| prototypes.get(name));
+            called.extend(own.copied().cloned());
+            own.is_none()
+        });
+        self.extend(called);
+    }
+
     /// Notes `types` as those of a function's parameters.
     pub(in crate::render) fn name<'a>(&mut self, types: impl IntoIterator<Item = &'a CType>) {
         for ty in types {
@@ -369,7 +411,7 @@ impl Definitions {
                 Group::Forward => Group::Record,
                 group => group,
             };
-            if previous.is_some_and(|previous| previous != group) {
+            if previous.is_some_and(|previous| previous != group || group == Group::Project) {
                 output.push('\n');
             }
             output.push_str(&definition.text);

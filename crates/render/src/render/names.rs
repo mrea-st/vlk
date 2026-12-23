@@ -3,6 +3,8 @@
 
 use rustc_hash::FxHashSet;
 
+use vlk_types::types::{CType, reserved_identifier};
+
 pub(crate) trait Taken {
     fn take(&mut self, name: String) -> bool;
 }
@@ -19,6 +21,9 @@ impl Taken for FxHashSet<String> {
 pub(crate) struct Names<'shared> {
     shared: Vec<&'shared FxHashSet<String>>,
     own: FxHashSet<String>,
+    /// The names of structures, unions and enumerations. C keeps them apart from the
+    /// others, so the source may use one for a variable, but none is chosen here.
+    tags: FxHashSet<String>,
 }
 
 impl<'shared> Names<'shared> {
@@ -29,12 +34,36 @@ impl<'shared> Names<'shared> {
         Self {
             shared: shared.into_iter().collect(),
             own: own.into_iter().collect(),
+            tags: FxHashSet::default(),
         }
     }
 
     /// Those of the function itself, without the shared ones.
     pub(crate) fn own(&self) -> impl Iterator<Item = &String> {
-        self.own.iter()
+        self.own.iter().chain(&self.tags)
+    }
+
+    /// Adds the names that `types` are written with.
+    pub(crate) fn add_types<'t>(&mut self, types: impl IntoIterator<Item = &'t CType>) {
+        for ty in types {
+            self.add_type(&ty.to_string());
+        }
+    }
+
+    pub(crate) fn add_type(&mut self, ty: &str) {
+        let mut tag = false;
+        for word in ty
+            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .filter(|word| !word.is_empty())
+        {
+            if std::mem::take(&mut tag) {
+                self.tags.insert(word.to_owned());
+            } else if matches!(word, "struct" | "union" | "enum") {
+                tag = true;
+            } else {
+                self.own.insert(word.to_owned());
+            }
+        }
     }
 
     pub(crate) fn contains(&self, name: &str) -> bool {
@@ -57,7 +86,7 @@ impl Extend<String> for Names<'_> {
 
 impl Taken for Names<'_> {
     fn take(&mut self, name: String) -> bool {
-        self.insert(name)
+        !self.tags.contains(&name) && self.insert(name)
     }
 }
 
@@ -82,6 +111,15 @@ pub(super) fn vacant_name(base: &str, reserved: &mut impl Taken) -> String {
         suffix += 1;
     }
     name
+}
+
+/// `name`, which the source gives a variable, or the first free name after it.
+pub(super) fn source_name(name: &str, reserved: &mut Names<'_>) -> String {
+    if !reserved_identifier(name) && reserved.insert(name.to_owned()) {
+        return name.to_owned();
+    }
+    reserved.insert(name.to_owned());
+    vacant_name(name, reserved)
 }
 
 #[cfg(test)]
@@ -111,5 +149,17 @@ mod tests {
         names.extend(["main".to_owned(), "late".to_owned()]);
         assert!(names.contains("late"));
         assert!(!names.insert("late".to_owned()));
+    }
+
+    #[test]
+    fn only_the_source_names_a_variable_as_a_structure() {
+        let mut names = Names::default();
+        names.add_type("const struct stream *");
+        names.add_type("size_t");
+        assert_eq!(vacant_name("stream", &mut names.clone()), "stream_2");
+        assert_eq!(source_name("stream", &mut names), "stream");
+        assert_eq!(source_name("stream", &mut names), "stream_2");
+        assert_eq!(source_name("size_t", &mut names), "size_t_2");
+        assert_eq!(source_name("auto", &mut names), "auto_2");
     }
 }

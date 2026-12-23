@@ -348,11 +348,7 @@ fn nested_expressions_preserve_intermediate_values_and_widths() {
             Expr::number(1),
             Expr::number(1),
             Expr::number(7),
-            Expr::Load {
-                addr: Box::new(Expr::number(0)),
-                width: 8,
-                signed: false,
-            },
+            Expr::load(Expr::number(0), 8),
         );
         let result = state.expression(&binary, &select).unwrap();
         assert_eq!(state.evaluate(&result, 1).unwrap(), [7]);

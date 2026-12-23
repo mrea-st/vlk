@@ -86,7 +86,9 @@ fn source(instruction: MachineInstruction, inputs: &[u64]) -> Result<Vec<u64>, &
             panic!("a masked access is no external state")
         }
         MachineInstruction::X87Word { .. } => vec![0x37f],
-        MachineInstruction::VaStart(_) | MachineInstruction::VaArg(_) => {
+        MachineInstruction::VaStart(_)
+        | MachineInstruction::VaArg(_)
+        | MachineInstruction::Kept { .. } => {
             panic!("argument lists are plain statements")
         }
         MachineInstruction::ArmSystem { .. }

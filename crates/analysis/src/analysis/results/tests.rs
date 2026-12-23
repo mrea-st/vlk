@@ -1,4 +1,5 @@
 use super::{Fate, fate};
+use crate::testing::assign;
 use vlk_ir::ir::{Block, Call, Expr, RegRef, Stmt, StmtKind};
 
 fn after_call(rest: Vec<Stmt>) -> Fate {
@@ -18,10 +19,6 @@ fn target_of(call: &Stmt) -> u64 {
         }) => *target,
         _ => 0,
     }
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 #[test]

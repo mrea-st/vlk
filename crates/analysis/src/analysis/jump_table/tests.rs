@@ -298,6 +298,7 @@ fn table_data_keeps_normal_exceptional_and_unknown_entries() {
     let table = Recovered {
         block_start: 0,
         index: Expr::number(0),
+        width: 64,
         read_at: None,
         cases: vec![(0, 20)],
         default: None,
@@ -892,6 +893,33 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
         assert_eq!(labels(&table), [0, 1, 2, 3], "{size}");
         assert!(!table.estimated, "{size}");
     }
+}
+
+#[test]
+fn an_index_scaled_in_its_own_register_is_counted_from_the_product() {
+    let index = || Expr::reg(1, 32);
+    let table = only(
+        &table_of(6),
+        vec![
+            vec![
+                set(3, Expr::truth(Cond::Cc, index(), Expr::number(4))),
+                set(1, low(Expr::bin(BinOp::Shl, index(), Expr::number(2)))),
+                branch(Cond::Eq, Expr::reg(3, 64), Expr::number(0), 2),
+            ],
+            vec![Stmt::jump(entry_at(Expr::bin(
+                BinOp::Add,
+                Expr::number(TABLE),
+                Expr::reg(1, 64),
+            )))],
+            returned(),
+        ],
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3]);
+    assert_eq!(
+        table.index,
+        Expr::bin(BinOp::Shr, Expr::reg(1, 64), Expr::number(2))
+    );
+    assert!(!table.estimated);
 }
 
 #[test]

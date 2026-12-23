@@ -198,7 +198,7 @@ pub fn webs(ir: &FunctionIr) -> Webs {
 }
 
 fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(vlk::ir::RegRef { index, width }, value)
+    Stmt::assign(vlk::ir::RegRef::new(index, width), value)
 }
 
 fn store(address: u16, value: u16) -> Stmt {
@@ -222,11 +222,7 @@ fn function(blocks: Vec<vlk::ir::Block>) -> FunctionIr {
 #[test]
 fn reused_storage_is_unrelated_until_the_printer_splits_it() {
     let variable = VARIABLE_BASE;
-    let input = vlk::types::Param {
-        index: 6,
-        name: "input".into(),
-        ty: vlk::types::CType::U64,
-    };
+    let input = vlk::types::Param::new(6, "input", vlk::types::CType::U64);
     for (name, register, params, width, first) in [
         ("variable", variable, Vec::new(), 64, Expr::number(7)),
         (
@@ -301,20 +297,16 @@ fn phis_join_the_values_that_meet_in_one_variable() {
 
 #[test]
 fn implicit_call_operands_keep_their_register_binding() {
-    use vlk::types::{CallKind, Convention};
+    use vlk::types::Convention;
 
-    let call = Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(0x1000),
-            outputs: vlk::ir::fallback_call_outputs(
-                Convention::Aapcs64,
-                vlk::target::Isa::AArch64,
-                None,
-            ),
-            ..Call::new(CallKind::Invoke, Convention::Aapcs64)
-        }),
-    };
+    let call = Stmt::from(Call {
+        outputs: vlk::ir::fallback_call_outputs(
+            Convention::Aapcs64,
+            vlk::target::Isa::AArch64,
+            None,
+        ),
+        ..Call::to(0x1000, Convention::Aapcs64)
+    });
     let found = webs(&function(vec![block(
         0,
         vec![

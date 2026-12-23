@@ -133,6 +133,10 @@ impl Body {
         text
     }
 
+    pub(super) fn origins(&self) -> Vec<Option<u64>> {
+        self.lines.iter().map(|line| line.origin).collect()
+    }
+
     pub(super) fn casts(&self) -> usize {
         self.lines
             .iter()
@@ -145,16 +149,16 @@ impl Body {
     }
 }
 
-/// `code`, which ends in `body` and its closing brace, with the address each
-/// line of the body is read from as a comment, aligned where they fit.
-pub(super) fn with_addresses(code: &str, body: &Body) -> String {
+/// `code`, which ends in a body and its closing brace, with the address each line of the
+/// body is read from, in `origins`, as a comment, aligned where they fit.
+pub(super) fn with_addresses(code: &str, origins: &[Option<u64>]) -> String {
     const LIMIT: usize = 100;
     let lines: Vec<&str> = code.lines().collect();
-    let start = lines.len() - 1 - body.lines.len();
+    let start = lines.len() - 1 - origins.len();
     let comments: Vec<Option<String>> = (0..lines.len())
         .map(|at| {
-            let line = body.lines.get(at.checked_sub(start)?)?;
-            line.origin.map(|origin| format!(" /* 0x{origin:x} */"))
+            let origin = (*origins.get(at.checked_sub(start)?)?)?;
+            Some(format!(" /* 0x{origin:x} */"))
         })
         .collect();
     let column = lines
@@ -192,7 +196,7 @@ mod tests {
         body.line(0, format!("{wide};"), Some(8));
         body.line(1, "other();", None);
         let code = format!("int f(void) {{\n{}}}\n", body.text());
-        let output = with_addresses(&code, &body);
+        let output = with_addresses(&code, &body.origins());
         let lines: Vec<_> = output.lines().collect();
         assert_eq!(lines[0], "int f(void) {");
         assert_eq!(lines[1].find("/*"), lines[2].find("/*"));

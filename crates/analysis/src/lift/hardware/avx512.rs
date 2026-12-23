@@ -173,9 +173,9 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
         .then_some(instruction)
 }
 
-/// Whether every case of a form without an opmask lifted, those on registers alone and
-/// those with an operand in memory.
-type Lifted = BTreeMap<Code, [Option<bool>; 2]>;
+/// Whether every case of a form, without an opmask or under one, lifted: those on
+/// registers alone and those with an operand in memory.
+type Lifted = BTreeMap<(Code, bool), [Option<bool>; 2]>;
 
 /// The cases: each form that lifts, several times, and what did. An instruction that
 /// defines every flag is followed by ones that store them.
@@ -226,10 +226,9 @@ fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> (Vec<Case>, Lifted) {
                 .collect();
             let ir = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat())
                 .filter(|ir| unsupported(ir).is_none());
-            if !instruction.has_op_mask() {
-                let lifts = &mut forms.entry(code).or_default()[usize::from(in_memory)];
-                *lifts = Some(lifts.unwrap_or(true) && ir.is_some());
-            }
+            let lifts = &mut forms.entry((code, instruction.has_op_mask())).or_default()
+                [usize::from(in_memory)];
+            *lifts = Some(lifts.unwrap_or(true) && ir.is_some());
             let Some(ir) = ir else {
                 continue;
             };
@@ -406,12 +405,96 @@ fn compared_avx512_forms_lift() {
     let only_from_registers: Vec<_> = lifted
         .iter()
         .filter(|(_, lifts)| **lifts == [Some(true), Some(false)])
-        .map(|(code, _)| code)
+        .map(|(form, _)| form)
+        // One to memory writes as many lanes as are selected, side by side.
+        .filter(|(code, masked)| {
+            use iced_x86::Mnemonic::{Vcompresspd, Vcompressps, Vpcompressd, Vpcompressq};
+            !masked
+                || !matches!(
+                    code.mnemonic(),
+                    Vcompresspd | Vcompressps | Vpcompressd | Vpcompressq
+                )
+        })
         .collect();
     assert!(
         only_from_registers.is_empty(),
         "not lifted from memory: {only_from_registers:?}"
     );
+}
+
+/// Under a mask an operand in memory is read lane by lane, or as a whole by the
+/// instructions that fault on it whatever the opmask.
+#[test]
+fn a_mask_selects_what_is_read_and_written() {
+    use Register::{K1, RBX, XMM0, XMM1, YMM0, YMM1, ZMM0, ZMM1};
+    use iced_x86::MemoryOperand;
+    let place = || MemoryOperand::with_base(RBX);
+    let broadcast = MemoryOperand::new(RBX, Register::None, 1, 0, 0, true, Register::None);
+    let three = |code, place| Instruction::with3(code, ZMM0, ZMM1, place);
+    for (instruction, whole) in [
+        (
+            three(Code::EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, place()),
+            false,
+        ),
+        (
+            three(Code::EVEX_Vpaddd_zmm_k1z_zmm_zmmm512b32, broadcast),
+            false,
+        ),
+        (three(Code::EVEX_Vpshufb_zmm_k1z_zmm_zmmm512, place()), true),
+        (
+            Instruction::with2(Code::EVEX_Vmovdqu8_zmm_k1z_zmmm512, ZMM0, place()),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vmovdqu8_zmmm512_k1z_zmm, place(), ZMM0),
+            false,
+        ),
+        (
+            Instruction::with2(Code::EVEX_Vpbroadcastb_zmm_k1z_xmmm8, ZMM0, place()),
+            false,
+        ),
+        (
+            Instruction::with3(Code::EVEX_Vpslld_zmm_k1z_zmmm512b32_imm8, ZMM0, place(), 3),
+            false,
+        ),
+        (
+            Instruction::with3(Code::EVEX_Vpsllw_zmm_k1z_zmmm512_imm8, ZMM0, place(), 3),
+            true,
+        ),
+        (
+            Instruction::with3(Code::VEX_Vpmaskmovd_ymm_ymm_m256, YMM0, YMM1, place()),
+            false,
+        ),
+        (
+            Instruction::with3(Code::VEX_Vmaskmovpd_m128_xmm_xmm, place(), XMM1, XMM0),
+            false,
+        ),
+    ] {
+        let mut instruction = instruction.expect("an instruction");
+        if instruction.code().op_code().can_use_op_mask_register() {
+            instruction = with_mask(instruction, K1, false);
+        }
+        let mut encoder = Encoder::new(64);
+        encoder.encode(&instruction, 0).expect("encodable");
+        let ir = lifted(Isa::X86_64, [encoder.take_buffer(), vec![0xc3]].concat()).expect("lifted");
+        assert!(unsupported(&ir).is_none(), "{}", ir.render());
+        let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
+        let plain = stmts().any(|stmt| {
+            matches!(stmt.kind, vlk_ir::ir::StmtKind::Store { .. })
+                || !matches!(stmt.kind, vlk_ir::ir::StmtKind::Ret { .. })
+                    && stmt
+                        .operands()
+                        .into_iter()
+                        .any(vlk_ir::ir::visit::reads_memory)
+        });
+        let masked = stmts().any(|stmt| stmt.machine_memory().is_some());
+        assert_eq!(
+            (plain, masked),
+            (whole, !whole),
+            "{instruction}: {}",
+            ir.render()
+        );
+    }
 }
 
 fn run_lifted(

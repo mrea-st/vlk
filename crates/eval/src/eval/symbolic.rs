@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use super::code::Code;
+use super::machine::{Machine, Seeded};
 use crate::emulation::Memory;
 use crate::symbolic::{Inputs, Options, Report, Solver, invalid};
 use vlk_base::error::{Error, Result};
@@ -981,29 +982,8 @@ impl State {
             operands.push((child, value));
         }
         if all_concrete {
-            let convention = super::Convention {
-                arguments: &[],
-                clobbered: &[],
-            };
-            let machine = super::Machine {
-                strict_memory: None,
-                data: None,
-                faulted: false,
-                source: None,
-                isa: binary.image().isa,
-                big_endian: false,
-                convention: &convention,
-                seed: 0,
-                registers: rustc_hash::FxHashMap::default(),
-                memory: rustc_hash::FxHashMap::default(),
-                undefined: rustc_hash::FxHashSet::default(),
-                calls: Vec::new(),
-                blocks: &[],
-                block_indices_by_address: rustc_hash::FxHashMap::default(),
-                result_extensions: &super::NO_EXTENSIONS,
-                undefined_read: std::cell::Cell::new(None),
-                touched: std::cell::RefCell::default(),
-            };
+            let isa = binary.image().isa;
+            let machine = Machine::new(Seeded::new(0, isa), isa, /* big_endian */ false);
             let concrete: Vec<(&Expr, u64)> = operands
                 .iter()
                 .map(|(expr, value)| (*expr, value.concrete.expect("all operands are concrete")))
@@ -1369,6 +1349,7 @@ impl State {
                 through,
                 convention,
                 outputs,
+                next,
                 ..
             }) => {
                 if *kind == CallKind::Syscall {
@@ -1404,49 +1385,13 @@ impl State {
                         None => return Err(invalid("unsupported call target").into()),
                     },
                 };
-                self.call(binary, target, *convention, *kind, outputs, until)?;
+                self.call(binary, target, *convention, (*kind, *next), outputs, until)?;
             }
-            StmtKind::Ret { value, .. } => {
+            StmtKind::Ret { value, released } => {
                 let value = self.eval(binary, value)?;
                 self.registers.insert(vlk_arch::arch::RETURN, value);
-                return self.return_from_call(binary, /* machine_return */ true);
-            }
-            StmtKind::Machine {
-                instruction:
-                    vlk_ir::ir::MachineInstruction::Fence(_)
-                    | vlk_ir::ir::MachineInstruction::X86Fence { .. },
-                ..
-            } => {}
-            StmtKind::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { op, width, .. },
-                inputs,
-                outputs,
-                ..
-            } => {
-                self.atomic(binary, *op, *width, inputs, outputs)?;
-            }
-            StmtKind::Machine {
-                instruction:
-                    instruction @ (vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
-                    | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits }),
-                inputs,
-                outputs,
-            } => {
-                let mut args = Vec::with_capacity(inputs.len());
-                for input in inputs {
-                    let value = self.eval(binary, input)?;
-                    self.require_defined(&value, 64)?;
-                    args.push(value);
-                }
-                let stores = matches!(
-                    instruction,
-                    vlk_ir::ir::MachineInstruction::StoreLanes { .. }
-                );
-                let loaded = self.lanes(binary, stores, (*lanes, *bits), &args)?;
-                for (output, value) in outputs.iter().zip(loaded) {
-                    let value = self.low(&value, u32::from(output.width))?;
-                    self.registers.insert(output.index, value);
-                }
+                let released = released.unwrap_or(0);
+                return self.return_from_call(binary, released, /* machine_return */ true);
             }
             StmtKind::Machine {
                 instruction:
@@ -1467,6 +1412,17 @@ impl State {
                     self.registers.insert(outputs[0].index, value);
                 }
             }
+            StmtKind::Machine {
+                instruction,
+                inputs,
+                outputs,
+            } => {
+                if !self.access(binary, instruction, inputs, outputs)? {
+                    return Err(
+                        invalid(format!("unsupported symbolic statement: {statement:?}")).into(),
+                    );
+                }
+            }
             StmtKind::Trap(_) => return Ok(Some(Step::Stopped(Stop::Trap))),
             StmtKind::ExceptionReturn => {
                 return Ok(Some(Step::Stopped(Stop::ExceptionReturn)));
@@ -1481,34 +1437,6 @@ impl State {
             }
         }
         Ok(None)
-    }
-
-    fn atomic(
-        &mut self,
-        binary: &dyn crate::emulation::Executable,
-        op: vlk_ir::ir::AtomicOp,
-        width: u8,
-        inputs: &[Expr],
-        outputs: &[vlk_ir::ir::RegRef],
-    ) -> Evaluation<()> {
-        if !(1..=8).contains(&(width / outputs.len().max(1) as u8)) {
-            return Err(invalid("invalid atomic memory width").into());
-        }
-        let bits = u32::from(width) * 8 / outputs.len().max(1) as u32;
-        let mut args = Vec::with_capacity(inputs.len());
-        for (index, input) in inputs.iter().enumerate() {
-            let value = self.eval(binary, input)?;
-            if index != 0 {
-                self.require_defined(&value, bits)?;
-            }
-            args.push(value);
-        }
-        let held = self.exchange(binary, op, width, &args, outputs.len().max(1))?;
-        for (output, value) in outputs.iter().zip(held) {
-            let value = self.low(&value, u32::from(output.width))?;
-            self.registers.insert(output.index, value);
-        }
-        Ok(())
     }
 
     fn inputs(&self) -> Result<Inputs> {
@@ -1802,7 +1730,7 @@ impl State {
         binary: &dyn crate::emulation::Executable,
         target: u64,
         convention: vlk_types::types::Convention,
-        kind: CallKind,
+        (kind, next): (CallKind, Option<u64>),
         outputs: &[CallOutput],
         until: &[u64],
     ) -> Evaluation<()> {
@@ -1872,15 +1800,9 @@ impl State {
         let Some(stack) = old_sp.checked_sub(pushed) else {
             return Err(invalid("call stack underflows").into());
         };
+        let return_address = next.ok_or_else(|| invalid("call without a return address"))?;
         if pushed != 0 {
-            let instruction =
-                super::emulation::x86_instruction_at(image, self.address).map_err(invalid)?;
-            self.store(
-                image,
-                stack,
-                &Term::constant(instruction.next_ip()),
-                pushed as u8,
-            )?;
+            self.store(image, stack, &Term::constant(return_address), pushed as u8)?;
         }
         let mut temporaries = BTreeMap::new();
         for (&index, value) in &self.registers {
@@ -1896,15 +1818,7 @@ impl State {
             temporaries,
             outputs: outputs.to_vec(),
             pushed,
-            return_address: if pushed != 0 {
-                let x86_instruction_at_value =
-                    super::emulation::x86_instruction_at(image, self.address).map_err(invalid)?;
-                x86_instruction_at_value.next_ip()
-            } else {
-                self.address
-                    .checked_add(4)
-                    .ok_or_else(|| invalid("return address overflows"))?
-            },
+            return_address,
         });
         self.cursor = Cursor::new(code);
         self.registers.insert(sp, Term::constant(stack));
@@ -1989,7 +1903,7 @@ impl State {
             }
         }
         if kind == CallKind::Tail {
-            let step = self.return_from_call(binary, /* machine_return */ false)?;
+            let step = self.return_from_call(binary, 0, /* machine_return */ false)?;
             if let Some(Step::Stopped(reason)) = step {
                 self.stop = Some(reason);
             }
@@ -2002,6 +1916,7 @@ impl State {
     fn return_from_call(
         &mut self,
         binary: &dyn crate::emulation::Executable,
+        released: u16,
         machine_return: bool,
     ) -> Evaluation<Option<Step>> {
         let Some(frame) = self.returns.pop() else {
@@ -2023,19 +1938,9 @@ impl State {
             if return_address != frame.return_address {
                 return Err(invalid("unsupported changed return address").into());
             }
-            let instruction = super::emulation::x86_instruction_at(binary.image(), self.address)
-                .map_err(invalid)?;
-            let cleanup = if machine_return
-                && instruction.mnemonic() == iced_x86::Mnemonic::Ret
-                && instruction.op_count() != 0
-            {
-                u64::from(instruction.immediate16())
-            } else {
-                0
-            };
             let stack = stack
                 .checked_add(frame.pushed)
-                .and_then(|value| value.checked_add(cleanup))
+                .and_then(|value| value.checked_add(u64::from(released)))
                 .ok_or_else(|| invalid("return stack overflows"))?;
             self.registers.insert(sp, Term::constant(stack));
         }

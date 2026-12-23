@@ -1062,7 +1062,11 @@ impl Machine for Lifter<'_> {
     type Instruction = Step;
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
+        super::exclusive_loops::recover(
+            blocks,
+            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
+            vlk_arch::arch::pointer_bytes(self.image.isa),
+        );
     }
 
     fn out(&mut self) -> &mut super::Emitter {

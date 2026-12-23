@@ -1,4 +1,5 @@
 use super::{fold_values_read_once, fold_values_read_once_except};
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -8,10 +9,6 @@ use vlk_types::types::{CType, Convention, DebugLocal, Param};
 
 const V1: u16 = VARIABLE_BASE;
 const V2: u16 = VARIABLE_BASE + 1;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 fn load(addr: Expr) -> Expr {
     Expr::Load {

@@ -1,5 +1,6 @@
 use super::name_addresses;
 use crate::passes::dce::dce;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 
@@ -9,10 +10,6 @@ const V2: u16 = VARIABLE_BASE + 1;
 
 fn frame(offset: i64) -> Expr {
     Expr::bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(addr: Expr) -> Expr {

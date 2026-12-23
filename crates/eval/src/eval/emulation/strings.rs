@@ -94,7 +94,7 @@ impl Runner<'_> {
             return Err(Stop::Error("invalid load width".to_owned()));
         }
         let recovery = self.recovery.as_ref().expect("automatic execution state");
-        let memory = self.machine.strict_memory.as_ref().expect("strict memory");
+        let memory = &self.machine.space;
         if !memory.check(address, u64::from(width), /* write */ false) {
             return {
                 self.memory_error()?;
@@ -140,9 +140,7 @@ impl Runner<'_> {
         }
         if !self
             .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
+            .space
             .check(address, u64::from(width), /* write */ true)
         {
             return self.memory_error();

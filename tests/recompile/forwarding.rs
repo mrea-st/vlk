@@ -7,17 +7,13 @@ fn thunk(isa: Isa, target: &str) -> (FunctionIr, vlk::render::Symbols) {
         vec![],
         CType::U64,
         vec![
-            Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    through: Some(Expr::Load {
-                        addr: Box::new(Expr::number(0x2000)),
-                        width: if isa == Isa::I386 { 4 } else { 8 },
-                        signed: false,
-                    }),
-                    ..Call::new(vlk::types::CallKind::Tail, convention)
-                }),
-            },
+            Stmt::from(Call {
+                through: Some(Expr::load(
+                    Expr::number(0x2000),
+                    if isa == Isa::I386 { 4 } else { 8 },
+                )),
+                ..Call::new(vlk::types::CallKind::Tail, convention)
+            }),
             Stmt::ret(Expr::number(0)),
         ],
     );

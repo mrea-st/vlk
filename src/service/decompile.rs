@@ -13,8 +13,8 @@ use crate::types::DeclaredSignature;
 
 impl Binary {
     pub fn decompile(&mut self, addr: u64, deadline: Option<Instant>) -> Result<String> {
-        self.decompile_with_dependencies(addr, deadline)
-            .map(|rendered| rendered.code)
+        let (unit, _) = self.decompile_with_hashes(addr, deadline)?;
+        Ok(unit.code())
     }
 
     /// Renders pseudo-C and the external segment-base reads its caller must bind.
@@ -23,8 +23,8 @@ impl Binary {
         addr: u64,
         deadline: Option<Instant>,
     ) -> Result<render::Rendered> {
-        let (rendered, _) = self.decompile_with_hashes(addr, deadline)?;
-        Ok(rendered)
+        let (unit, _) = self.decompile_with_hashes(addr, deadline)?;
+        Ok(unit.rendered())
     }
 
     /// The printed function with the API hashes found for its comments.
@@ -32,7 +32,7 @@ impl Binary {
         &mut self,
         addr: u64,
         deadline: Option<Instant>,
-    ) -> Result<(render::Rendered, Vec<ApiHash>)> {
+    ) -> Result<(render::Unit, Vec<ApiHash>)> {
         self.refresh_project(deadline)?;
         let addr = self.program.image().code_address(addr);
         if !self.program.image().functions.contains_key(&addr) {
@@ -71,7 +71,7 @@ impl Binary {
         overrides: &BTreeMap<u64, DeclaredSignature>,
         decoded_strings: &[crate::eval::emulation::DecodedString],
         deadline: Option<Instant>,
-    ) -> Result<(render::Rendered, Vec<ApiHash>)> {
+    ) -> Result<(render::Unit, Vec<ApiHash>)> {
         passed(deadline)?;
         let mut ir = std::borrow::Cow::Borrowed(&analysis.ir);
         let annotations = self.annotations()?;
@@ -102,7 +102,7 @@ impl Binary {
                 .or_default()
                 .push(text);
         }
-        let mut rendered = render::render_with_symbols(
+        let mut unit = render::render_with_symbols(
             &ir,
             &analysis.references,
             &function_symbols,
@@ -110,10 +110,10 @@ impl Binary {
             deadline,
         )?;
         if let Some((project, _)) = annotations {
-            project.validate_rendered_names(&rendered.code)?;
+            project.validate_names(&unit)?;
         }
-        self.add_heading(&mut rendered.code, &ir, annotations);
-        Ok((rendered, api_hashes))
+        self.add_heading(&mut unit, &ir, annotations);
+        Ok((unit, api_hashes))
     }
 
     /// The annotation project with what it changes for every function.
@@ -132,27 +132,24 @@ impl Binary {
 
     fn add_heading(
         &self,
-        code: &mut String,
+        unit: &mut render::Unit,
         ir: &crate::ir::FunctionIr,
         annotations: Option<(&Project, &Prepared)>,
     ) {
         let addr = ir.addr;
-        code.insert_str(
-            0,
-            &render::seh::comments(&self.program.image().exception_handlers, addr),
-        );
-        code.insert_str(
-            0,
-            &render::seh::cpp_comments(&self.program.image().exception_regions, addr),
-        );
-        code.insert_str(0, &render::classes::comments(ir, self.program.image()));
-        code.insert_str(0, &self.unresolved_comments(addr));
+        let image = self.program.image();
+        unit.comment(&render::seh::comments(&image.exception_handlers, addr));
+        unit.comment(&render::seh::cpp_comments(&image.exception_regions, addr));
+        unit.comment(&render::classes::comments(ir, image));
+        unit.comment(&self.unresolved_comments(addr));
         if let Some(evidence) = self.identified(addr) {
-            code.insert_str(0, &identified_comment(evidence));
+            unit.comment(&identified_comment(evidence));
         }
         if let Some((project, prepared)) = annotations {
-            code.insert_str(0, &project.comments(ir));
-            code.insert_str(0, &prepared.declarations());
+            unit.comment(&project.comments(ir));
+            if let Some(declarations) = prepared.declarations() {
+                unit.declare(&declarations);
+            }
         }
     }
 

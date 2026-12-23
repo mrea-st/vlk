@@ -45,10 +45,7 @@ fn com_method_printing_refuses_unsupported_uses_and_preserves_saved_tables() {
             }
             _ => {
                 let object = Expr::reg(ir.params[0].index, 64);
-                let table = vlk::ir::RegRef {
-                    index: vlk::ir::VARIABLE_BASE + 100,
-                    width: 64,
-                };
+                let table = vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE + 100, 64);
                 let StmtKind::Call(Call {
                     through: Some(Expr::Load { addr, .. }),
                     ..

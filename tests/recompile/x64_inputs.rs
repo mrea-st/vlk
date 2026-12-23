@@ -107,14 +107,8 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
         vec![],
         CType::U32,
         vec![
-            Stmt::assign(vlk::ir::RegRef { index, width: 64 }, Expr::number(16)),
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: result,
-                    width: 32,
-                },
-                Expr::number(0),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(index, 64), Expr::number(16)),
+            Stmt::assign(vlk::ir::RegRef::new(result, 32), Expr::number(0)),
             Stmt::branch(16),
         ],
     );
@@ -122,26 +116,18 @@ fn printed_nonzero_absolute_offsets_remain_integer_counters() {
         start: 16,
         stmts: vec![
             Stmt::assign(
-                vlk::ir::RegRef {
-                    index: result,
-                    width: 32,
-                },
+                vlk::ir::RegRef::new(result, 32),
                 Expr::bin(
                     BinOp::Xor,
                     Expr::reg(result, 32),
-                    Expr::Load {
-                        addr: Box::new(Expr::bin(
-                            BinOp::Add,
-                            Expr::number(REGION + 32),
-                            Expr::reg(index, 64),
-                        )),
-                        width: 4,
-                        signed: false,
-                    },
+                    Expr::load(
+                        Expr::bin(BinOp::Add, Expr::number(REGION + 32), Expr::reg(index, 64)),
+                        4,
+                    ),
                 ),
             ),
             Stmt::assign(
-                vlk::ir::RegRef { index, width: 64 },
+                vlk::ir::RegRef::new(index, 64),
                 Expr::bin(BinOp::Sub, Expr::reg(index, 64), Expr::number(4)),
             ),
             Stmt::brif(

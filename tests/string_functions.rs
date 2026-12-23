@@ -418,7 +418,7 @@ fn pointer_typed_counts_compile_and_preserve_their_integer_value() {
         let args = arguments(&rendered.code, "bounded_compare", &["a", "b", "n"]);
         let empty = arguments(&rendered.code, "bounded_compare", &["0", "0", "0"]);
         let source = format!(
-            "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(bounded_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=strncmp(a,b,n); if(bounded_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
+            "#include <stdint.h>\n#include <string.h>\n{}\nint main(void) {{ unsigned char a[8],b[8]; if(bounded_compare({empty})!=0) return 1; for(unsigned n=0;n<=8;++n) for(unsigned x=0;x<256;++x) for(unsigned position=0;position<8;++position) {{ memset(a,1,8); memset(b,1,8); a[position]=x; b[position]=255-x; int reference=strncmp((const char *)a,(const char *)b,n); if(bounded_compare({args})!=(reference>0)-(reference<0)) return 2; }} return 0; }}\n",
             rendered.code
         );
 
@@ -569,9 +569,5 @@ fn finite_compiler_comparisons_have_symbolic_memory_proofs() {
 }
 
 fn byte(addr: vlk::ir::Expr) -> vlk::ir::Expr {
-    vlk::ir::Expr::Load {
-        addr: Box::new(addr),
-        width: 1,
-        signed: false,
-    }
+    vlk::ir::Expr::load(addr, 1)
 }

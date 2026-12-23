@@ -6,11 +6,7 @@ fn combined_vector_prelude_compiles_and_runs() {
     for name in ["first", "second"] {
         let ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "x".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "x", CType::U64)],
             CType::U64,
             vec![Stmt::ret(Expr::Apply {
                 op: vlk::ir::Operation::Lanes(vlk::ir::LaneOp::Add, 32),

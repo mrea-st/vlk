@@ -1,10 +1,8 @@
 use super::extended::extended_parameter;
-use super::memory::copied_load;
+use super::memory::{copied_load, lvalue};
 use super::{Ctx, binary, integral, print, signed_constant, type_of};
 use crate::render::float_conversions::rounding_function;
-use crate::render::globals::View;
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
-use crate::render::naming::{global_pointer, member_access};
 use vlk_ir::ir::{BinOp, Expr, Operation, StringFunction};
 use vlk_types::types::{CType, Precision};
 
@@ -195,28 +193,14 @@ fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printe
     let value = |text, precedence| Printed::float(text, precision, precedence);
     let unmasked = super::memory::unmasked_object_address(addr, ctx);
     let addr = unmasked.as_ref();
-    if let Some(member) = member_access(addr, width, ctx)
-        && member.precision() == Some(precision)
-    {
-        return value(member.text, 13);
-    }
-    if let Some(bits) = copied_load(addr, width, ctx) {
-        return bits_to_float(Printed::opaque(bits, 12), precision);
-    }
-    let view = View::Float(precision);
-    if let Some(indexed) = crate::render::naming::array_access(addr, view, ctx) {
-        return indexed;
-    }
-    let ty = precision.name();
-    match ctx.variable_at(addr) {
-        Some(variable) if variable.precision() == Some(precision) => {
-            value(variable.name.clone(), 13)
+    let wanted = CType::Named(precision.name().into());
+    match lvalue(addr, &wanted, ctx) {
+        Some(place) if place.ty.precision() == Some(precision) => value(place.text, place.strength),
+        Some(place) => value(place.seen_as(&wanted, addr, ctx), 12),
+        None => {
+            let bytes = copied_load(addr, width, ctx).expect("a load of bytes has an address");
+            bits_to_float(Printed::opaque(bytes, 12), precision)
         }
-        Some(variable) => value(format!("*({ty} *)&{}", variable.name), 12),
-        None => match global_pointer(addr, view, ctx) {
-            Some(pointer) => value(crate::render::naming::dereferenced(&pointer), 12),
-            None => value(super::dereferenced(ty, addr, ctx), 12),
-        },
     }
 }
 
@@ -244,7 +228,7 @@ fn float_to_int(op: Operation, value: &Expr, ctx: &Ctx<'_>) -> Printed {
         unreachable!("a float-to-integer conversion");
     };
     let (text, precedence) = if !super::conversion::representable(value, op, ctx) {
-        let name = crate::render::float_conversions::name(op).expect("a conversion helper");
+        let name = crate::render::float_conversions::called(op, &ctx.helpers);
         (format!("{name}({})", float(value, from, ctx).text), 13)
     } else {
         let ty = type_of(bits / 8, signed);
@@ -319,8 +303,8 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
     let cast = |to: Precision, operand: String| {
         Printed::float(format!("({}){operand}", to.name()), to, 12)
     };
-    let helper =
-        |precision| Printed::opaque(call(&super::super::vector_helpers::name(op), precision), 13);
+    let helper_name = || crate::render::vector_helpers::called(op, &ctx.helpers);
+    let helper = |precision| Printed::opaque(call(&helper_name(), precision), 13);
     match op {
         Operation::FloatAdd(p) => float_infix(p, "+", 10),
         Operation::FloatSub(p) => float_infix(p, "-", 10),
@@ -346,11 +330,9 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
             Printed::float(text, p, 12)
         }
         Operation::FloatMulAdd(p) => function("fma", p),
-        Operation::FloatExtreme { precision, .. } => Printed::float(
-            call(&super::super::vector_helpers::name(op), Some(precision)),
-            precision,
-            13,
-        ),
+        Operation::FloatExtreme { precision, .. } => {
+            Printed::float(call(&helper_name(), Some(precision)), precision, 13)
+        }
         Operation::FloatRound(p, rounding) => {
             function(rounding_function(rounding).unwrap_or("trunc"), p)
         }
@@ -368,7 +350,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         }
         Operation::RoundExtended(to) => match super::extended::rounded(to, args, ctx) {
             Some(value) => value,
-            None => Printed::float(call(&super::super::vector_helpers::name(op), None), to, 13),
+            None => Printed::float(call(&helper_name(), None), to, 13),
         },
         Operation::Extended(op) => super::extended::operation(op, args, ctx),
         Operation::ExtendSignificand(p) | Operation::ExtendTop(p) => helper(Some(p)),

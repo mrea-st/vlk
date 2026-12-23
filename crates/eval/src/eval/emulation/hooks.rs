@@ -485,11 +485,7 @@ impl Runner<'_> {
                 "hook memory operation at 0x{address:x} exceeds 16 MiB"
             )));
         }
-        self.machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .check(address, size, write);
+        self.machine.space.check(address, size, write);
         self.memory_error()
     }
 
@@ -630,7 +626,7 @@ impl Runner<'_> {
         let Some(length) = length.checked_next_multiple_of(0x1000) else {
             return UNMAPPED;
         };
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         if length != 0 && memory.protect_pages(address, length, access).is_err() {
             return UNMAPPED;
         }

@@ -6,40 +6,17 @@ fn printed_vector_members_preserve_order_and_partial_writes() {
     let low = vlk::ir::VARIABLE_BASE;
     let high = low + 1;
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(offset));
-    let load = |offset| Expr::Load {
-        addr: Box::new(address(offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset| Expr::load(address(offset), 8);
     let mut ir = synthetic_ir(
         "vector_copy",
-        vec![Param {
-            index: 7,
-            name: "p".into(),
-            ty: CType::pointer_to(CType::U64),
-        }],
+        vec![Param::new(7, "p", CType::pointer_to(CType::U64))],
         CType::U64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: low,
-                    width: 64,
-                },
-                load(0),
-            ),
-            Stmt::assign(
-                RegRef {
-                    index: high,
-                    width: 64,
-                },
-                load(8),
-            ),
+            Stmt::assign(RegRef::new(low, 64), load(0)),
+            Stmt::assign(RegRef::new(high, 64), load(8)),
             Stmt::store(address(8), Expr::reg(low, 64), 8),
             Stmt::assign(
-                RegRef {
-                    index: low,
-                    width: 64,
-                },
+                RegRef::new(low, 64),
                 Expr::bin(
                     BinOp::Or,
                     Expr::bin(BinOp::And, Expr::reg(low, 64), Expr::number(!0xff)),

@@ -1,14 +1,17 @@
-//! Retry loops of an exclusive load and an exclusive store as atomic operations.
+//! Exclusive loads and stores as atomic operations.
 //!
-//! The store succeeds only where nothing wrote the location since the load, and the loop
-//! starts again where it did not, so the two are one update of the location. An update
-//! that is an operation on the old value, or that ignores it, is that atomic operation;
-//! one made only where the old value equals another is a compare-exchange. Any other
-//! stays a loop around a compare-exchange with the value loaded.
+//! The store succeeds only where nothing wrote the location since the load. In a loop that
+//! starts again where it did not, the two are one update of the location. An update that is
+//! an operation on the old value, or that ignores it, is that atomic operation; one made
+//! only where the old value equals another is a compare-exchange. Any other store is a
+//! compare-exchange with the value loaded.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::FxHashMap;
 
 use crate::analysis::value_width::value_width_in;
+use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{children_mut, count_register, reads_memory};
 use vlk_ir::ir::{
@@ -29,8 +32,9 @@ pub(super) fn ordering(acquires_and_releases: (bool, bool)) -> Ordering {
     }
 }
 
-/// `observed` is a register that keeps what a compare-exchange found.
-pub(super) fn recover(blocks: &mut [Block], observed: u16) {
+/// `observed` is a register that keeps what a compare-exchange found, and `pointer` the
+/// bytes of an address.
+pub(super) fn recover(blocks: &mut [Block], observed: u16, pointer: u8) {
     let mut entered: FxHashMap<u64, usize> = FxHashMap::default();
     for stmt in blocks.iter().flat_map(|block| &block.stmts) {
         if let StmtKind::Br { target, .. }
@@ -42,8 +46,252 @@ pub(super) fn recover(blocks: &mut [Block], observed: u16) {
     }
     for first in 0..blocks.len() {
         if let Some(found) = Loop::find(blocks, first, &entered) {
-            found.replace(blocks, observed);
+            found.replace(blocks);
         }
+    }
+    replace_pairs(blocks, observed, u32::from(pointer) * 8);
+}
+
+/// An exclusive load that no store has used yet.
+#[derive(Clone, PartialEq)]
+struct Reservation {
+    /// The expressions that still give its address.
+    addresses: Vec<Expr>,
+    width: u8,
+    acquire: bool,
+    /// The register that holds the loaded value.
+    loaded: u16,
+    /// The loads it may be of.
+    loads: BTreeSet<Place>,
+}
+
+/// What is known on the ways to a statement: what registers were assigned, in the values
+/// registers hold now, and the reservation they all leave.
+#[derive(Clone, Default, PartialEq)]
+struct Pairing {
+    copies: FxHashMap<u16, Expr>,
+    reservation: Option<Reservation>,
+}
+
+/// An exclusive load or store of one register: whether it loads, its width and whether it
+/// acquires or releases, its inputs and its output.
+fn single(stmt: &Stmt) -> Option<(bool, u8, bool, &[Expr], u16)> {
+    match &stmt.kind {
+        StmtKind::Machine {
+            instruction:
+                MachineInstruction::ArmExclusive {
+                    load,
+                    width,
+                    pair: false,
+                    ordered,
+                },
+            inputs,
+            outputs,
+            ..
+        } => match outputs.as_slice() {
+            [output] => Some((*load, *width, *ordered, inputs, output.index)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// `expr` as an address of `bits`.
+fn address(expr: &Expr, bits: u32) -> Expr {
+    match low(expr, bits) {
+        Expr::Reg { index, width } if u32::from(*width) >= bits => Expr::reg(*index, 64),
+        other => other.clone(),
+    }
+}
+
+impl Pairing {
+    fn step(&mut self, at: Place, stmt: &Stmt, bits: u32) {
+        let reserved = match single(stmt) {
+            Some((true, width, acquire, [location], loaded)) => {
+                let location = address(location, bits);
+                let source = match &location {
+                    Expr::Reg { index, .. } => self.copies.get(index).cloned(),
+                    _ => None,
+                };
+                let same = self
+                    .copies
+                    .iter()
+                    .filter(|(_, value)| **value == location || Some(*value) == source.as_ref())
+                    .map(|(register, _)| Expr::reg(*register, 64));
+                let mut addresses: Vec<Expr> = same.collect();
+                addresses.extend(source);
+                addresses.push(location);
+                Some(Reservation {
+                    addresses,
+                    width,
+                    acquire,
+                    loaded,
+                    loads: BTreeSet::from([at]),
+                })
+            }
+            _ => None,
+        };
+        let assigned = match &stmt.kind {
+            StmtKind::Assign { dest, value, .. }
+                if u32::from(dest.width) >= bits
+                    && !reads_memory(value)
+                    && crate::passes::copies::expr_size(value) <= LARGEST =>
+            {
+                Some((dest.index, address(value, bits)))
+            }
+            _ => None,
+        };
+        let holds = assigned.as_ref().is_some_and(|(_, value)| {
+            self.reservation
+                .as_ref()
+                .is_some_and(|reservation| reservation.addresses.contains(value))
+        });
+        match &stmt.kind {
+            StmtKind::Call(_) => *self = Self::default(),
+            StmtKind::Store { .. } | StmtKind::Unsupported { .. } => self.reservation = None,
+            StmtKind::Machine { instruction, .. }
+                if !matches!(instruction, MachineInstruction::Fence(_)) =>
+            {
+                self.reservation = reserved;
+            }
+            _ => {}
+        }
+        // A load leaves its value in the register it writes.
+        let loads = matches!(single(stmt), Some((true, ..)));
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            self.copies.remove(&register);
+            self.copies
+                .retain(|_, value| count_register(value, register) == 0);
+            if let Some(reservation) = &mut self.reservation {
+                reservation
+                    .addresses
+                    .retain(|address| count_register(address, register) == 0);
+                if reservation.addresses.is_empty() || !loads && reservation.loaded == register {
+                    self.reservation = None;
+                }
+            }
+        });
+        if let Some((register, value)) = assigned
+            && count_register(&value, register) == 0
+        {
+            if holds && let Some(reservation) = &mut self.reservation {
+                reservation.addresses.push(Expr::reg(register, 64));
+            }
+            self.copies.insert(register, value);
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
+        let forgotten = cfg::agree(&mut self.copies, &other.copies);
+        let joined = match (&self.reservation, &other.reservation) {
+            (Some(known), Some(other))
+                if (known.width, known.loaded) == (other.width, other.loaded) =>
+            {
+                let mut joined = known.clone();
+                joined
+                    .addresses
+                    .retain(|address| other.addresses.contains(address));
+                joined.acquire |= other.acquire;
+                joined.loads.extend(&other.loads);
+                Some(joined).filter(|joined| !joined.addresses.is_empty())
+            }
+            _ => None,
+        };
+        cfg::replace(&mut self.reservation, joined) || forgotten
+    }
+}
+
+/// Makes each exclusive store a compare-exchange with what the load before it gave, on
+/// whichever way that came, and those loads atomic loads. Where the load of one store is
+/// not known, all stay, as half a pair would never succeed.
+fn replace_pairs(blocks: &mut [Block], observed: u16, bits: u32) {
+    let stores = |stmt: &Stmt| matches!(single(stmt), Some((false, ..)));
+    if !blocks.iter().any(|block| block.stmts.iter().any(stores)) {
+        return;
+    }
+    let mut analysis = cfg::analysis(
+        |state: &mut Pairing, at, stmt| state.step(at, stmt, bits),
+        Pairing::join,
+    );
+    let entries = cfg::forward(
+        &mut analysis,
+        blocks,
+        &Cfg::normal(blocks),
+        [(0, Pairing::default())],
+    );
+    let mut replaced: BTreeMap<Place, Vec<Stmt>> = BTreeMap::new();
+    let mut loads: BTreeSet<Place> = BTreeSet::new();
+    let atomic = |op, width, ordering, inputs| {
+        Stmt::machine(
+            MachineInstruction::Atomic {
+                op,
+                width,
+                ordering,
+            },
+            inputs,
+            vec![RegRef {
+                index: observed,
+                width: width * 8,
+            }],
+        )
+    };
+    let whole = |index| RegRef { index, width: 64 };
+    for (index, (block, entry)) in blocks.iter().zip(entries).enumerate() {
+        let mut state = entry.unwrap_or_default();
+        for (position, stmt) in block.stmts.iter().enumerate() {
+            let at = Place {
+                block: index,
+                position,
+            };
+            if let Some((false, width, release, inputs, status)) = single(stmt) {
+                let ([target, _], Some(reservation)) = (inputs, &state.reservation) else {
+                    return;
+                };
+                if reservation.width != width
+                    || !reservation.addresses.contains(&address(target, bits))
+                {
+                    return;
+                }
+                let loaded = Expr::reg(reservation.loaded, width * 8);
+                let mut inputs = inputs.to_vec();
+                inputs.push(loaded.clone());
+                let failed = Expr::truth(Cond::Ne, Expr::reg(observed, width * 8), loaded);
+                let order = ordering((reservation.acquire, release));
+                replaced.insert(
+                    at,
+                    vec![
+                        atomic(AtomicOp::CompareExchange, width, order, inputs),
+                        Stmt::assign(whole(status), failed),
+                    ],
+                );
+                loads.extend(&reservation.loads);
+            }
+            state.step(at, stmt, bits);
+        }
+    }
+    for at in loads {
+        let Some((_, width, acquire, inputs, loaded)) =
+            single(&blocks[at.block].stmts[at.position])
+        else {
+            unreachable!("a load that left a reservation");
+        };
+        let order = ordering((acquire, false));
+        replaced.insert(
+            at,
+            vec![
+                atomic(AtomicOp::Load, width, order, inputs.to_vec()),
+                Stmt::assign(whole(loaded), Expr::reg(observed, width * 8)),
+            ],
+        );
+    }
+    for (at, mut stmts) in replaced.into_iter().rev() {
+        let block = &mut blocks[at.block].stmts;
+        let origin = block[at.position].origin();
+        let first = stmts.remove(0).with_origin(origin);
+        block.splice(
+            at.position..=at.position,
+            std::iter::once(first).chain(stmts),
+        );
     }
 }
 
@@ -102,20 +350,19 @@ struct Loop {
     loaded: u16,
     status: u16,
     address: Expr,
-    update: Update,
-}
-
-enum Update {
-    /// One operation on the location, whose operands are read at the load.
-    Once(AtomicOp, Vec<Expr>),
-    /// A comparison with the loaded value at the store.
-    Compare,
+    op: AtomicOp,
+    /// What the operation takes after the address, read at the load.
+    operands: Vec<Expr>,
 }
 
 impl Loop {
     fn find(blocks: &[Block], first: usize, entered: &FxHashMap<u64, usize>) -> Option<Self> {
         let start = &blocks[first];
+        // What the loop does before the load it would do again when it retries.
         let at = start.stmts.iter().position(is_exclusive)?;
+        if at != 0 {
+            return None;
+        }
         let StmtKind::Machine {
             instruction:
                 MachineInstruction::ArmExclusive {
@@ -188,11 +435,7 @@ impl Loop {
             register: loaded.index,
             bits: u32::from(*width) * 8,
         };
-        // What the loop does before the load it does again when it retries.
-        let update = (at == 0)
-            .then(|| old.update(values.read(value)?, exit))
-            .flatten()
-            .unwrap_or(Update::Compare);
+        let (op, operands) = old.update(values.read(value)?, exit)?;
         Some(Self {
             load: (first, at),
             store: (block, position),
@@ -202,74 +445,38 @@ impl Loop {
             loaded: loaded.index,
             status: status.index,
             address: address.clone(),
-            update,
+            op,
+            operands,
         })
     }
 
-    fn replace(self, blocks: &mut [Block], observed: u16) {
+    fn replace(self, blocks: &mut [Block]) {
         let bits = self.width * 8;
-        let atomic = |op, ordering, inputs, output| {
-            Stmt::machine(
-                MachineInstruction::Atomic {
-                    op,
-                    width: self.width,
-                    ordering,
-                },
-                inputs,
-                vec![RegRef {
-                    index: output,
-                    width: bits,
-                }],
-            )
-        };
-        let order = ordering((self.acquire, self.release));
         let whole = Expr::reg(self.loaded, bits);
-        let (load, stored, status) = match self.update {
-            Update::Once(op, mut operands) => {
-                operands.insert(0, self.address);
-                let once = atomic(op, order, operands, self.loaded);
-                (once, None, Expr::number(0))
-            }
-            Update::Compare => {
-                let StmtKind::Machine { inputs, .. } =
-                    &blocks[self.store.0].stmts[self.store.1].kind
-                else {
-                    unreachable!("the exclusive store found");
-                };
-                let mut inputs = inputs.clone();
-                inputs.push(whole.clone());
-                let load = atomic(
-                    AtomicOp::Load,
-                    ordering((self.acquire, false)),
-                    vec![self.address],
-                    self.loaded,
-                );
-                let stored = atomic(AtomicOp::CompareExchange, order, inputs, observed);
-                let status = Expr::truth(Cond::Ne, Expr::reg(observed, bits), whole.clone());
-                (load, Some(stored), status)
-            }
-        };
+        let mut inputs = self.operands;
+        inputs.insert(0, self.address);
+        let load = Stmt::machine(
+            MachineInstruction::Atomic {
+                op: self.op,
+                width: self.width,
+                ordering: ordering((self.acquire, self.release)),
+            },
+            inputs,
+            vec![RegRef {
+                index: self.loaded,
+                width: bits,
+            }],
+        );
         let (block, at) = self.store;
         let stmts = &mut blocks[block].stmts;
-        let origin = stmts[at].origin();
-        let once = stored.is_none();
-        let status = Stmt::assign(
+        stmts[at] = Stmt::assign(
             RegRef {
                 index: self.status,
                 width: 64,
             },
-            status,
+            Expr::number(0),
         );
-        stmts.splice(
-            at..=at,
-            stored
-                .map(|stmt| stmt.with_origin(origin))
-                .into_iter()
-                .chain([status]),
-        );
-        if once {
-            stmts.pop();
-        }
+        stmts.pop();
         let (block, at) = self.load;
         let stmts = &mut blocks[block].stmts;
         let origin = stmts[at].origin();
@@ -397,10 +604,10 @@ impl Old {
         &self,
         new: Expr,
         exit: Option<(Cond, Option<Expr>, Option<Expr>)>,
-    ) -> Option<Update> {
+    ) -> Option<(AtomicOp, Vec<Expr>)> {
         let Some((cond, lhs, rhs)) = exit else {
             let (op, operand) = self.operation(low(&new, self.bits))?;
-            return Some(Update::Once(op, vec![operand]));
+            return Some((op, vec![operand]));
         };
         let (cond, lhs, rhs) = test(cond, lhs?, rhs?);
         let (old, expected) = if self.is(&lhs) {
@@ -421,7 +628,7 @@ impl Old {
             return None;
         }
         let expected = low(&expected, self.bits).clone();
-        Some(Update::Once(AtomicOp::CompareExchange, vec![new, expected]))
+        Some((AtomicOp::CompareExchange, vec![new, expected]))
     }
 
     fn operation(&self, new: &Expr) -> Option<(AtomicOp, Expr)> {

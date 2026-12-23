@@ -42,7 +42,12 @@ impl Found<'_> {
             return;
         };
         let mut terms = Vec::new();
-        vlk_ir::ir::visit::sum_terms(addr, false, &mut terms);
+        let sum = if vlk_arch::arch::pointer_bytes(self.image.isa) == 4 {
+            vlk_ir::ir::visit::low_word(addr)
+        } else {
+            addr
+        };
+        vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
         let mut base = None;
         for (term, negative) in terms {
             match term {
@@ -223,6 +228,17 @@ mod tests {
                 values: vec![0x0403_0201, 0x0807_0605, 0x0c0b_0a09],
             }]
         );
+    }
+
+    #[test]
+    fn an_address_kept_to_32_bits_reaches_the_table_it_reaches_without_the_mask() {
+        let mut image = image();
+        image.isa = Isa::I386;
+        let address = Expr::bin(BinOp::And, at(index()), Expr::number(0xffff_ffff));
+        let [table] = &constant_tables(&guarded(6, load(address, 1)), &image)[..] else {
+            panic!("one table");
+        };
+        assert_eq!((table.address, table.values.len()), (DATA, 7));
     }
 
     #[test]

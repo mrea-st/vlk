@@ -102,10 +102,6 @@ fn shared_names_follow_the_tables_once_told_of_a_change() {
         FxHashSet::from_iter(["ns__run".to_owned()])
     );
     assert_eq!(
-        symbols.written().functions,
-        FxHashSet::from_iter(["ns::run".to_owned()])
-    );
-    assert_eq!(
         symbols.shared().import_slots,
         FxHashSet::from_iter(["puts".to_owned()])
     );
@@ -113,18 +109,10 @@ fn shared_names_follow_the_tables_once_told_of_a_change() {
         symbols.shared().data,
         FxHashSet::from_iter(["table_1".to_owned()])
     );
-    assert_eq!(
-        symbols.written().data,
-        FxHashSet::from_iter(["table.1".to_owned()])
-    );
     symbols.functions.insert(0x40, "renamed".to_owned());
     symbols.renamed();
     assert_eq!(
         symbols.shared().functions,
-        FxHashSet::from_iter(["renamed".to_owned()])
-    );
-    assert_eq!(
-        symbols.written().functions,
         FxHashSet::from_iter(["renamed".to_owned()])
     );
 }

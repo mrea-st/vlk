@@ -1,14 +1,11 @@
 use super::{coalesce_copies, coalesce_render_copies};
+use crate::testing::assign;
 use std::collections::BTreeMap;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Block, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
 use vlk_types::types::CType;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 /// v1 = load; v4 = v1; loop: { v4 = v4 >> 4; v5 = v1 & 0xf; v1 = v4;
 /// if (v4 != 0) loop } return v5.

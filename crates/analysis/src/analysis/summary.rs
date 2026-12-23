@@ -1154,6 +1154,14 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
             Convention::of(image.isa, image.format, false),
             |properties| properties.0,
         );
+        if let Some(values) = in_declared_order(image, convention, prototype) {
+            return Arc::new(Arguments {
+                values,
+                source: Source::Declared,
+                read: None,
+                further: None,
+            });
+        }
         let floats = prototype.params.iter().filter(in_float_register).count();
         let integers = prototype.params.len() - floats;
         let float_registers = convention.float_arguments();
@@ -1200,6 +1208,37 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         returned: prototype.map_or(Returned::Unknown, |prototype| of_type(&prototype.ret)),
         writes_only_frame: false,
     }
+}
+
+/// The places of the parameters of `prototype` as it declares them, on a target of 64-bit
+/// words: elsewhere the pairs of words are placed later.
+fn in_declared_order(
+    image: &Image,
+    convention: Convention,
+    prototype: &vlk_prototypes::prototypes::Prototype,
+) -> Option<Vec<ValueAbi>> {
+    if prototype.variadic || vlk_arch::arch::pointer_bytes(image.isa) != 8 {
+        return None;
+    }
+    let params: Vec<_> = prototype.passed_params().cloned().collect();
+    let abi = image.abi(convention);
+    let mut values = crate::lift::pairs32::scalar_places(image.isa, abi, &params, None)?.arguments;
+    for (value, ty) in values.iter_mut().zip(&params) {
+        // The caller leaves the bytes past a short argument undefined. A big-endian one is
+        // the last bytes of its word.
+        if let Passing::Direct(pieces) = &mut value.passing
+            && let [piece] = pieces.as_mut_slice()
+            && matches!(piece.location, AbiLocation::Stack(_))
+            && !crate::lift::pairs32::high_first(image)
+            && let Some((bits, _)) = ty.integer()
+        {
+            piece.bytes = piece.bytes.min(u64::from(bits.div_ceil(8)));
+        }
+    }
+    values
+        .iter()
+        .all(|value| matches!(value.passing, Passing::Direct(_)))
+        .then_some(values)
 }
 
 /// The bytes a caller defines of each word of the stack the scalar parameters of

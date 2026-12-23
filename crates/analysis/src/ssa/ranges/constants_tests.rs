@@ -1,23 +1,11 @@
 use super::{Ranges, simplify};
+use crate::testing::{self, assign};
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 fn function(blocks: Vec<Vec<Stmt>>) -> FunctionIr {
-    let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
-    ir.blocks = blocks
-        .into_iter()
-        .enumerate()
-        .map(|(index, stmts)| Block {
-            start: 0x10 * index as u64,
-            stmts,
-        })
-        .collect();
-    ir
+    testing::function(Isa::AArch64, blocks)
 }
 
 #[test]
@@ -153,7 +141,7 @@ fn a_constant_under_a_comparison_keeps_the_comparison_width() {
         Cond::Lt,
         Expr::reg(0, 32),
         Expr::number(0),
-        Expr::number(5),
+        Expr::reg(7, 64),
         Expr::number(0),
     );
     let mut ir = function(vec![vec![

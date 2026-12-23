@@ -1,9 +1,15 @@
 use super::{Sharing, Summary};
+use crate::testing::compile_and_run;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
     BinOp, Call, CallOutput, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE,
 };
 use vlk_types::types::{CType, CallKind, Convention, Param};
+
+fn recover(ir: &mut FunctionIr) {
+    let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
+    super::super::structures::recover(ir, &prefix);
+}
 
 /// Shares the layouts of whole pointer values whose register has a single definition
 /// along the pointer flow between the functions. Nodes whose evidence conflicts stay
@@ -43,7 +49,7 @@ fn function(addr: u64, fields: &[(u64, u8)]) -> FunctionIr {
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
     });
-    super::super::structures::recover(&mut ir);
+    recover(&mut ir);
     ir
 }
 
@@ -196,7 +202,7 @@ fn returned_pointers_and_same_global_connect_types() {
             }
             second.blocks[0].stmts.insert(0, stmt);
         }
-        super::super::structures::recover(&mut second);
+        recover(&mut second);
         share(&mut [&mut first, &mut second], &[(0x1000, 8)]);
         assert_eq!(first.structures[0].name, second.structures[0].name);
         let code = render(&second);
@@ -247,7 +253,7 @@ fn pointer_tail_returns_reach_the_callers_layout() {
     caller.blocks[0]
         .stmts
         .extend([invoke, put(variable, 16, 8), put(variable, 24, 4)]);
-    super::super::structures::recover(&mut caller);
+    recover(&mut caller);
     share(&mut [&mut first, &mut wrapper, &mut caller], &[]);
     assert_eq!(first.structures[0].name, caller.structures[0].name);
     assert_eq!(wrapper.ret_type, first.ret_type);
@@ -347,7 +353,7 @@ fn indexed_function(addr: u64, fields: &[(u64, u8)], scale: u64) -> FunctionIr {
         }
         ir.blocks[0].stmts.push(stmt);
     }
-    super::super::structures::recover(&mut ir);
+    recover(&mut ir);
     ir
 }
 
@@ -403,11 +409,7 @@ fn shared_array_fields_compile_and_match_byte_stores_on_many_elements() {
         "struct S1_7",
         &format!("struct {}", first.structures[0].name),
     );
-    compile_and_run(
-        &source,
-        &["-std=c11", "-O2", "-Werror"],
-        "vlk-shared-arrays",
-    );
+    compile_and_run("shared-arrays", &source);
 }
 
 #[test]
@@ -493,7 +495,7 @@ fn equal_layouts_share_one_declaration_within_a_function() {
         ty: CType::pointer_to(CType::U32),
     });
     ir.blocks[0].stmts.extend([put(6, 0, 4), put(6, 8, 4)]);
-    super::super::structures::recover(&mut ir);
+    recover(&mut ir);
     share(&mut [&mut ir], &[]);
     let code = render(&ir);
     assert_eq!(ir.structures.len(), 1, "{code}");
@@ -556,38 +558,6 @@ fn numbering_follows_addresses_and_skips_declared_tags() {
         share(&mut [&mut declared], &[]);
         assert_eq!(declared.structures[0].name, "S2");
     }
-}
-
-fn compile_and_run(source: &str, options: &[&str], name: &str) {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let executable = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-    let mut child = Command::new("cc")
-        .args(options)
-        .args(["-x", "c", "-", "-o"])
-        .arg(&executable)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("C compiler");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(source.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{source}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let status = Command::new(&executable)
-        .status()
-        .expect("compiled program");
-    std::fs::remove_file(executable).unwrap();
-    assert!(status.success(), "{source}");
 }
 
 #[test]
@@ -698,11 +668,7 @@ fn a_stored_pointer_carries_its_layout_to_a_field_load() {
     let source = format!(
         "#include <stdint.h>\n#include <string.h>\n{code}\nint main(void) {{\n_Alignas(8) unsigned char actual[32], expected[32];\nuintptr_t pointer = 0;\nfor (unsigned seed=0; seed<256; seed++) {{\nmemset(actual,seed,sizeof(actual)); memset(expected,seed,sizeof(expected));\nf1((void *)actual,(void *)&pointer);\nuint32_t a=1,b=9; uint64_t c=17; memcpy(expected,&a,4); memcpy(expected+8,&b,4); memcpy(expected+16,&c,8);\nif (pointer != (uintptr_t)actual || memcmp(actual,expected,sizeof(actual))) return 1;\n}} return 0; }}\n"
     );
-    compile_and_run(
-        &source,
-        &["-std=c11", "-O2", "-Werror"],
-        "vlk-stored-fields",
-    );
+    compile_and_run("stored-fields", &source);
 }
 
 #[test]
@@ -759,11 +725,7 @@ fn distinct_recovered_layouts_with_the_same_tag_compile_together() {
         let source = format!(
             "#include <stdint.h>\n{code}\nint main(void) {{ return first() != 7 || second() != 11; }}\n"
         );
-        compile_and_run(
-            &source,
-            &["-std=c11", "-O2", "-Werror"],
-            "vlk-structure-tags",
-        );
+        compile_and_run("structure-tags", &source);
     }
 }
 
@@ -817,7 +779,7 @@ fn spilled_function(addr: u64, fields: &[(u64, u8)], signed: bool) -> FunctionIr
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
     });
-    super::super::structures::recover(&mut ir);
+    recover(&mut ir);
     ir
 }
 
@@ -894,7 +856,7 @@ fn a_loaded_pointer_kept_in_a_slot_joins_the_callees_layout() {
         name: "a0".into(),
         ty: CType::pointer_to(CType::U32),
     });
-    super::super::structures::recover(&mut first);
+    recover(&mut first);
     assert!(first.slot_types.contains_key(&-0x10));
     let mut second = spilled_function(2, &[(0x10, 8), (0x18, 4)], false);
     share(&mut [&mut first, &mut second], &[]);
@@ -939,7 +901,7 @@ fn a_copy_read_only_at_an_index_takes_its_sources_fields() {
         name: "a0".into(),
         ty: CType::pointer_to(CType::int(2, false)),
     });
-    super::super::structures::recover(&mut second);
+    recover(&mut second);
     let mut first = function(1, &[(0, 8), (8, 8)]);
     first.blocks[0].stmts.push(call(2, Expr::reg(7, 64)));
     share(&mut [&mut first, &mut second], &[]);
@@ -1047,7 +1009,7 @@ fn a_result_or_parameter_whose_callers_conflict_takes_no_structure() {
                         .iter()
                         .map(|(offset, width)| put(variable, *offset, *width)),
                 );
-                super::super::structures::recover(&mut caller);
+                recover(&mut caller);
                 caller
             })
             .collect();
@@ -1089,7 +1051,7 @@ fn functions_share_a_structure_where_pointers_have_32_bits() {
             name: "a0".into(),
             ty: CType::pointer_to(CType::U32),
         });
-        super::super::structures::recover(&mut ir);
+        recover(&mut ir);
         ir
     };
     let mut caller = function(1, [4, 12]);

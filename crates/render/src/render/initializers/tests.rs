@@ -228,6 +228,18 @@ fn one_variable_is_declared_at_its_assignment_only_when_every_use_stays_in_scope
             true,
         ),
         (
+            "a member has the same name",
+            "    int x;\n",
+            "    x = item->x;\n    use(x);\n",
+            true,
+        ),
+        (
+            "a string before the assignment has the name in it",
+            "    int x;\n",
+            "    puts(\"x y\");\n    x = 3;\n    use(x);\n",
+            true,
+        ),
+        (
             "every use is inside the for loop",
             "    int x;\n",
             "    for (x = 0; x < n; ++x) {\n        use(x);\n    }\n",

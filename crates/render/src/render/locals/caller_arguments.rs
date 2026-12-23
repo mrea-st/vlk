@@ -1,4 +1,4 @@
-use super::{FunctionIr, Key, Locals, places, stack_pointer};
+use super::{Access, FunctionIr, FxHashMap, Key, Locals, places, stack_pointer};
 use vlk_ir::ir::StmtKind;
 
 #[derive(Clone)]
@@ -12,8 +12,9 @@ impl Locals {
     pub(super) fn bind_caller_arguments(
         &mut self,
         ir: &FunctionIr,
-        accesses: &[(Key, bool, Option<i64>, u8)],
-        symbols: &super::super::Symbols,
+        accesses: &[Access],
+        meant: &FxHashMap<Key, i64>,
+        names: &mut super::super::names::Names<'_>,
     ) -> Option<CallerArgument> {
         let mut stored = rustc_hash::FxHashSet::default();
         for block in &ir.blocks {
@@ -24,8 +25,16 @@ impl Locals {
             }
         }
         let mut first = None;
-        for (key, _, slot, width) in accesses {
-            let Some(slot) = slot else { continue };
+        for access in accesses {
+            let Access {
+                key,
+                slot: Some(slot),
+                width,
+                ..
+            } = access
+            else {
+                continue;
+            };
             let Some(end) = slot.checked_add(i64::from(*width)) else {
                 continue;
             };
@@ -43,23 +52,20 @@ impl Locals {
             first = Some(first.map_or((*slot).max(0), |first: i64| first.min((*slot).max(0))));
         }
         let Some(first) = first else { return None };
-        let mut reserved = super::super::naming::roles::reserved(ir, symbols);
-        reserved.extend(self.argument_slots.iter().map(|slot| slot.name.clone()));
-        let mut origins = rustc_hash::FxHashMap::default();
-        for (key, _, slot, _) in accesses {
-            let origin = origins.entry(*key).or_insert(*slot);
-            if *origin != *slot {
-                *origin = None;
-            }
-        }
-        let name = super::super::names::vacant_name(&format!("arg_{first:x}"), &mut reserved);
+        let name = super::super::names::vacant_name(&format!("arg_{first:x}"), names);
         let function = vlk_types::types::sanitize(ir.name.as_deref().unwrap_or("function"));
-        let provider = super::super::names::vacant_name(
-            &format!("{function}_{:x}_{name}", ir.addr),
-            &mut reserved,
-        );
-        for (key, _, slot, width) in accesses {
-            let Some(slot) = slot else { continue };
+        let provider =
+            super::super::names::vacant_name(&format!("{function}_{:x}_{name}", ir.addr), names);
+        for access in accesses {
+            let Access {
+                key,
+                slot: Some(slot),
+                width,
+                ..
+            } = access
+            else {
+                continue;
+            };
             let Some(end) = slot.checked_add(i64::from(*width)) else {
                 continue;
             };
@@ -70,7 +76,7 @@ impl Locals {
                 .places
                 .get(*key)
                 .is_some_and(|place| place.variable.is_some() || place.address.is_some());
-            if origins.get(key) != Some(&Some(*slot)) || printed {
+            if meant.get(key) != Some(slot) || printed {
                 continue;
             }
             let Some(delta) = slot.checked_sub(first) else {

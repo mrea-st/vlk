@@ -18,24 +18,19 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                 registers[..count]
                     .iter()
                     .enumerate()
-                    .map(|(i, index)| Param {
-                        index: *index,
-                        name: format!("a{i}"),
-                        ty: CType::U64,
-                    })
+                    .map(|(i, index)| Param::new(*index, format!("a{i}"), CType::U64))
                     .collect()
             };
             let word = |i: usize| {
                 if stack {
-                    Expr::Load {
-                        addr: Box::new(Expr::bin(
+                    Expr::load(
+                        Expr::bin(
                             BinOp::Add,
                             Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
                             Expr::number(8 + i as u64 * 8),
-                        )),
-                        width: 8,
-                        signed: false,
-                    }
+                        ),
+                        8,
+                    )
                 } else {
                     Expr::reg(registers[i], 64)
                 }
@@ -61,10 +56,7 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
                         )
                     } else {
                         Stmt::assign(
-                            vlk::ir::RegRef {
-                                index: 0,
-                                width: 64,
-                            },
+                            vlk::ir::RegRef::new(0, 64),
                             Expr::bin(
                                 BinOp::Or,
                                 Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(!255u64)),
@@ -135,24 +127,15 @@ fn go_register_and_stack_shapes_compile_and_preserve_all_words() {
             registers[..count]
                 .iter()
                 .enumerate()
-                .map(|(i, index)| Param {
-                    index: *index,
-                    name: format!("a{i}"),
-                    ty: CType::U64,
-                })
+                .map(|(i, index)| Param::new(*index, format!("a{i}"), CType::U64))
                 .collect(),
             CType::U64,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(10),
-                        args: Some(words),
-                        floats_named: true,
-                        clobbers: Some(Default::default()),
-                        ..Call::new(vlk::types::CallKind::Invoke, Convention::GoAmd64)
-                    }),
-                },
+                Stmt::from(Call {
+                    floats_named: true,
+                    clobbers: Some(Default::default()),
+                    ..Call::to(10, Convention::GoAmd64).with_args(words)
+                }),
                 Stmt::ret(value),
             ],
         );

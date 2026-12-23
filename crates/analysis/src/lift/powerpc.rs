@@ -271,7 +271,7 @@ impl<'a> Lifter<'a> {
     }
 
     fn pointer_bytes(&self) -> u8 {
-        if self.wide { 8 } else { 4 }
+        vlk_arch::arch::pointer_bytes(self.image.isa)
     }
 
     /// The low word of a register, zero-extended.
@@ -1553,7 +1553,7 @@ pub(crate) fn double_mask(start: u8, end: u8) -> u64 {
 /// `value` rotated left by `amount` within `width` bits, where only the bits
 /// of `bits` are kept: a shift alone when they all come from one side.
 fn rotated(value: Expr, amount: u8, bits: u64, width: u8) -> Expr {
-    let ones = u64::MAX >> (64 - width);
+    let ones = vlk_ir::ir::semantics::mask(u32::from(width));
     let amount = u64::from(amount & (width - 1));
     if amount == 0 {
         return value;
@@ -1572,7 +1572,7 @@ fn rotated(value: Expr, amount: u8, bits: u64, width: u8) -> Expr {
 /// `value` with only `bits` of a register of `width` bits kept, leaving out a
 /// mask the value already fits.
 fn masked(value: Expr, bits: u64, width: u8) -> Expr {
-    let ones = u64::MAX >> (64 - width);
+    let ones = vlk_ir::ir::semantics::mask(u32::from(width));
     let fits = match &value {
         Expr::Bin {
             op: BinOp::Shr,
@@ -1700,7 +1700,11 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
+        super::exclusive_loops::recover(
+            blocks,
+            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
+            vlk_arch::arch::pointer_bytes(self.image.isa),
+        );
     }
 
     fn rules(&self) -> Rules {

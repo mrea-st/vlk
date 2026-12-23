@@ -1,7 +1,8 @@
 use super::*;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_eval::eval;
-use vlk_ir::ir::{BinOp, Block, RegRef};
+use vlk_ir::ir::{BinOp, Block};
 use vlk_types::types::{Convention, StackParam};
 
 fn at(register: u16, offset: i64) -> Expr {
@@ -14,10 +15,6 @@ fn load(offset: i64, width: u8) -> Expr {
         width,
         signed: false,
     }
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn function(stmts: Vec<Stmt>) -> FunctionIr {
@@ -402,18 +399,51 @@ fn known_value_only_calls_survive_but_frame_arguments_do_not() {
     ));
     let mut escaping = function(vec![call(at(31, 4)), Stmt::ret(load(4, 8))]);
     assert!(prepare(&mut escaping).is_none());
-    for overwrite in [false, true] {
-        let mut stmts = vec![assign(10, at(31, 4)), call(Expr::number(7))];
-        if overwrite {
-            stmts.push(assign(10, Expr::number(0x1000)));
+    // A callee that was given no frame address leaves none in the registers it changes, and
+    // the others hold what they held.
+    for kept in [false, true] {
+        let mut callee = call(Expr::number(7));
+        if kept && let StmtKind::Call(call) = &mut callee.kind {
+            call.clobbers = Some(vlk_types::types::Registers::default());
+            call.outputs.clear();
         }
-        stmts.push(assign(vlk_ir::ir::VARIABLE_BASE, load(4, 8)));
-        stmts.push(Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::reg(10, 64)),
-            width: 8,
-            signed: false,
-        }));
-        assert_eq!(prepare(&mut function(stmts)).is_some(), overwrite);
+        let through = |addr| {
+            Stmt::ret(Expr::Load {
+                addr: Box::new(addr),
+                width: 8,
+                signed: false,
+            })
+        };
+        let mut ir = function(vec![
+            assign(10, at(31, 4)),
+            callee,
+            assign(vlk_ir::ir::VARIABLE_BASE, load(4, 8)),
+            through(Expr::reg(10, 64)),
+        ]);
+        let plan = prepare(&mut ir).unwrap();
+        let read = if kept {
+            at(plan.register, 4)
+        } else {
+            Expr::reg(10, 64)
+        };
+        assert_eq!(ir.blocks[0].stmts.last(), Some(&through(read)), "{kept}");
+    }
+    // One that may have been told the address may leave it there.
+    for told in [
+        call(at(31, 4)),
+        Stmt::store(Expr::number(0x1000), at(31, 4), 8),
+    ] {
+        let mut ir = function(vec![
+            told,
+            call(Expr::number(7)),
+            assign(vlk_ir::ir::VARIABLE_BASE, load(4, 8)),
+            Stmt::ret(Expr::Load {
+                addr: Box::new(Expr::reg(10, 64)),
+                width: 8,
+                signed: false,
+            }),
+        ]);
+        assert!(prepare(&mut ir).is_none());
     }
 }
 
@@ -553,5 +583,33 @@ fn an_access_across_two_words_of_a_32_bit_stack_reads_the_array() {
             },
             "{sizes:?}"
         );
+    }
+}
+
+#[test]
+fn a_store_past_the_parameters_that_nothing_reads_stays_in_the_callers_memory() {
+    let sp = vlk_arch::arch::stack_pointer(Isa::I386);
+    for parameters in [0, 1] {
+        let offset = 4 + 4 * parameters;
+        let mut ir = FunctionIr::single_block(
+            Isa::I386,
+            vec![
+                Stmt::store(at(sp, offset), Expr::reg(0, 64), 8),
+                Stmt::ret(Expr::number(0)),
+            ],
+        );
+        ir.convention = Convention::Cdecl;
+        ir.stack_params = (0..parameters)
+            .map(|_| StackParam {
+                offset: 4,
+                size: 4,
+                name: "a0".to_owned(),
+                ty: CType::U32,
+                position: 0,
+            })
+            .collect();
+        let before = format!("{ir:?}");
+        assert!(prepare(&mut ir).is_none());
+        assert_eq!(format!("{ir:?}"), before);
     }
 }

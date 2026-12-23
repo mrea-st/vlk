@@ -1213,8 +1213,9 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
                 int constant(void) { return printf(\"%Lf %d\\n\", 1.5L, 7); }\n\
                 int passed(int a, long double x, const char *s) { return printf(\"%d %Lf %s\\n\", a, x, s); }\n";
     // The words of 1.5 in the order memory holds them: binary128 on RISC-V
-    // and MIPS, two doubles on PowerPC. The x87 format, pushed from the double
-    // the image holds on x86-64, prints as a constant.
+    // and MIPS, two doubles on PowerPC. For x86-64 some compilers push the x87
+    // format from a constant the image holds, which prints as one, and some
+    // store its words.
     for (target, words) in [
         ("riscv64-linux-gnu", Some("0, 0x3fff800000000000")),
         ("mips64-linux-gnuabi64", Some("0x3fff800000000000, 0")),
@@ -1244,7 +1245,11 @@ fn a_long_double_passed_to_a_format_function_is_built_from_its_words() {
             "{target}: {constant}"
         );
         if target.starts_with("x86_64") {
-            assert!(constant.ends_with(", 1.5L, 7);"), "{target}: {constant}");
+            let words = format!("{union}0xc000000000000000, 0x3fff }} }}.value, 7);");
+            assert!(
+                constant.ends_with(", 1.5L, 7);") || constant.ends_with(&words),
+                "{target}: {constant}"
+            );
         } else {
             assert!(constant.contains(union), "{target}: {constant}");
             assert!(

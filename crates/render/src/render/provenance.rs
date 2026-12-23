@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Ctx, Node};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
@@ -285,8 +285,8 @@ fn allocation_size(name: &str, args: Option<&[Expr]>, facts: &Facts) -> Option<u
 pub(super) fn address_locals(
     ir: &vlk_ir::ir::FunctionIr,
     frame_origins: &FxHashMap<u16, i64>,
-) -> rustc_hash::FxHashSet<u16> {
-    let mut addresses = rustc_hash::FxHashSet::default();
+) -> FxHashSet<u16> {
+    let mut addresses = FxHashSet::default();
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         addresses.extend(frame_origins.keys().copied());
         fn base(expr: &vlk_ir::ir::Expr) -> Option<u16> {
@@ -312,8 +312,43 @@ pub(super) fn address_locals(
                 pending.extend(vlk_ir::ir::visit::children(expr));
             }
         }
+        addresses.extend(computed_from_frame(ir, frame_origins));
     }
     addresses
+}
+
+/// The registers that point into the frame or hold what is computed from such an address
+/// and an offset, known or not.
+fn computed_from_frame(
+    ir: &vlk_ir::ir::FunctionIr,
+    frame_origins: &FxHashMap<u16, i64>,
+) -> FxHashSet<u16> {
+    fn points(value: &Expr, pointers: &FxHashSet<u16>) -> bool {
+        match value {
+            Expr::Reg { index, .. } => pointers.contains(index),
+            Expr::Bin { op, lhs, rhs, .. } => match op {
+                BinOp::Add => points(lhs, pointers) || points(rhs, pointers),
+                BinOp::Sub => points(lhs, pointers) && !points(rhs, pointers),
+                BinOp::And => points(lhs, pointers) && matches!(**rhs, Expr::Const(..)),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+    let mut pointers: FxHashSet<u16> = frame_origins.keys().copied().collect();
+    loop {
+        let known = pointers.len();
+        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Assign { dest, value, .. } = &stmt.kind
+                && points(value, &pointers)
+            {
+                pointers.insert(dest.index);
+            }
+        }
+        if pointers.len() == known {
+            return pointers;
+        }
+    }
 }
 
 #[cfg(test)]

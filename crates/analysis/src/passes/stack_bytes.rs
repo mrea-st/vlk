@@ -261,6 +261,9 @@ fn prepare_inner(ir: &mut FunctionIr, entry: Entry) -> Option<Option<Incoming>> 
         blocks.push(rewritten);
         block_accesses.push(block_facts);
     }
+    if writes_for_caller(&block_accesses, &initialized) {
+        return None;
+    }
     validate_initialized_reads(ir, &block_accesses, initialized)?;
     if !crossing {
         if plan.accesses.is_empty()
@@ -384,6 +387,22 @@ fn rewrite_address(
             Some(None)
         }
     }
+}
+
+/// Whether a store reaches only bytes that no parameter holds and the function never
+/// reads: they are the caller's, who may look at them.
+fn writes_for_caller(
+    block_accesses: &[Vec<(usize, u8, bool)>],
+    parameters: &InitializedBytes,
+) -> bool {
+    let mut used = *parameters;
+    let accesses = || block_accesses.iter().flatten();
+    for &(offset, width, _) in accesses().filter(|(_, _, store)| !store) {
+        used[offset..offset + usize::from(width)].fill(true);
+    }
+    accesses().any(|&(offset, width, store)| {
+        store && !used[offset..offset + usize::from(width)].contains(&true)
+    })
 }
 
 fn validate_initialized_reads(

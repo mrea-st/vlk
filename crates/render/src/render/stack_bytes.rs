@@ -1,3 +1,4 @@
+use super::names::Names;
 use vlk_analysis::passes::stack_bytes::{Incoming, Parameter};
 use vlk_ir::ir::FunctionIr;
 use vlk_types::types::StackParam;
@@ -46,25 +47,15 @@ impl Plan {
 }
 
 impl Plan {
-    pub fn new(incoming: Incoming) -> Self {
+    pub fn new(incoming: Incoming, names: &mut Names<'_>) -> Self {
         Self {
             incoming,
-            name: String::new(),
+            name: super::vacant_name("incoming_bytes", names),
         }
     }
 }
 
-pub(super) fn protect_parameter_names(ir: &mut FunctionIr) {
-    let mut reserved: rustc_hash::FxHashSet<_> = ir
-        .params
-        .iter()
-        .map(|param| vlk_types::types::sanitize(&param.name))
-        .chain(
-            ir.stack_params
-                .iter()
-                .map(|param| vlk_types::types::sanitize(&param.name)),
-        )
-        .collect();
+pub(super) fn protect_parameter_names(ir: &mut FunctionIr, names: &mut Names<'_>) {
     for name in ir
         .params
         .iter_mut()
@@ -72,7 +63,7 @@ pub(super) fn protect_parameter_names(ir: &mut FunctionIr) {
         .chain(ir.stack_params.iter_mut().map(|param| &mut param.name))
     {
         if vlk_types::types::reserved_identifier(name) {
-            *name = super::vacant_name(name, &mut reserved);
+            *name = super::vacant_name(name, names);
         }
     }
 }

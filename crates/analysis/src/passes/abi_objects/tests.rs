@@ -1,4 +1,5 @@
 use super::{Object, Source, prepare};
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::Extension;
@@ -12,10 +13,6 @@ fn object(source: Source) -> Object {
         defined_bits: vec![(0, 256)],
         extension: None,
     }
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn at(index: u16, offset: i64) -> Expr {

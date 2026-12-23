@@ -180,3 +180,31 @@ fn a_comparison_with_a_value_no_word_holds_stays_wide() {
         if *lhs == word(Expr::reg(variable, 32)) && *rhs == Expr::number(0x8000_0000))
     );
 }
+
+#[test]
+fn a_register_some_path_returns_as_it_came_in_is_returned_whole() {
+    use vlk_ir::ir::{BinOp, Cond};
+    let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    for (every_path, width) in [(false, 64), (true, 32)] {
+        let mut entry = vec![Stmt::brif(
+            Cond::Eq,
+            low(Expr::reg(1, 64)),
+            Expr::number(0),
+            2,
+        )];
+        if every_path {
+            entry.insert(0, assign(0, low(Expr::reg(2, 64))));
+        }
+        let mut ir = FunctionIr::single_block(Isa::X86_64, entry);
+        ir.blocks.push(Block {
+            start: 1,
+            stmts: vec![assign(0, low(Expr::reg(3, 64)))],
+        });
+        ir.blocks.push(Block {
+            start: 2,
+            stmts: vec![Stmt::ret(Expr::reg(0, 64))],
+        });
+        specialize_widths(&mut ir, &|_| false);
+        assert_eq!(ir.blocks[2].stmts[0], Stmt::ret(Expr::reg(0, width)));
+    }
+}

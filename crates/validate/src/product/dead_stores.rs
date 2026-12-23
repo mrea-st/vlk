@@ -4,28 +4,27 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use vlk_ir::ir::memory::{
-    FrameAddresses, FrameBases, NARROW_FRAME, statement_frame_bases, unwound_frame_addresses,
-};
+use vlk_ir::ir::memory::NARROW_FRAME;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 
+use super::frame::{FrameAddresses, FrameBases, statement_frame_bases, unwound_frame_addresses};
 use super::{Application, Assumption};
 
 const PASSED: &str = "a removed store is followed by a call of unknown arguments";
 
 /// The frame bases before each statement, and the frame bytes each statement loads
 /// through them.
-struct Frame {
+pub(super) struct Frame {
     sp: u16,
     states: Vec<Vec<FrameAddresses>>,
     loads: Vec<Vec<Vec<(i64, u8)>>>,
     /// Whether other addresses may reach the frame too.
-    escaped: bool,
+    pub(super) escaped: bool,
 }
 
 impl Frame {
     /// The frame of the original, or of the rewritten side for 1.
-    fn of(application: &Application, side: usize) -> Option<Self> {
+    pub(super) fn of(application: &Application, side: usize) -> Option<Self> {
         let sp = application.stack_entries.0;
         let blocks = [&application.before, &application.after][side];
         let landing_pads = &application.landing_pads;
@@ -69,7 +68,7 @@ impl Frame {
 
     /// The distance from the stack pointer on entry of the byte an address
     /// names at a statement, when the address is in the frame.
-    fn slot(&self, addr: &Expr, at: (usize, usize)) -> Option<i64> {
+    pub(super) fn slot(&self, addr: &Expr, at: (usize, usize)) -> Option<i64> {
         slot(addr, &self.states[at.0][at.1])
     }
 }

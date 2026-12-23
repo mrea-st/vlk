@@ -1907,3 +1907,38 @@ fn a_system_call_leaves_its_arguments_to_its_number() {
         assert_eq!(calls, [&None], "{isa:?}");
     }
 }
+
+#[test]
+fn only_the_lift_for_a_run_notes_where_calls_and_returns_go() {
+    let notes = |code: &[u8], run: bool| {
+        let len = code.len() as u64;
+        let program =
+            vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code.to_vec()));
+        let blocks = if run {
+            super::lift_for_execution(&program, 0, len, &FxHashSet::default())
+        } else {
+            lift(&program, 0, len, &FxHashSet::default())
+        };
+        let mut notes = Vec::new();
+        for stmt in blocks.expect("lifts").iter().flat_map(|b| &b.stmts) {
+            match &stmt.kind {
+                StmtKind::Call(call) => notes.push(call.next),
+                StmtKind::Ret { released, .. } => notes.push(released.map(u64::from)),
+                StmtKind::Trap(trap) => {
+                    notes.push((*trap == vlk_ir::ir::Trap::Breakpoint).then_some(3));
+                }
+                _ => {}
+            }
+        }
+        notes
+    };
+    // call 0; ret
+    let call = [0xe8, 0xfb, 0xff, 0xff, 0xff, 0xc3];
+    assert_eq!(notes(&call, true), [Some(5), Some(0)]);
+    assert_eq!(notes(&call, false), [None, None]);
+    // ret 8
+    assert_eq!(notes(&[0xc2, 8, 0], true), [Some(8)]);
+    // int3; ud2
+    assert_eq!(notes(&[0xcc], true), [Some(3)]);
+    assert_eq!(notes(&[0x0f, 0x0b], true), [None]);
+}

@@ -130,7 +130,7 @@ impl FusedMultiply {
 
     pub(in super::super) fn read(
         &self,
-        read: impl Fn(u32) -> Option<Vec<Expr>>,
+        mut read: impl FnMut(u32) -> Option<Vec<Expr>>,
     ) -> Option<[Vec<Expr>; 3]> {
         let [a, b, c] = self.operands;
         Some([read(a)?, read(b)?, read(c)?])
@@ -180,13 +180,13 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let mnemonic = ins.mnemonic();
     if let Some(op) = arithmetic(mnemonic) {
         let bits = bits_of(op.result_precision()?);
-        let (a, b) = form.sources()?;
+        let (a, b) = form.lane_sources(lifter, bits)?;
         let values = each([a, b], bits, |_, args| Expr::apply(op, args.to_vec()));
         return form.write(lifter, values, bits);
     }
     if let Some(fused) = FusedMultiply::of(ins).filter(|fused| !fused.scalar) {
         let bits = bits_of(fused.precision);
-        let sources = fused.read(|index| form.read(index))?;
+        let sources = fused.read(|index| form.read_each(lifter, index, bits))?;
         let values = each(sources, bits, |index, args| fused.value(index, args));
         return form.write(lifter, values, bits);
     }
@@ -199,7 +199,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             };
             let bits = bits_of(precision);
             let op = Operation::FloatSqrt(precision);
-            let values = each([form.read(1)?], bits, |_, args| {
+            let values = each([form.read_each(lifter, 1, bits)?], bits, |_, args| {
                 Expr::apply(op, args.to_vec())
             });
             (values, bits)
@@ -212,7 +212,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             };
             let larger = matches!(mnemonic, Maxpd | Vmaxpd | Maxps | Vmaxps);
             let bits = bits_of(precision);
-            let (a, b) = form.sources()?;
+            let (a, b) = form.lane_sources(lifter, bits)?;
             let values = each([a, b], bits, |_, [a, b]| extreme(precision, larger, a, b));
             (values, bits)
         }
@@ -240,7 +240,7 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
             };
             let bits = bits_of(precision);
             let op = Operation::FloatRound(precision, rounding(ins.immediate8()));
-            let values = each([form.read(1)?], bits, |_, args| {
+            let values = each([form.read_each(lifter, 1, bits)?], bits, |_, args| {
                 Expr::apply(op, args.to_vec())
             });
             (values, bits)
@@ -400,12 +400,13 @@ fn convert(form: &Form, lifter: &mut Lifter) -> Option<()> {
         _ => return None,
     };
     if from <= to {
-        let source = form.read_parts(1, form.parts * from as usize / to as usize)?;
+        let source = form.read_lanes(lifter, 1, form.parts * (64 / to) as usize, from)?;
         let values = each_lane(source, op, from, to);
         return form.write(lifter, values, to);
     }
     // Half as many bits; the legacy encodings too clear what is left of the register.
-    let mut values = each_lane(form.read_parts(1, form.length(1)?)?, op, from, to);
+    let source = form.read_lanes(lifter, 1, form.length(1)? * (64 / from) as usize, from)?;
+    let mut values = each_lane(source, op, from, to);
     if form.legacy() {
         values.push(Expr::number(0));
     }

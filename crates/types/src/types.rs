@@ -699,6 +699,16 @@ pub struct Param {
     pub ty: CType,
 }
 
+impl Param {
+    pub fn new(index: u16, name: impl Into<String>, ty: CType) -> Self {
+        Self {
+            index,
+            name: name.into(),
+            ty,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StackParam {
     /// Where it lies, from the stack pointer on entry.

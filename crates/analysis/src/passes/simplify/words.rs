@@ -6,6 +6,7 @@ use vlk_ir::ir::memory::split_offset;
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
 use super::{WORD, simplify_expr};
+use crate::passes::remembered::Remembered;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Half {
@@ -13,11 +14,17 @@ pub(super) enum Half {
     High,
 }
 
+/// The half of a 64-bit value each register holds.
+pub(super) type Words = Remembered<u16, (Half, Expr)>;
+
+/// The low and high word each register holds joined.
+pub(super) type Packed = Remembered<u16, (Expr, Expr)>;
+
 /// The half of a 64-bit value that `expr` is: its low word masked or
 /// truncated, its high word shifted down, or a register holding either.
-fn half_of(expr: &Expr, words: &FxHashMap<u16, (Half, Expr)>) -> Option<(Half, Expr)> {
+fn half_of(expr: &Expr, words: &Words) -> Option<(Half, Expr)> {
     match expr {
-        Expr::Reg { index, width: 32 } => words.get(index).cloned(),
+        Expr::Reg { index, width: 32 } => words.get(*index).cloned(),
         Expr::Bin {
             op: BinOp::And,
             lhs,
@@ -62,15 +69,15 @@ fn words_of(expr: &Expr) -> Option<(&Expr, &Expr)> {
 
 /// Reads a word of a register that holds two words joined, `low | high <<
 /// 32`, as that word.
-pub(super) fn unpack(expr: &mut Expr, packed: &FxHashMap<u16, (Expr, Expr)>) {
+pub(super) fn unpack(expr: &mut Expr, packed: &Packed) {
     let word = match expr {
-        Expr::Reg { index, width: 32 } => packed.get(index).map(|(low, _)| low),
+        Expr::Reg { index, width: 32 } => packed.get(*index).map(|(low, _)| low),
         Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
             (BinOp::And, Expr::Reg { index, width: 64 }, Expr::Const(0xffff_ffff, _)) => {
-                packed.get(index).map(|(low, _)| low)
+                packed.get(*index).map(|(low, _)| low)
             }
             (BinOp::Shr, Expr::Reg { index, width: 64 }, Expr::Const(32, _)) => {
-                packed.get(index).map(|(_, high)| high)
+                packed.get(*index).map(|(_, high)| high)
             }
             _ => None,
         },
@@ -133,28 +140,12 @@ fn joined_words(expr: &Expr) -> Option<(Expr, Expr)> {
 /// them, with each word as the simplifier reads it, where both are small
 /// enough to copy, until a statement writes the register, what a word
 /// reads, or memory a word loads.
-pub(super) fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr)>) {
-    let writes = |register: u16| vlk_ir::ir::visit::statement_writes_register(stmt, register);
-    // Only an assignment leaves memory as it was.
-    let assigns = matches!(&stmt.kind, StmtKind::Assign { .. });
-    packed.retain(|register, (low, high)| {
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(low, &mut reads);
-        vlk_ir::ir::visit::collect_reads(high, &mut reads);
-        !writes(*register)
-            && !reads.iter().any(|read| writes(*read))
-            && (assigns
-                || !(vlk_ir::ir::visit::reads_memory(low) || vlk_ir::ir::visit::reads_memory(high)))
-    });
+pub(super) fn record_packed(stmt: &Stmt, packed: &mut Packed) {
+    packed.step(stmt);
     let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
         return;
     };
-    let mut reads = FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(value, &mut reads);
-    if dest.width != 64
-        || !matches!(value, Expr::Bin { op: BinOp::Or, .. })
-        || reads.contains(&dest.index)
-    {
+    if dest.width != 64 || !matches!(value, Expr::Bin { op: BinOp::Or, .. }) {
         return;
     }
     let Some((low, high)) = joined_words(value) else {
@@ -169,12 +160,12 @@ pub(super) fn record_packed(stmt: &Stmt, packed: &mut FxHashMap<u16, (Expr, Expr
     let (low, high) = (word(low), word(high));
     let size = crate::passes::copies::expr_size;
     if size(&low) <= 8 && size(&high) <= 8 {
-        packed.insert(dest.index, (low, high));
+        packed.insert(dest.index, (low, high), dest.index, &[value]);
     }
 }
 
 /// Joins the two halves of one 64-bit value back into it.
-pub(super) fn rejoin(expr: &mut Expr, words: &FxHashMap<u16, (Half, Expr)>) {
+pub(super) fn rejoin(expr: &mut Expr, words: &Words) {
     for child in vlk_ir::ir::visit::children_mut(expr) {
         rejoin(child, words);
     }
@@ -346,7 +337,7 @@ enum Word {
 
 /// A store of one word of a 64-bit value, or of a constant word, that reads
 /// no memory, to an address that reads none.
-fn stored_word(stmt: &Stmt, words: &FxHashMap<u16, (Half, Expr)>) -> Option<(Word, Expr)> {
+fn stored_word(stmt: &Stmt, words: &Words) -> Option<(Word, Expr)> {
     let StmtKind::Store {
         addr,
         value,
@@ -381,7 +372,7 @@ fn join_stores(
     word_loads: &FxHashSet<Expr>,
     layout: Layout<'_>,
 ) -> bool {
-    let mut words = FxHashMap::default();
+    let mut words = Words::default();
     let mut previous: Option<(Word, Expr)> = None;
     let mut joined = Vec::new();
     for (index, stmt) in block.stmts.iter_mut().enumerate() {
@@ -524,24 +515,15 @@ fn word_loads(ir: &FunctionIr, layout: Layout<'_>) -> FxHashSet<Expr> {
 
 /// Records the half of a value a 32-bit register takes, and forgets the
 /// halves of values whose registers a statement writes.
-pub(super) fn record_word(stmt: &Stmt, words: &mut FxHashMap<u16, (Half, Expr)>) {
-    let writes = |register: u16| vlk_ir::ir::visit::statement_writes_register(stmt, register);
-    words.retain(|register, (_, whole)| {
-        let mut reads = FxHashSet::default();
-        vlk_ir::ir::visit::collect_reads(whole, &mut reads);
-        !writes(*register) && !reads.iter().any(|read| writes(*read))
-    });
+pub(super) fn record_word(stmt: &Stmt, words: &mut Words) {
+    words.step(stmt);
     if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
         let half = match value {
             Expr::Reg { width: 64, .. } if dest.width == 32 => Some((Half::Low, value.clone())),
             _ => half_of(value, words),
         };
-        let mut reads = FxHashSet::default();
         if let Some((half, whole)) = half {
-            vlk_ir::ir::visit::collect_reads(&whole, &mut reads);
-            if !reads.contains(&dest.index) {
-                words.insert(dest.index, (half, whole));
-            }
+            words.insert(dest.index, (half, whole.clone()), dest.index, &[&whole]);
         }
     }
 }

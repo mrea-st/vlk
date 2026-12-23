@@ -795,7 +795,8 @@ fn strings_of_an_object_print_as_literals() {
                 .decompile_program(&addresses, None)
                 .expect("the functions are printed")
                 .remove(position)
-                .expect(function);
+                .expect(function)
+                .code();
             for code in [printed(&mut binary, function), together] {
                 outcomes.push((
                     target.name,

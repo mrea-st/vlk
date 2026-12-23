@@ -91,7 +91,7 @@ pub(super) fn name_storage(
             local.ty = None;
         }
     }
-    let mut debug_slots = debug::apply(ir, symbols, slot_names, accesses);
+    let mut debug_slots = debug::apply(ir, slot_names, accesses, reserved);
     for ((function, offset), name) in &symbols.stack_names {
         if *function != ir.addr {
             continue;

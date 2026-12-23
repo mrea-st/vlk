@@ -3,6 +3,16 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Param};
 
+fn drop_register_saves(ir: &mut FunctionIr) {
+    let saves = super::register_saves(ir).expect("a function that saves its registers");
+    for (block, position) in saves.stores.iter().rev() {
+        ir.blocks[*block].stmts.remove(*position);
+    }
+    if saves.guard {
+        ir.blocks[0].stmts.pop();
+    }
+}
+
 #[test]
 fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     use vlk_arch::arch::mips32::SP;
@@ -177,7 +187,7 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     super::mark_variadic(&mut ir);
     assert!(ir.variadic);
     assert_eq!(ir.params.len(), 1);
-    super::drop_register_saves(&mut ir);
+    drop_register_saves(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 1);
     // A named register kept elsewhere is no part of the area.
     let mut ir = saves_from_register(2);
@@ -192,7 +202,7 @@ fn the_saved_registers_past_the_named_ones_are_the_further_arguments() {
     super::mark_variadic(&mut ir);
     assert!(ir.variadic);
     assert_eq!(ir.params.len(), 2);
-    super::drop_register_saves(&mut ir);
+    drop_register_saves(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 2);
     // Saving every argument register is an unoptimized function's spill
     // of its parameters.
@@ -287,7 +297,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
             .collect::<Vec<_>>(),
         vec![0]
     );
-    super::drop_register_saves(&mut ir);
+    drop_register_saves(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 2);
 
     // The saves in another order, with r3 also kept elsewhere, are the
@@ -309,7 +319,7 @@ fn a_powerpc_register_save_area_holds_the_further_arguments() {
     // Dropping the area keeps the copy stored outside it.
     let mut ir = ir;
     super::mark_variadic(&mut ir);
-    super::drop_register_saves(&mut ir);
+    drop_register_saves(&mut ir);
     assert_eq!(ir.blocks[0].stmts.len(), 3);
 }
 
@@ -465,7 +475,7 @@ fn elfv2_saves_go_to_the_parameter_save_area() {
     assert_eq!(marked.params.len(), 8);
     let mut declared = ir;
     declared.variadic = true;
-    super::drop_register_saves(&mut declared);
+    drop_register_saves(&mut declared);
     assert_eq!(declared.blocks[0].stmts.len(), 2);
 
     // Without the list taking the first address, or not at their own places.
@@ -589,7 +599,7 @@ fn pointer_lists_start_in_an_area_the_stack_arguments_follow() {
         assert!(!marked.variadic);
         let mut declared = ir;
         declared.variadic = true;
-        super::drop_register_saves(&mut declared);
+        drop_register_saves(&mut declared);
         assert_eq!(declared.blocks[0].stmts.len(), 2);
 
         let last = arguments.len() - 2;
@@ -825,7 +835,7 @@ fn the_count_of_a_list_names_the_arguments_where_no_float_is_saved() {
             super::mark_variadic(&mut ir);
             assert!(ir.variadic, "{isa:?}: {}", ir.render());
             assert_eq!(ir.params.len(), named, "{isa:?}");
-            super::drop_register_saves(&mut ir);
+            drop_register_saves(&mut ir);
             assert_eq!(ir.blocks[0].stmts.len(), 4, "{isa:?}: {}", ir.render());
         }
         // A count that names none of the registers saved is no list, and code

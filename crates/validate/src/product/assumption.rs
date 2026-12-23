@@ -127,7 +127,7 @@ impl Assumption {
                 "a callee of unknown arguments takes no saved return address as a stack argument"
             }
             Self::ApartArguments => "no variable argument lies in the list it is read through",
-            Self::PlainLoads => "a load added or removed has no effect",
+            Self::PlainLoads => "a load removed has no effect",
             Self::UnseenStores => {
                 "nothing outside the function sees memory between the stores it makes"
             }

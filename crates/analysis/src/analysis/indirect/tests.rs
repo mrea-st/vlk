@@ -1348,7 +1348,7 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
 }
 
 #[test]
-fn the_registers_that_held_the_target_of_a_call_are_no_arguments_of_it() {
+fn the_register_that_held_the_target_of_a_call_is_no_argument_of_it() {
     use vlk_types::types::CallKind;
     let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
     let load = |base, offset| Expr::Load {
@@ -1360,7 +1360,7 @@ fn the_registers_that_held_the_target_of_a_call_are_no_arguments_of_it() {
         width: 8,
         signed: false,
     };
-    let left = |code: Vec<Stmt>, through, imported| {
+    let left = |code: Vec<Stmt>, through| {
         let position = code.len();
         let mut stmts = code;
         stmts.push(Stmt {
@@ -1371,15 +1371,16 @@ fn the_registers_that_held_the_target_of_a_call_are_no_arguments_of_it() {
             }),
         });
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
-        remove_call_target_assignments(&mut stmts, position, &Expr::reg(through, 64), imported);
+        remove_call_target_assignments(&mut stmts, position, &Expr::reg(through, 64));
         stmts.len() - 2
     };
     // adrp x1, page; ldr x1, [x1, #8]; br x1
     let same = vec![assign(1, Expr::number(0x2000)), assign(1, load(1, 8))];
-    assert_eq!(left(same, 1, true), 0);
-    // adrp x2, page; ldr x1, [x2, #8]; br x1
-    let other = vec![assign(2, Expr::number(0x2000)), assign(1, load(2, 8))];
-    assert_eq!(left(other, 1, true), 0);
+    assert_eq!(left(same, 1), 0);
+    // The descriptor the target is loaded from may be an argument:
+    // adrp x0, page; ldr x8, [x0, #8]; blr x8
+    let descriptor = vec![assign(0, Expr::number(0x2000)), assign(8, load(0, 8))];
+    assert_eq!(left(descriptor, 8), 1);
     // The object of a method that another module defines stays:
     // ldr x0, [sp]; ldr x9, [x0]; ldr x9, [x9, #8]; br x9
     let method = vec![
@@ -1387,5 +1388,5 @@ fn the_registers_that_held_the_target_of_a_call_are_no_arguments_of_it() {
         assign(9, load(0, 0)),
         assign(9, load(9, 8)),
     ];
-    assert_eq!(left(method, 9, true), 1);
+    assert_eq!(left(method, 9), 1);
 }

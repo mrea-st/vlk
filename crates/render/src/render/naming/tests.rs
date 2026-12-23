@@ -323,6 +323,20 @@ fn float_fields_are_named_only_when_read_as_their_declared_precision() {
 }
 
 #[test]
+fn a_float_is_stored_as_one_where_nothing_is_declared() {
+    let precision = Precision::Single;
+    let sum = Expr::Apply {
+        op: vlk_ir::ir::Operation::FloatAdd(precision),
+        args: vec![load(4, 4), load(8, 4)],
+    };
+    let mut ir = function(vec![Stmt::store(address(12), sum, 4), ret(Expr::number(0))]);
+    ir.params[0].ty = CType::pointer_to(CType::int(1, false));
+    let text = rendered(&ir);
+    assert!(text.contains("*(float *)(p + 0xc) ="), "{text}");
+    assert!(!text.contains("union"), "{text}");
+}
+
+#[test]
 fn integer_views_of_float_locals_keep_the_bits() {
     let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
     let float_sum = |precision, one| Expr::Apply {

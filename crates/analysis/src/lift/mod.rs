@@ -220,7 +220,7 @@ pub fn lift_with(
                     .into_iter()
                     .flat_map(|stmt| {
                         let target = called(image, &stmt);
-                        pairs32::split_call(program, target, stmt)
+                        pairs32::split_call(program, addr, target, stmt)
                     })
                     .collect();
             }

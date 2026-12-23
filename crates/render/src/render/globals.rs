@@ -3,12 +3,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use super::int::{ALL, Int, Printed, Range};
-use super::unit::Definition;
 use vlk_types::types::{CType, Precision};
 
 mod combined;
+mod shared;
 
 pub(super) use combined::resolve;
+pub(super) use shared::{Shared, Uses};
 
 #[derive(Clone, Copy)]
 pub(super) enum View {
@@ -517,210 +518,38 @@ impl<'shared> Globals<'shared> {
         })
     }
 
-    pub(super) fn object_declarations(&self, body: &str) -> Vec<Definition> {
-        let mentions: rustc_hash::FxHashSet<&str> = super::function::code_names(body).collect();
-        self.used
-            .borrow()
-            .objects
-            .iter()
-            .filter(|(_, name)| mentions.contains(name.as_str()))
-            .map(|(address, name)| {
-                if let Some(Some(header)) = self.base.headers.get(address) {
-                    return Definition::include(header);
-                }
-                let ty = self.ty(address);
-                let declared = ty.map_or_else(|| name.clone(), |ty| super::declaration(ty, name));
-                Definition::object(
-                    ty,
-                    format!("extern {declared}; /* address: 0x{address:x} */"),
-                )
-            })
-            .collect()
-    }
-
-    /// The declarations of the global data `body` holds places for, and what each view is
-    /// written as under them.
-    pub(super) fn finish(&self, body: &str) -> (Vec<Definition>, Accesses) {
+    /// The data `code` names or holds places for.
+    pub(super) fn uses(&self, code: &str) -> Uses {
         let used = self.used.borrow();
-        // Views that overlap form one group, and so do the parts of a named
-        // datum with its start: the group's base.
-        let mentions = placeholders(body);
-        let mentioned = || {
-            used.views
+        let mentions: FxHashSet<&str> = super::function::code_names(code).collect();
+        let places = placeholders(code);
+        Uses {
+            base: std::sync::Arc::clone(&self.base),
+            objects: used
+                .objects
                 .iter()
-                .filter(|(_, global)| mentions.contains(global.name.as_str()))
-        };
-        let datum_of = |address: u64, view: View| {
-            self.part_of(address, view)
-                .filter(|start| used.view_names.contains_key(start))
-                .or_else(|| self.base.extents.contains_key(&address).then_some(address))
-        };
-        // Only a datum read as one array keeps its parts together: other
-        // parts read as themselves, without a cast each.
-        let mut layouts: FxHashMap<u64, Option<u8>> = FxHashMap::default();
-        for ((address, _), global) in mentioned() {
-            if let Some(start) = datum_of(*address, global.view) {
-                let key = (address - start)
-                    .is_multiple_of(global.view.width())
-                    .then_some(global.view.key());
-                layouts
-                    .entry(start)
-                    .and_modify(|layout| {
-                        if *layout != key {
-                            *layout = None;
-                        }
-                    })
-                    .or_insert(key);
-            }
+                .filter(|(_, name)| mentions.contains(name.as_str()))
+                .map(|(address, name)| {
+                    let object = shared::Object {
+                        name: name.clone(),
+                        ty: self.ty(address).cloned(),
+                        size: self.size(address).unwrap_or(0),
+                        header: self.base.headers.get(address).copied().flatten(),
+                    };
+                    (*address, object)
+                })
+                .collect(),
+            views: used
+                .views
+                .iter()
+                .filter(|(_, global)| places.contains(global.name.as_str()))
+                .map(|((address, _), global)| {
+                    (global.name.clone(), (*address, global.view, global.array))
+                })
+                .collect(),
+            names: used.view_names.clone(),
+            tables: self.tables.clone(),
         }
-        let mut groups: Vec<(u64, Vec<(u64, &Global)>)> = Vec::new();
-        let mut end = 0;
-        for ((address, _), global) in mentioned() {
-            let datum = datum_of(*address, global.view)
-                .filter(|start| layouts.get(start).is_some_and(Option::is_some));
-            let joins = groups.last().is_some_and(|(base, group)| {
-                datum == Some(*base)
-                    || *address < end
-                    || group
-                        .last()
-                        .is_some_and(|(previous, _)| previous == address)
-            });
-            if !joins {
-                groups.push((datum.unwrap_or(*address), Vec::new()));
-            }
-            end = end.max(address.saturating_add(global.view.width()));
-            groups
-                .last_mut()
-                .expect("a group was just inserted")
-                .1
-                .push((*address, global));
-        }
-        let mut declarations = self.object_declarations(body);
-        let mut replacements = FxHashMap::default();
-        for (base, group) in groups {
-            let (_, first) = group[0];
-            let mut primary = first;
-            let mut extent = 0;
-            let mut array = false;
-            for (address, global) in &group {
-                if *address == base && global.view.width() > primary.view.width() {
-                    primary = global;
-                }
-                extent = extent.max((address - base).saturating_add(global.view.width()));
-                array |= global.array;
-            }
-            // A datum read in one width at whole steps is an array of it.
-            let elements = self.base.extents.contains_key(&base)
-                && group.iter().any(|(address, _)| *address != base)
-                && group.iter().all(|(address, global)| {
-                    global.view.key() == primary.view.key()
-                        && (address - base).is_multiple_of(primary.view.width())
-                });
-            let ty = if extent > primary.view.width() && !elements {
-                "uint8_t"
-            } else {
-                primary.view.ty()
-            };
-            array |= extent > primary.view.width() || elements;
-            let name = &used.view_names[&base];
-            let pointer = if array {
-                name.clone()
-            } else {
-                format!("(&{name})")
-            };
-            for (address, global) in &group {
-                let offset = address - base;
-                let written = if elements {
-                    let index = offset / primary.view.width();
-                    Written {
-                        pointer: if index == 0 {
-                            name.clone()
-                        } else {
-                            format!("({name} + {index})")
-                        },
-                        value: format!("{name}[{index}]"),
-                    }
-                } else {
-                    let pointer = view_pointer(&pointer, ty, global.view.ty(), offset);
-                    let whole = offset == 0 && global.view.ty() == ty;
-                    Written {
-                        value: match (whole, array) {
-                            (true, false) => name.clone(),
-                            (true, true) => format!("{name}[0]"),
-                            (false, _) => format!("*{pointer}"),
-                        },
-                        pointer,
-                    }
-                };
-                replacements.insert(global.name.clone(), written);
-            }
-            let suffix = if array { "[]" } else { "" };
-            // Read-only data read no further than it is known to reach is defined,
-            // so that the function compiles and runs without the binary.
-            let table = self.tables.iter().find(|table| {
-                table.address == base
-                    && array
-                    && matches!(primary.view, View::Unsigned(width) if width == table.width)
-                    && extent <= u64::from(table.width)
-                    && !self.base.bindings.contains_key(&base)
-            });
-            if let Some(table) = table {
-                let values: Vec<String> = table
-                    .values
-                    .iter()
-                    .map(|value| {
-                        if *value < 256 {
-                            value.to_string()
-                        } else {
-                            format!("0x{value:x}")
-                        }
-                    })
-                    .collect();
-                declarations.push(Definition::object(
-                    None,
-                    table_definition(ty, name, &values, base),
-                ));
-                continue;
-            }
-            let mut text = format!("extern {ty} {name}{suffix}; /* address: 0x{base:x} */");
-            if let Some((symbol, addend)) = self.base.bindings.get(&base) {
-                text.push_str(&format!(
-                    "\n/* Initial pointer: {symbol}, byte addend {addend}. */"
-                ));
-            }
-            declarations.push(Definition::object(None, text));
-        }
-        (declarations, Accesses(replacements))
-    }
-}
-
-/// How a view reads under the declaration of its datum.
-struct Written {
-    pointer: String,
-    value: String,
-}
-
-pub(super) struct Accesses(FxHashMap<String, Written>);
-
-impl Accesses {
-    pub(super) fn written(&self, code: &str) -> String {
-        let mut parts = code.split(OPEN);
-        let mut output = parts.next().unwrap_or("").to_owned();
-        for part in parts {
-            let Some((name, rest)) = part.split_once(CLOSE) else {
-                output.push_str(part);
-                continue;
-            };
-            let Written { pointer, value } = &self.0[name];
-            if output.ends_with('*') {
-                output.pop();
-                output.push_str(value);
-            } else {
-                output.push_str(pointer);
-            }
-            output.push_str(rest);
-        }
-        output
     }
 }
 
@@ -778,9 +607,14 @@ fn view_pointer(pointer: &str, storage_type: &str, view_type: &str, offset: u64)
 mod tests {
     use super::*;
 
-    fn texts(declarations: Vec<Definition>) -> String {
-        let all: super::super::unit::Definitions = declarations.into_iter().collect();
-        all.texts()
+    /// What declares the data `code` uses, and `code` with it written.
+    fn declared(globals: &Globals<'_>, code: &str) -> (String, String) {
+        let uses = globals.uses(code);
+        let shared = Shared::of([(&uses, code)].into_iter());
+        let written = shared.written(&uses, code);
+        let declarations: super::super::unit::Definitions =
+            shared.into_declarations().into_iter().collect();
+        (declarations.texts(), written)
     }
 
     #[test]
@@ -818,10 +652,7 @@ mod tests {
         let adjacent = globals.pointer(0x1001, View::Unsigned(1));
         assert_eq!(wide, globals.pointer(0x1000, View::Unsigned(8)));
         let body = format!("*{wide}; *{byte}; *{float}; *{adjacent};");
-        let mut code = body.clone();
-        let (declarations, accesses) = globals.finish(&body);
-        let declarations = texts(declarations);
-        code = accesses.written(&code);
+        let (declarations, code) = declared(&globals, &body);
         assert_eq!(declarations.matches("extern ").count(), 1);
         assert!(declarations.contains("extern uint64_t value; /* address: 0x1000 */"));
         assert!(code.contains("value;"), "{code}");
@@ -848,7 +679,7 @@ mod tests {
             .insert(0x1000, CType::Array(Box::new(handler)));
         assert_eq!(globals.object_pointer(0x1000).as_deref(), Some("handlers"));
         assert_eq!(
-            texts(globals.object_declarations("handlers[1](2)")),
+            declared(&globals, "handlers[1](2)").0,
             "extern int (*handlers[])(int); /* address: 0x1000 */\n"
         );
     }
@@ -889,8 +720,8 @@ mod tests {
             globals.pointer(0x60, View::Unsigned(4)),
             placeholder("data_uint32_t")
         );
-        assert!(globals.finish("value_10_u32_20").0.is_empty());
-        assert_eq!(globals.finish(&view).0.len(), 1);
+        assert!(declared(&globals, "value_10_u32_20").0.is_empty());
+        assert_eq!(declared(&globals, &view).0.matches("extern ").count(), 1);
     }
 
     #[test]
@@ -904,10 +735,7 @@ mod tests {
         let wide = globals.pointer(0x1000, View::Unsigned(8));
         let literals = "puts(\"*(&value) λ\"); /* *(&value_f32) */";
         let body = format!("*{float}; *{wide}; {literals}");
-        let mut code = body.clone();
-        let (declarations, accesses) = globals.finish(&body);
-        let declarations = texts(declarations);
-        code = accesses.written(&code);
+        let (declarations, code) = declared(&globals, &body);
         assert!(
             declarations.contains("extern uint64_t value;"),
             "{declarations}"

@@ -1,15 +1,16 @@
 use super::ScannedInteger;
 use super::{Evaluation, Failure, State, Term};
 use crate::emulation::AntiAnalysisOptions;
+use crate::eval::access::{self, Registers};
 use crate::eval::cxx::{self, Call};
-use crate::eval::domain::{Domain, Token};
+use crate::eval::domain::{Domain, Token, Values};
 use crate::eval::library::process::Process;
 use crate::eval::library::{self, Hook};
 use crate::eval::stdio::Files;
 use crate::symbolic::invalid;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use vlk_ir::ir::{BinOp, Cond, Expr, semantics};
+use vlk_ir::ir::{BinOp, Cond, Expr, MachineInstruction, RegRef, semantics};
 use vlk_loader::loader::Image;
 use vlk_smt::smt;
 use vlk_types::types::Convention;
@@ -74,42 +75,20 @@ impl State {
         )
     }
 
-    pub(super) fn exchange(
+    pub(super) fn access(
         &mut self,
         binary: &dyn crate::emulation::Executable,
-        op: vlk_ir::ir::AtomicOp,
-        width: u8,
-        args: &[Term],
-        parts: usize,
-    ) -> Evaluation<Vec<Term>> {
+        instruction: &MachineInstruction,
+        inputs: &[Expr],
+        outputs: &[RegRef],
+    ) -> Evaluation<bool> {
         let convention = self.convention;
         let mut domain = Adapter {
             state: self,
             binary,
             convention,
         };
-        crate::eval::atomics::execute(&mut domain, op, width, args, parts)
-    }
-
-    /// Loads the lanes a mask selects, or stores them and gives nothing.
-    pub(super) fn lanes(
-        &mut self,
-        binary: &dyn crate::emulation::Executable,
-        stores: bool,
-        shape: (u8, u8),
-        args: &[Term],
-    ) -> Evaluation<Vec<Term>> {
-        let convention = self.convention;
-        let mut domain = Adapter {
-            state: self,
-            binary,
-            convention,
-        };
-        if stores {
-            crate::eval::lanes::store(&mut domain, shape, args)?;
-            return Ok(Vec::new());
-        }
-        crate::eval::lanes::load(&mut domain, shape, args)
+        access::execute(&mut domain, instruction, inputs, outputs)
     }
 
     /// The result of an allocation function: no block of more than half the
@@ -162,32 +141,12 @@ fn operation(op: BinOp) -> &'static str {
     }
 }
 
-impl Domain for Adapter<'_, '_> {
+impl Values for Adapter<'_, '_> {
     type Value = Term;
-    type Byte = Term;
     type Error = Failure;
 
-    fn error(&self, message: &str) -> Failure {
+    fn invalid(message: &'static str) -> Failure {
         invalid(message).into()
-    }
-    fn image(&self) -> &Image {
-        self.binary.image()
-    }
-    fn bound(&self) -> usize {
-        self.state.model_bound()
-    }
-    fn largest(&self) -> u64 {
-        1 << 16
-    }
-    fn tick(&mut self) -> Evaluation<()> {
-        self.state.tick()
-    }
-
-    fn stored(value: Term) -> Term {
-        value
-    }
-    fn loaded(byte: Term) -> Term {
-        byte
     }
     fn constant(&self, value: u64) -> Term {
         Term::constant(value)
@@ -249,6 +208,63 @@ impl Domain for Adapter<'_, '_> {
             }
         }
     }
+    fn load(&mut self, address: u64, width: u8) -> Evaluation<Term> {
+        let value = self.state.eval(
+            self.binary,
+            &Expr::Load {
+                addr: Box::new(Expr::number(address)),
+                width,
+                signed: false,
+            },
+        )?;
+        self.state.require_defined(&value, u32::from(width) * 8)?;
+        Ok(value)
+    }
+    fn store(&mut self, address: u64, value: &Term, width: u8) -> Evaluation<()> {
+        Ok(self
+            .state
+            .store(self.binary.image(), address, value, width)?)
+    }
+}
+
+impl Registers for Adapter<'_, '_> {
+    fn operand(&mut self, operand: &Expr, bits: u32) -> Evaluation<Term> {
+        let value = self.state.eval(self.binary, operand)?;
+        self.state.require_defined(&value, bits)?;
+        Ok(value)
+    }
+    fn assign(&mut self, register: RegRef, value: Term) -> Evaluation<()> {
+        let value = self.state.low(&value, u32::from(register.width))?;
+        self.state.registers.insert(register.index, value);
+        Ok(())
+    }
+}
+
+impl Domain for Adapter<'_, '_> {
+    type Byte = Term;
+
+    fn error(&self, message: &str) -> Failure {
+        invalid(message).into()
+    }
+    fn image(&self) -> &Image {
+        self.binary.image()
+    }
+    fn bound(&self) -> usize {
+        self.state.model_bound()
+    }
+    fn largest(&self) -> u64 {
+        1 << 16
+    }
+    fn tick(&mut self) -> Evaluation<()> {
+        self.state.tick()
+    }
+
+    fn stored(value: Term) -> Term {
+        value
+    }
+    fn loaded(byte: Term) -> Term {
+        byte
+    }
 
     fn parameter(&mut self, index: usize, bits: u32) -> Evaluation<Term> {
         let value = self.state.argument(self.binary, self.convention, index)?;
@@ -273,23 +289,6 @@ impl Domain for Adapter<'_, '_> {
     }
     fn write(&mut self, address: u64, bytes: &[Term]) -> Evaluation<()> {
         Ok(self.state.write_memory(self.binary, address, bytes)?)
-    }
-    fn load(&mut self, address: u64, width: u8) -> Evaluation<Term> {
-        let value = self.state.eval(
-            self.binary,
-            &Expr::Load {
-                addr: Box::new(Expr::number(address)),
-                width,
-                signed: false,
-            },
-        )?;
-        self.state.require_defined(&value, u32::from(width) * 8)?;
-        Ok(value)
-    }
-    fn store(&mut self, address: u64, value: &Term, width: u8) -> Evaluation<()> {
-        Ok(self
-            .state
-            .store(self.binary.image(), address, value, width)?)
     }
     fn relocate(&mut self, address: u64, value: u64) -> Evaluation<()> {
         let image = self.binary.image();

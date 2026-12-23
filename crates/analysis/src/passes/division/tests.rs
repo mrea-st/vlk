@@ -685,6 +685,50 @@ fn a_dividend_written_over_is_kept() {
 }
 
 #[test]
+fn a_dividend_is_taken_from_what_is_set_on_every_way_to_the_division() {
+    let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
+    let low = || by(BinOp::And, Expr::reg(0, 64), 0xffff_ffff);
+    let quotient = || {
+        vec![
+            assign(1, 64, by(BinOp::Mul, low(), 0xaaaa_aaab)),
+            assign(0, 64, Expr::number(9)),
+            assign(1, 64, by(BinOp::Shr, Expr::reg(1, 64), 33)),
+        ]
+    };
+    // The other way holds the dividend in a register or only computes it.
+    for other in [
+        assign(1, 64, low()),
+        assign(1, 64, by(BinOp::Add, low(), 1)),
+    ] {
+        let mut ir = returned(Vec::new(), Expr::reg(1, 64));
+        let exit = std::mem::take(&mut ir.blocks[0].stmts);
+        ir.blocks = vec![
+            block(
+                0,
+                vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 8)],
+            ),
+            block(4, [quotient(), vec![Stmt::branch(12)]].concat()),
+            block(8, vec![other]),
+            block(12, exit),
+        ];
+        let before = ir.clone();
+        recover_divisions(&mut ir);
+        assert!(ir.render().contains("/ #0x3"), "{}", ir.render());
+        // What runs on the way through the division.
+        let way = |ir: &FunctionIr| {
+            let stmts = [0, 1, 3].iter().flat_map(|block| &ir.blocks[*block].stmts);
+            let kept =
+                |stmt: &&Stmt| matches!(stmt.kind, StmtKind::Assign { .. } | StmtKind::Ret { .. });
+            FunctionIr::single_block(Isa::AArch64, stmts.filter(kept).cloned().collect())
+        };
+        let (before, after) = (way(&before), way(&ir));
+        for x in dividends(32, 3) {
+            assert_eq!(run(&after, x), run(&before, x), "{x:#x}\n{}", ir.render());
+        }
+    }
+}
+
+#[test]
 fn a_multiplier_set_before_a_loop_is_known_in_it() {
     let block = |start, stmts| vlk_ir::ir::Block { start, stmts };
     let mut ir = returned(Vec::new(), Expr::reg(1, 64));

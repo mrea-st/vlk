@@ -1,3 +1,4 @@
+use super::function::mentioned_names;
 use vlk_ir::ir::{Call, FunctionIr, StmtKind};
 
 /// The parameter and result types the symbols give the functions `ir`
@@ -38,8 +39,17 @@ pub(super) fn prototypes(
     prototypes
 }
 
+/// Whether `text` has the name of a variable, `name`, or a path from one.
 pub(crate) fn mentions(text: &str, name: &str) -> bool {
     WordSearch::new(name).contains(text)
+        && (!is_identifier(name) || mentioned_names(text).any(|mentioned| mentioned == name))
+}
+
+fn is_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 /// A whole-word search whose substring finder can be reused across lines.
@@ -71,7 +81,7 @@ impl<'a> WordSearch<'a> {
     }
 }
 
-/// Whole words borrowed from a rendered body, including comments and literals.
+/// The names in a rendered body, without members and the words of literals.
 pub(super) struct Mentions<'a> {
     text: &'a str,
     words: rustc_hash::FxHashSet<&'a str>,
@@ -79,18 +89,12 @@ pub(super) struct Mentions<'a> {
 
 impl<'a> Mentions<'a> {
     pub(super) fn new(text: &'a str) -> Self {
-        let words = text
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .collect();
+        let words = mentioned_names(text).collect();
         Self { text, words }
     }
 
     pub(super) fn contains(&self, name: &str) -> bool {
-        if !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        {
+        if is_identifier(name) {
             self.words.contains(name)
         } else {
             mentions(self.text, name)

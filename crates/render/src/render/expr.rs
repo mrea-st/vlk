@@ -15,8 +15,7 @@ pub(crate) use memo::Memo;
 pub(super) use memory::byte_pointer;
 pub(super) use memory::local_offset_integer;
 pub(crate) use memory::local_plus_offset;
-pub(super) use memory::reinterpreted;
-pub(super) use memory::{as_pointer, copy_address, unmasked_object_address};
+pub(super) use memory::{as_pointer, copy_address, lvalue, unmasked_object_address};
 use memory::{byte_sum, load};
 pub(super) use operation::bits_to_float;
 pub(in crate::render) use operation::float_argument;
@@ -33,6 +32,7 @@ use rustc_hash::FxHashMap;
 use crate::render::int::{
     ALL, Form, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
 };
+use vlk_analysis::passes::frame_slots::frame_slot;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Cond, Expr, reg_name};
 use vlk_types::types::sanitize;
@@ -341,11 +341,6 @@ fn cast_operand(value: &Expr, ctx: &Ctx<'_>) -> String {
     }
 }
 
-/// The memory of type `ty` at `value`.
-pub(crate) fn dereferenced(ty: impl std::fmt::Display, value: &Expr, ctx: &Ctx<'_>) -> String {
-    format!("*{}", pointer_cast(ty, value, ctx))
-}
-
 /// `value`, the address of a structure's member, as bytes from the
 /// structure's pointer: `(uint8_t *)p + 0x1c`.
 pub(crate) fn member_bytes(value: &Expr, ctx: &Ctx<'_>) -> Option<String> {
@@ -433,10 +428,9 @@ fn print_in(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printe
 }
 
 fn print_anew(expr: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Printed {
-    if let Some((_, text)) = ctx
-        .frame_addresses
-        .iter()
-        .find(|(address, _)| address == expr)
+    if !ctx.frame_addresses.is_empty()
+        && let Some(offset) = frame_slot(expr, 0, vlk_arch::arch::stack_pointer(ctx.isa))
+        && let Some(text) = ctx.frame_addresses.get(&offset)
     {
         return fit(
             Printed::pointer(text.clone(), 13, None).address_integer(),

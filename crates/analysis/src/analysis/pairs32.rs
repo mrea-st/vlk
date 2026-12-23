@@ -385,7 +385,7 @@ fn narrow_parameter_loads(ir: &mut FunctionIr) {
         let Some((bits, false)) = param.ty.integer() else {
             return;
         };
-        if !matches!(bits, 8 | 16) || *mask != (1u64 << bits) - 1 {
+        if !matches!(bits, 8 | 16) || *mask != vlk_ir::ir::semantics::mask(bits) {
             return;
         }
         // The ABI allocates a readable word here. Only the declared value's bytes survive

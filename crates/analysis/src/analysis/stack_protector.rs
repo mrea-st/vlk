@@ -32,6 +32,7 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         }
         _ => false,
     };
+    let before = vlk_ir::ir::cfg::Cfg::of(ir);
     let mut guarded: Vec<(Expr, Expr)> = Vec::new();
     for index in 0..ir.blocks.len() {
         let next = ir.blocks.get(index + 1).map(|block| block.start);
@@ -79,20 +80,5 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
             }))
         });
     }
-    loop {
-        let reached: FxHashSet<usize> = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks)
-            .successors
-            .into_iter()
-            .flatten()
-            .collect();
-        let before = ir.blocks.len();
-        let mut position = 0;
-        ir.blocks.retain(|block| {
-            position += 1;
-            position == 1 || reached.contains(&(position - 1)) || !failing.contains(&block.start)
-        });
-        if ir.blocks.len() == before {
-            break;
-        }
-    }
+    super::dead_code::drop_folded_away(ir, &before);
 }

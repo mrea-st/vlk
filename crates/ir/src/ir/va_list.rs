@@ -409,8 +409,8 @@ pub fn is_list_access(stmt: &Stmt) -> bool {
     )
 }
 
-/// The plain statements `stmt` stands for, when it is `va_start` or
-/// `va_arg`.
+/// The plain statements `stmt` stands for, when it is `va_start`, `va_arg` or
+/// [`MachineInstruction::Kept`], which stands for none.
 #[must_use]
 pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
     let Stmt {
@@ -430,6 +430,7 @@ pub fn expansion(stmt: &Stmt, big_endian: bool) -> Option<Vec<Stmt>> {
         MachineInstruction::VaArg(arg) => {
             Some(arg.expand(inputs.first()?, *outputs.first()?, big_endian, *at))
         }
+        MachineInstruction::Kept { .. } => Some(Vec::new()),
         _ => None,
     }
 }

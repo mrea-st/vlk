@@ -1,5 +1,6 @@
 use super::*;
-use vlk_ir::ir::{RegRef, Stmt, VARIABLE_BASE};
+use crate::testing::assign;
+use vlk_ir::ir::{Stmt, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 const V1: u16 = VARIABLE_BASE + 1;
@@ -9,10 +10,6 @@ fn function(stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
     ir.ret_type = CType::I32;
     ir
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn narrow(ir: &FunctionIr) -> FxHashMap<u16, Narrow> {

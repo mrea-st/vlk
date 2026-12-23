@@ -61,11 +61,7 @@ fn printed_branches_reach_code_after_many_instructions() {
         );
         let mut ir = synthetic_ir(
             name,
-            vec![Param {
-                index,
-                name: "input".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(index, "input", CType::U64)],
             CType::U64,
             Vec::new(),
         );

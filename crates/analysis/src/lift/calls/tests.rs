@@ -1,9 +1,10 @@
 use super::{Calls, bare};
 use crate::lift::call_through_as;
 use crate::lift::constants::{Known, Rules};
+use crate::testing::assign;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Call, Expr, RegRef, Stmt, StmtKind, Table};
+use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind, Table};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Arguments, Further, Program, Source, Summary};
 use vlk_types::types::{CType, CallKind, Convention, Registers};
@@ -45,10 +46,6 @@ fn further(convention: Convention, named: usize, floats: bool) -> Summary {
         }),
         ..Arguments::leading(convention, named, 0)
     })
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn returns() -> Stmt {

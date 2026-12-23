@@ -42,7 +42,9 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) frame_origins: FxHashMap<u16, i64>,
     /// Variables declared `uintptr_t` though they hold 32-bit addresses.
     pub(in crate::render) address_locals: rustc_hash::FxHashSet<u16>,
-    pub(in crate::render) frame_addresses: Vec<(Expr, String)>,
+    /// The addresses past the stack pointer that name no storage of the frame as C
+    /// declares it, by their distance from it.
+    pub(in crate::render) frame_addresses: FxHashMap<i64, String>,
     pub(in crate::render) local_aggregates: FxHashMap<i64, super::super::aggregates::Aggregate>,
     /// Parameters wider than 32 bits: masking one is a real truncation.
     pub(in crate::render) wide_parameters: rustc_hash::FxHashSet<u16>,
@@ -97,6 +99,10 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) extended_values: FxHashMap<u16, u16>,
     /// The functions whose address the body takes, to declare ahead of it.
     pub(in crate::render) taken: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    pub(in crate::render) helpers: super::super::helpers::Helpers,
+    /// The structures members were printed of, each with the member's name.
+    pub(in crate::render) members_printed:
+        std::cell::RefCell<rustc_hash::FxHashSet<(String, String)>>,
     pub(in crate::render) memo: Memo,
     /// A call printed where the variable it is assigned to is read.
     pub(in crate::render) fused: std::cell::RefCell<Option<(u16, Printed)>>,

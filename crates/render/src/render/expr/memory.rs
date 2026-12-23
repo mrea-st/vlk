@@ -1,8 +1,7 @@
 use super::{ConstantUse, Ctx, print, print_in, render_expr, type_of};
 use crate::render::globals::View;
 use crate::render::int::{ALL, Form, Int, Printed, Range};
-use crate::render::naming::{array_access, global_access, member_access};
-use crate::render::places::Variable;
+use crate::render::naming::{array_access, global_access, member_access, object_access};
 use vlk_ir::ir::{BinOp, Expr};
 use vlk_types::types::CType;
 
@@ -218,100 +217,159 @@ pub(super) fn load(addr: &Expr, width: u8, signed: bool, ctx: &Ctx<'_>) -> Print
         }
         return value.cast(bits, signed, if signed { 64 } else { ALL });
     }
-    if crate::render::naming::object_access(addr, width, ctx).is_none()
-        && let Some(indexed) = array_access(addr, View::Unsigned(width), ctx)
-    {
-        return extended(indexed, width, signed);
-    }
-    let member = member_access(addr, width, ctx)
-        .filter(|member| member.integer().is_some() || member.ty.is_pointer());
-    if crate::render::naming::object_access(addr, width, ctx)
-        .is_none_or(|member| member.precision().is_some())
-        && let Some(text) = copied_load(addr, width, ctx)
-    {
-        return extended(View::Unsigned(width).printed(text, 12), width, signed);
-    }
-    let mut plain_char = false;
-    let mut memory = None;
-    let (text, declared_signed) = if let Some(member) = member {
-        let strength = if member.text.starts_with('*') { 12 } else { 13 };
-        if let CType::Pointer(target) = member.ty {
-            return Printed::pointer(member.text, strength, Some(*target));
-        }
-        plain_char = member.plain_char();
-        let (_, declared_signed) = member.integer().expect("an integer member");
-        (member.text, declared_signed)
-    } else if let Some(indexed) = array_access(addr, View::Unsigned(width), ctx) {
-        return extended(indexed, width, signed);
-    } else {
-        match ctx.variable_at(addr) {
-            Some(variable) => match variable.member(width) {
-                Some(member)
-                    if let Some(target) = member.target()
-                        && width == vlk_arch::arch::pointer_bytes(ctx.isa) =>
-                {
-                    return Printed::pointer(member.name.clone(), 13, Some(target.clone()));
-                }
-                Some(member) if member.precision().is_none() => {
-                    (member.name.clone(), member.signed())
-                }
-                _ => (reinterpreted(variable, width, signed), signed),
-            },
-            None => match global_access(addr, width, ctx) {
-                Some(name) => {
-                    return extended(View::Unsigned(width).printed(name, 12), width, signed);
-                }
-                None => {
-                    let ty = type_of(width, signed);
-                    // Already a byte pointer.
-                    if ty == "uint8_t"
-                        && local_offset_integer(addr, ctx).is_none()
-                        && let Some(bytes) = local_plus_offset(addr, ctx)
-                    {
-                        (format!("*({bytes})"), signed)
-                    } else {
-                        let operand = match local_offset_integer(addr, ctx)
-                            .or_else(|| local_plus_offset(addr, ctx))
-                        {
-                            Some(address) => format!("({address})"),
-                            None => super::cast_operand(addr, ctx),
-                        };
-                        let text = format!("*({ty} *){operand}");
-                        memory = Some(operand);
-                        (text, signed)
-                    }
-                }
-            },
-        }
-    };
     let bits = u32::from(width) * 8;
-    // A `char` extends with a sign on some platforms and not on others:
-    // only its own bits are known.
-    if width == 1 && (plain_char || crate::render::naming::plain_char_access(addr, ctx)) {
-        return Printed::new(text, Int::INT, bits, 13).ranging(Range::Signed(bits + 1));
-    }
-    let exact = match (declared_signed, signed) {
-        (true, true) => 64,
-        (false, false) => ALL,
-        _ => bits,
+    let printed = |text: String, strength: u8, declared_signed: bool, form: Form| {
+        let exact = match (declared_signed, signed) {
+            (true, true) => 64,
+            (false, false) => ALL,
+            _ => bits,
+        };
+        Printed {
+            form,
+            ..Printed::new(text, Int::promoted(bits, declared_signed), exact, strength)
+        }
+        .ranging(if declared_signed {
+            Range::Signed(bits)
+        } else {
+            Range::Unsigned(bits)
+        })
     };
-    Printed {
-        form: memory.map_or(Form::Plain, Form::Memory),
-        ..Printed::new(text, Int::promoted(bits, declared_signed), exact, 13)
+    let wanted = CType::int(width, signed);
+    let Some(place) = lvalue(addr, &wanted, ctx) else {
+        let bytes = copied_load(addr, width, ctx).expect("a load of bytes has an address");
+        return printed(bytes, 12, false, Form::Plain);
+    };
+    let strength = place.strength;
+    match &place.ty {
+        CType::Pointer(target) => {
+            Printed::pointer(place.text, strength, Some(target.as_ref().clone()))
+        }
+        ty if width == 1
+            && (ty.is_plain_char() || crate::render::naming::plain_char_access(addr, ctx)) =>
+        {
+            // A `char` extends with a sign on some platforms and not on others: only its
+            // own bits are known.
+            Printed::new(place.text, Int::INT, bits, strength).ranging(Range::Signed(bits + 1))
+        }
+        ty if ty.precision().is_some() => {
+            printed(place.seen_as(&wanted, addr, ctx), 12, signed, Form::Plain)
+        }
+        ty => {
+            let declared_signed = ty.integer().is_some_and(|(_, signed)| signed);
+            let form = place.pointer.map_or(Form::Plain, Form::Memory);
+            printed(place.text, strength, declared_signed, form)
+        }
     }
-    .ranging(if declared_signed {
-        Range::Signed(bits)
-    } else {
-        Range::Unsigned(bits)
-    })
 }
 
-/// An unsigned load as the machine extends it.
-fn extended(value: Printed, width: u8, signed: bool) -> Printed {
-    if signed {
-        value.cast(u32::from(width) * 8, true, 64)
-    } else {
-        value
+/// What C names the memory of an access by.
+pub(in crate::render) struct Lvalue {
+    pub(in crate::render) text: String,
+    pub(in crate::render) ty: CType,
+    pub(super) strength: u8,
+    /// Whether it is a variable of the function or part of one.
+    pub(in crate::render) variable: bool,
+    /// The pointer it is read through, where nothing names it.
+    pointer: Option<String>,
+}
+
+impl Lvalue {
+    fn of(text: String, ty: CType) -> Self {
+        Self {
+            strength: if text.starts_with('*') { 12 } else { 13 },
+            text,
+            ty,
+            variable: false,
+            pointer: None,
+        }
+    }
+
+    /// The memory, which is at `addr`, as an object of type `ty`.
+    pub(in crate::render) fn seen_as(&self, ty: &CType, addr: &Expr, ctx: &Ctx<'_>) -> String {
+        if self.variable {
+            format!("*({ty} *)&{}", self.text)
+        } else {
+            through(addr, ty, ctx).text
+        }
+    }
+}
+
+/// What the memory at `addr` is named by, for an access of type `wanted`: an object
+/// declared there, of whatever type, or else memory of that type. `None` where C has only
+/// the address of the bytes, to copy them.
+pub(in crate::render) fn lvalue(addr: &Expr, wanted: &CType, ctx: &Ctx<'_>) -> Option<Lvalue> {
+    let precision = wanted.precision();
+    let width = match precision {
+        Some(precision) => precision.bits() / 8,
+        None => wanted.integer().map_or(8, |(bits, _)| (bits / 8) as u8),
+    };
+    let object = object_access(addr, width, ctx).filter(|object| {
+        object
+            .precision()
+            .is_none_or(|held| precision == Some(held))
+    });
+    if let Some(object) = object {
+        return Some(Lvalue::of(object.text, object.ty));
+    }
+    if copy_address(addr, width, ctx).is_some() {
+        return None;
+    }
+    let (view, seen) = match precision {
+        Some(precision) => (View::Float(precision), wanted.clone()),
+        None => (View::Unsigned(width), CType::int(width, false)),
+    };
+    if let Some(element) = array_access(addr, view, ctx) {
+        return Some(Lvalue::of(element.text, seen));
+    }
+    let member = member_access(addr, width, ctx).filter(|member| {
+        member.ty.is_pointer() || member.integer().is_some() || member.precision().is_some()
+    });
+    if let Some(member) = member {
+        let held = member.ty.precision();
+        return Some(
+            if precision.is_none() || held == precision || !member.text.starts_with('*') {
+                Lvalue::of(member.text, member.ty)
+            } else {
+                through(addr, wanted, ctx)
+            },
+        );
+    }
+    if let Some(variable) = ctx.variable_at(addr) {
+        return Some(match variable.member(width) {
+            Some(member) => Lvalue {
+                variable: true,
+                ..Lvalue::of(member.name.clone(), member.ty.clone())
+            },
+            None => Lvalue::of(format!("*({wanted} *)&{}", variable.name), wanted.clone()),
+        });
+    }
+    if let Some(text) = global_access(addr, view, ctx) {
+        return Some(Lvalue {
+            strength: 12,
+            ..Lvalue::of(text, seen)
+        });
+    }
+    Some(through(addr, wanted, ctx))
+}
+
+/// The memory of type `ty` at `addr`, which nothing names.
+fn through(addr: &Expr, ty: &CType, ctx: &Ctx<'_>) -> Lvalue {
+    let offset = local_offset_integer(addr, ctx);
+    let bytes = local_plus_offset(addr, ctx);
+    // Already a byte pointer.
+    if *ty == CType::int(1, false)
+        && offset.is_none()
+        && let Some(bytes) = &bytes
+    {
+        return Lvalue::of(format!("*({bytes})"), ty.clone());
+    }
+    let operand = match offset.or(bytes) {
+        Some(address) => format!("({address})"),
+        None => super::cast_operand(addr, ctx),
+    };
+    Lvalue {
+        pointer: Some(operand.clone()),
+        ..Lvalue::of(format!("*({ty} *){operand}"), ty.clone())
     }
 }
 
@@ -356,9 +414,4 @@ pub(in crate::render) fn local_offset_integer(value: &Expr, ctx: &Ctx<'_>) -> Op
             .within(super::binding(BinOp::Add), true)
             .text
     ))
-}
-
-/// The first `width` bytes of a variable as an integer of that width.
-pub(in crate::render) fn reinterpreted(variable: &Variable, width: u8, signed: bool) -> String {
-    format!("*({} *)&{}", type_of(width, signed), variable.name)
 }

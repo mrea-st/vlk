@@ -1,4 +1,5 @@
 use vlk_ir::ir::cfg::{Cfg, Place, unneeded};
+use vlk_ir::ir::visit::{faults, reads_memory};
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind};
 
 use crate::passes::frame::reads_outside_frame;
@@ -19,6 +20,33 @@ fn dce_unchecked(ir: &mut FunctionIr) {
         _ => reads_state(stmt),
     });
     remove(ir, |place| dropped.contains(&place));
+}
+
+/// Drops each branch whose two ways come to the same place with nothing on them.
+pub fn drop_idle_branches(ir: &mut FunctionIr) {
+    crate::passes::checked("passes::dce::drop_idle_branches", ir, |ir| {
+        for block in 0..ir.blocks.len() {
+            let Some(Stmt {
+                kind: StmtKind::Brif {
+                    lhs, rhs, target, ..
+                },
+                ..
+            }) = ir.blocks[block].stmts.last()
+            else {
+                continue;
+            };
+            let next = ir.blocks[block + 1..]
+                .iter()
+                .find(|next| next.start == *target || !next.stmts.is_empty());
+            if next.is_some_and(|next| next.start == *target)
+                && ![lhs, rhs]
+                    .into_iter()
+                    .any(|side| reads_memory(side) || faults(side))
+            {
+                ir.blocks[block].stmts.pop();
+            }
+        }
+    });
 }
 
 /// Drops the statements at the places `dropped` takes.

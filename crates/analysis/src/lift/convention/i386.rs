@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -176,6 +176,8 @@ struct State {
     frame: Option<i32>,
     /// The same as `held` for the words of the frame.
     slots: BTreeMap<i32, u16>,
+    /// The places in the frame whose address the code took: a call may write there.
+    pointed: BTreeSet<i32>,
 }
 
 impl State {
@@ -188,6 +190,7 @@ impl State {
             stack: Some(0),
             frame: None,
             slots: BTreeMap::new(),
+            pointed: BTreeSet::new(),
         }
     }
 
@@ -211,6 +214,7 @@ impl State {
             stack: self.stack.filter(|_| self.stack == other.stack),
             frame: self.frame.filter(|_| self.frame == other.frame),
             slots,
+            pointed: &self.pointed | &other.pointed,
         }
     }
 
@@ -234,7 +238,19 @@ impl State {
         self.stack = to;
         if let Some(to) = to {
             self.slots.retain(|at, _| *at >= to);
+            self.pointed.retain(|at| *at >= to);
         }
+    }
+
+    /// Forgets the values in the slots a call may have written through their addresses.
+    fn call(&mut self) {
+        let pointed = &self.pointed;
+        self.slots.retain(|slot, _| {
+            pointed
+                .range(*slot..slot.saturating_add(4))
+                .next()
+                .is_none()
+        });
     }
 }
 
@@ -266,6 +282,7 @@ impl Flow {
         match (mnemonic, register(0), register(1)) {
             (Mnemonic::Push, Some(ESP), _) => {
                 self.passed |= state.stored();
+                state.pointed.extend(state.stack);
                 state.move_stack(stack(state, -4));
                 return;
             }
@@ -359,26 +376,41 @@ impl Flow {
             Mnemonic::Cmp | Mnemonic::Test => false,
             _ => addresses(1) || addresses(0) && !access.writes(ESP) && !access.writes(EBP),
         };
+        // Where the address in the stack or the frame pointer, or made from it, points.
+        let address = |base, by: i32| {
+            match number(base) {
+                Some(ESP) => state.stack,
+                Some(EBP) => state.frame,
+                _ => None,
+            }
+            .map(|at| at.wrapping_add(by))
+        };
+        let effective = (instruction.memory_index() == Register::None)
+            .then(|| {
+                address(
+                    instruction.memory_base(),
+                    instruction.memory_displacement32() as i32,
+                )
+            })
+            .flatten();
         if taken {
             self.passed |= state.stored();
+            let pointed = match mnemonic {
+                Mnemonic::Lea => effective,
+                Mnemonic::Mov => address(instruction.op1_register(), 0),
+                _ => None,
+            };
+            state.pointed.extend(pointed);
         }
         for (number, positions) in &access.writes {
             state.held[*number] &= !positions;
         }
         match mnemonic {
             Mnemonic::Lea if matches!(register(0), Some(ESP | EBP)) => {
-                let base = match number(instruction.memory_base()) {
-                    Some(ESP) => state.stack,
-                    Some(EBP) => state.frame,
-                    _ => None,
-                };
-                let at = base
-                    .filter(|_| instruction.memory_index() == Register::None)
-                    .map(|at| at.wrapping_add(instruction.memory_displacement32() as i32));
                 if register(0) == Some(ESP) {
-                    self.leave_stack(state, at);
+                    self.leave_stack(state, effective);
                 } else {
-                    state.frame = at;
+                    state.frame = effective;
                 }
             }
             _ => {
@@ -432,15 +464,18 @@ impl Flow {
             Some(Place::At(at)) => at,
         };
         let size = memory.memory_size().size().max(1) as i32;
+        // The bytes of the slot that the access reaches.
+        let reached = |slot: i32| {
+            (0..4)
+                .filter(|byte| (at..at.saturating_add(size)).contains(&(slot + byte)))
+                .fold(0, |bytes, byte| bytes | 0x111 << byte)
+        };
         if !matches!(access, OpAccess::Write | OpAccess::CondWrite) {
             for (slot, held) in state
                 .slots
                 .range(at.saturating_sub(3)..at.saturating_add(size))
             {
-                let bytes = (0..4)
-                    .filter(|byte| (at..at.saturating_add(size)).contains(&(slot + byte)))
-                    .fold(0, |bytes, byte| bytes | 0x111 << byte);
-                self.reads |= held & bytes;
+                self.reads |= held & reached(*slot);
             }
             for word in (at.max(4) - 4) / 4..(at.saturating_add(size) - 1).div_euclid(4) {
                 if word < 64 {
@@ -449,9 +484,10 @@ impl Flow {
             }
         }
         if matches!(access, OpAccess::Write | OpAccess::ReadWrite) {
-            state
-                .slots
-                .retain(|slot, _| *slot < at || slot + 4 > at.saturating_add(size));
+            state.slots.retain(|slot, held| {
+                *held &= !reached(*slot);
+                *held != 0
+            });
         }
     }
 }
@@ -676,6 +712,7 @@ fn flow_in(
                 };
                 state.held[..3].fill(0);
                 state.unread = 0;
+                state.call();
                 // The caller removes them itself where nothing tells otherwise.
                 let removed = i32::from(called.removed.unwrap_or(0));
                 let to = state.stack.map(|at| at.wrapping_add(removed));

@@ -299,7 +299,12 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
         Op::LoadMultiple => memory_text(instruction, "lmw"),
         Op::StoreMultiple => memory_text(instruction, "stmw"),
         Op::LoadReserved { bytes } => {
-            let name = if bytes == 4 { "lwarx" } else { "ldarx" };
+            let name = match bytes {
+                1 => "lbarx",
+                2 => "lharx",
+                4 => "lwarx",
+                _ => "ldarx",
+            };
             if instruction.record() {
                 format!("{name} {rt}, {ra}, {rb}, 1")
             } else {
@@ -307,7 +312,12 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
             }
         }
         Op::StoreConditional { bytes } => {
-            let name = if bytes == 4 { "stwcx." } else { "stdcx." };
+            let name = match bytes {
+                1 => "stbcx.",
+                2 => "sthcx.",
+                4 => "stwcx.",
+                _ => "stdcx.",
+            };
             format!("{name} {rt}, {ra}, {rb}")
         }
         Op::FloatLoad { double, .. } => {

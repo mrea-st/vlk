@@ -1,10 +1,6 @@
 use super::*;
 use vlk::ir::{CallOutput, RegRef, VARIABLE_BASE};
 
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
-
 #[test]
 fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
     let (source, saved) = (VARIABLE_BASE, VARIABLE_BASE + 1);
@@ -18,21 +14,14 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
         let mut ir = synthetic_ir(
             name,
             vec![
-                Param {
-                    index: 7,
-                    name: "input".into(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 6,
-                    name: "flag".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "input", CType::U64),
+                Param::new(6, "flag", CType::U64),
             ],
             CType::U64,
             vec![
                 assign(
                     source,
+                    64,
                     Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
                 ),
                 Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2),
@@ -41,13 +30,14 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
         for start in [1, 2] {
             ir.blocks.push(Block {
                 start,
-                stmts: vec![assign(saved, Expr::reg(source, 64)), Stmt::branch(3)],
+                stmts: vec![assign(saved, 64, Expr::reg(source, 64)), Stmt::branch(3)],
             });
         }
         let mut tail = Vec::new();
         if overwrite {
             tail.push(assign(
                 source,
+                64,
                 Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
             ));
         }
@@ -82,21 +72,13 @@ fn copies_across_branches_preserve_snapshots_and_remove_redundant_names() {
 
 #[test]
 fn incoming_go_parameter_spills_reuse_parameters() {
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(16));
+    let slot = slot(16);
     let result = VARIABLE_BASE;
     let mut ir = synthetic_ir(
         "saved_go_argument",
         vec![
-            Param {
-                index: 0,
-                name: "first".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: 3,
-                name: "second".into(),
-                ty: CType::U64,
-            },
+            Param::new(0, "first", CType::U64),
+            Param::new(3, "second", CType::U64),
         ],
         CType::U64,
         vec![
@@ -108,17 +90,11 @@ fn incoming_go_parameter_spills_reuse_parameters() {
                 vec![
                     CallOutput {
                         register: 0,
-                        dest: RegRef {
-                            index: result,
-                            width: 64,
-                        },
+                        dest: RegRef::new(result, 64),
                     },
                     CallOutput {
                         register: 3,
-                        dest: RegRef {
-                            index: 3,
-                            width: 64,
-                        },
+                        dest: RegRef::new(3, 64),
                     },
                 ],
                 None,
@@ -126,11 +102,7 @@ fn incoming_go_parameter_spills_reuse_parameters() {
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::reg(result, 64),
-                Expr::Load {
-                    addr: Box::new(slot),
-                    width: 8,
-                    signed: false,
-                },
+                Expr::load(slot, 8),
             )),
         ],
     );
@@ -169,21 +141,19 @@ fn copy_chains_keep_values_from_before_source_overwrites() {
     let (source, first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1, VARIABLE_BASE + 2);
     let mut ir = synthetic_ir(
         "copy_chain",
-        vec![Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "input", CType::U64)],
         CType::U64,
         vec![
             assign(
                 source,
+                64,
                 Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(123)),
             ),
-            assign(first, Expr::reg(source, 64)),
-            assign(second, Expr::reg(first, 64)),
+            assign(first, 64, Expr::reg(source, 64)),
+            assign(second, 64, Expr::reg(first, 64)),
             assign(
                 source,
+                64,
                 Expr::bin(BinOp::Add, Expr::reg(source, 64), Expr::number(1)),
             ),
             Stmt::ret(Expr::bin(

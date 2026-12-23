@@ -12,6 +12,7 @@ use crate::analysis::{self, Analysis};
 use crate::deadline::passed;
 use crate::error::{Error, LiftError, Result};
 use crate::program::Program;
+use crate::render::Unit;
 
 type Analyses = FxHashMap<u64, Arc<Result<Analysis, LiftError>>>;
 
@@ -101,7 +102,7 @@ const KEPT_ANALYSES: usize = 256;
 /// to answer what its callers ask of it before then, or after.
 const LIFTS_DROPPED_EVERY: usize = 512;
 
-type Rendered = Result<String>;
+type Rendered = Result<Unit>;
 
 /// The analyses a request made, as made, by address.
 type Made = Vec<(u64, Result<Analysis, LiftError>)>;
@@ -241,13 +242,22 @@ impl Binary {
         addresses: &[u64],
         deadline: Option<Instant>,
     ) -> Result<Vec<Result<String>>> {
-        self.render_batch(addresses, deadline, false)
+        if let [address] = addresses {
+            self.refresh_project(deadline)?;
+            passed(deadline)?;
+            return Ok(vec![self.decompile(*address, deadline)]);
+        }
+        let units = self.render_batch(addresses, deadline, false)?;
+        let codes = crate::parallel::map(&units, |unit| unit.as_ref().ok().map(Unit::code));
+        Ok(std::iter::zip(units, codes)
+            .map(|(unit, code)| unit.map(|_| code.expect("a rendered function has code")))
+            .collect())
     }
 
     /// Renders functions to be printed together as one program: as
     /// `decompile_many` does, except that each call to a function among
     /// `addresses` passes its arguments as that function's definition
-    /// declares its parameters.
+    /// declares its parameters. `render::join` makes the program of them.
     ///
     /// # Panics
     ///
@@ -256,7 +266,7 @@ impl Binary {
         &mut self,
         addresses: &[u64],
         deadline: Option<Instant>,
-    ) -> Result<Vec<Result<String>>> {
+    ) -> Result<Vec<Result<Unit>>> {
         self.render_batch(addresses, deadline, true)
     }
 
@@ -265,14 +275,11 @@ impl Binary {
         addresses: &[u64],
         deadline: Option<Instant>,
         program: bool,
-    ) -> Result<Vec<Result<String>>> {
+    ) -> Result<Vec<Result<Unit>>> {
         self.refresh_project(deadline)?;
         passed(deadline)?;
         if addresses.is_empty() {
             return Ok(Vec::new());
-        }
-        if addresses.len() == 1 && !program {
-            return Ok(vec![self.decompile(addresses[0], deadline)]);
         }
         let overrides = self.declared_signatures(deadline)?;
         self.prepare_summaries(deadline)?;
@@ -671,8 +678,7 @@ impl Binary {
                 &decoded_strings,
                 request.deadline,
             )?
-            .0
-            .code)
+            .0)
     }
 }
 

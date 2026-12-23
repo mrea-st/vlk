@@ -160,7 +160,7 @@ impl Runner<'_> {
         let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         let parent_teb = self.windows_teb();
         let peb = self.machine.load(parent_teb + u64::from(width) * 12, width);
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         let teb = match memory.map_zeroed(0x2000, /* read_only */ false) {
             Ok(teb) => teb,
             Err(error) => return Err(Stop::Error(error)),
@@ -226,7 +226,7 @@ impl Runner<'_> {
         self.windows_state_mut().overwritten.clear();
         self.address = saved_address;
         self.return_cleanup = saved_cleanup;
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         memory.unmap(teb);
         memory.unmap(stack);
         self.machine.memory.retain(|&address, _| {

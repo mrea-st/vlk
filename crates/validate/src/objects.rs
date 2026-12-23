@@ -9,8 +9,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_analysis::passes::frame_objects::FrameObjects;
-use vlk_ir::ir::memory::{FrameAddresses, unwound_frame_addresses};
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind};
+
+use crate::product::frame::{FrameAddresses, unwound_frame_addresses};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {

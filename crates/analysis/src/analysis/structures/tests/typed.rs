@@ -5,45 +5,8 @@ fn at(base: u16, offset: u64) -> Expr {
 }
 
 fn compile_and_run(name: &str, code: &str, main: &str) {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-        .join("target")
-        .join("typed-pointer-tests");
-    std::fs::create_dir_all(&dir).unwrap();
-    let executable = dir.join(name);
-    let mut compiler = Command::new("clang")
-        .args([
-            "-x",
-            "c",
-            "-std=c11",
-            "-fwrapv",
-            "-fno-strict-aliasing",
-            "-O2",
-            "-",
-            "-o",
-        ])
-        .arg(&executable)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    write!(
-        compiler.stdin.take().unwrap(),
-        "#include <stdint.h>\n#include <stddef.h>\n{code}\n{main}"
-    )
-    .unwrap();
-    let output = compiler.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{code}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        Command::new(&executable).status().unwrap().success(),
-        "{code}"
-    );
+    let source = format!("#include <stdint.h>\n#include <stddef.h>\n{code}\n{main}");
+    crate::testing::compile_and_run(name, &source);
 }
 
 #[test]
@@ -498,7 +461,7 @@ fn indirect_accesses_do_not_conflict_with_the_outer_pointer_layout() {
     });
     ir.name = Some("indirect_fields".into());
     ir.ret_type = CType::U64;
-    super::super::recover(&mut ir);
+    super::recover(&mut ir);
     let code = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
     assert_eq!(
         ir.structures[0].fields,
@@ -713,6 +676,36 @@ fn adjusted_pointers_an_instruction_reaches_unknown_bytes_through_keep_casts() {
     recover(&mut ir);
     assert!(ir.structures.is_empty());
     assert_eq!(format!("{:?}", ir.blocks), format!("{before:?}"));
+}
+
+#[test]
+fn an_exclusive_load_reads_a_field_of_its_width() {
+    let copy = VARIABLE_BASE;
+    // Of a pair, no one field is as wide.
+    for pair in [false, true] {
+        let mut ir = pointer_function(vec![
+            assign(copy, at(7, 16)),
+            Stmt::machine(
+                vlk_ir::ir::MachineInstruction::ArmExclusive {
+                    load: true,
+                    width: 8,
+                    pair,
+                    ordered: true,
+                },
+                vec![at(copy, 8)],
+                vec![RegRef {
+                    index: copy + 1,
+                    width: 64,
+                }],
+            ),
+            Stmt::ret(load(at(7, 0), 8, false)),
+        ]);
+        ir.isa = Isa::AArch64;
+        recover(&mut ir);
+        let fields = ir.structures.first().map(|found| found.fields.clone());
+        let expected = vec![(0, CType::U64), (24, CType::U64)];
+        assert_eq!(fields, (!pair).then_some(expected));
+    }
 }
 
 fn indexed(base: u16, index: u16, scale: u64, offset: u64) -> Expr {

@@ -207,28 +207,18 @@ impl Project {
         Ok(())
     }
 
-    pub(crate) fn validate_rendered_names(&self, code: &str) -> Result<()> {
+    pub(crate) fn validate_names(&self, unit: &crate::render::Unit) -> Result<()> {
         for entry in &self.annotations {
             if let Target::Declaration { name } = &entry.target
                 && let Some(tag) = name
                     .strip_prefix("struct ")
                     .or_else(|| name.strip_prefix("enum "))
+                && unit.defines(tag)
             {
-                let prefixes = [
-                    format!("struct {tag} {{"),
-                    format!("union {tag} {{"),
-                    format!("enum {tag} {{"),
-                ];
-                if code.lines().any(|line| {
-                    prefixes
-                        .iter()
-                        .any(|prefix| line.trim_start().starts_with(prefix))
-                }) {
-                    return Err(error(
-                        "name_collision",
-                        format!("declaration tag is already used by generated support code: {tag}"),
-                    ));
-                }
+                return Err(error(
+                    "name_collision",
+                    format!("declaration tag is already used by generated support code: {tag}"),
+                ));
             }
         }
         Ok(())
@@ -267,11 +257,9 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    pub(crate) fn declarations(&self) -> String {
-        if self.types.declarations.is_empty() {
-            return String::new();
-        }
-        crate::render::project_section(&self.types.declarations.join("\n"))
+    pub(crate) fn declarations(&self) -> Option<String> {
+        let declarations = &self.types.declarations;
+        (!declarations.is_empty()).then(|| declarations.join("\n"))
     }
 }
 

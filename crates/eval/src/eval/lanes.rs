@@ -1,11 +1,11 @@
-//! Loads and stores of the lanes a mask selects, for both runs.
+//! Loads and stores of the lanes a mask selects.
 
-use super::domain::Domain;
+use super::domain::Values;
 use vlk_ir::ir::{BinOp, Cond};
 
 /// The place of lane `index` of `bits` in memory at `address`, when bit `index` of `mask`
 /// is set.
-fn selected<D: Domain>(
+fn selected<D: Values>(
     domain: &mut D,
     (address, mask): (&D::Value, &D::Value),
     index: u8,
@@ -27,19 +27,19 @@ fn selected<D: Domain>(
     ))
 }
 
-fn shift<D: Domain>(domain: &D, index: u8, bits: u8) -> D::Value {
+fn shift<D: Values>(domain: &D, index: u8, bits: u8) -> D::Value {
     domain.constant(u64::from(index % (64 / bits)) * u64::from(bits))
 }
 
 /// The slots `lanes` lanes of `bits` fill, those the mask leaves out zero. The inputs are
 /// the address and the mask.
-pub(super) fn load<D: Domain>(
+pub(super) fn load<D: Values>(
     domain: &mut D,
     (lanes, bits): (u8, u8),
     args: &[D::Value],
 ) -> Result<Vec<D::Value>, D::Error> {
     let [address, mask] = args else {
-        return Err(domain.error("invalid operands of a masked load"));
+        return Err(D::invalid("invalid operands of a masked load"));
     };
     let mut slots = Vec::new();
     for index in 0..lanes {
@@ -60,17 +60,17 @@ pub(super) fn load<D: Domain>(
 }
 
 /// Stores the lanes the mask selects. The inputs are the address, the mask and the slots.
-pub(super) fn store<D: Domain>(
+pub(super) fn store<D: Values>(
     domain: &mut D,
     (lanes, bits): (u8, u8),
     args: &[D::Value],
 ) -> Result<(), D::Error> {
     let [address, mask, slots @ ..] = args else {
-        return Err(domain.error("invalid operands of a masked store"));
+        return Err(D::invalid("invalid operands of a masked store"));
     };
     for index in 0..lanes {
         let Some(slot) = slots.get(usize::from(index / (64 / bits))) else {
-            return Err(domain.error("a masked store lacks lanes"));
+            return Err(D::invalid("a masked store lacks lanes"));
         };
         let Some(at) = selected(domain, (address, mask), index, bits)? else {
             continue;

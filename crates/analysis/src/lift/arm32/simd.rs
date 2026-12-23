@@ -21,10 +21,11 @@ use super::Lifter;
 use super::float::address;
 use crate::lift::Write;
 use crate::lift::lanes::{
-    absolute_difference, complement, lane_shift, lanewise, narrowed, ones, replicate, replicated,
+    absolute_difference, complement, lane_shift, lanewise, narrowed, replicate, replicated,
     reverse_lanes, rounding_shift, window,
 };
 use vlk_arch::arch::arm32::{D0, QC};
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, RegRef, Rounding, Stmt};
 use vlk_types::types::Precision;
 
@@ -449,7 +450,7 @@ fn lane_value(lane: Scalar, bits: u8) -> Expr {
     if bits == 64 {
         value
     } else {
-        Expr::bin(BinOp::And, value, Expr::number(ones(u64::from(bits))))
+        Expr::bin(BinOp::And, value, Expr::number(mask(u32::from(bits))))
     }
 }
 
@@ -910,7 +911,7 @@ fn unary(op: Unary, bits: u8, value: Expr, accumulator: Expr) -> Expr {
                 )
             } else {
                 (
-                    and(value.clone(), replicated(ones(u64::from(bits)), wide)),
+                    and(value.clone(), replicated(mask(u32::from(bits)), wide)),
                     lane_shift(LaneOp::ShiftRight, wide, value, u64::from(bits)),
                 )
             };
@@ -1049,7 +1050,7 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
         Shift::InsertLeft => Expr::bin(
             BinOp::Or,
             lane_shift(LaneOp::ShiftLeft, bits, value, amount64),
-            and(accumulator, replicated(ones(amount64), bits)),
+            and(accumulator, replicated(mask(u32::from(amount)), bits)),
         ),
         Shift::SaturatingLeft(lanes) => {
             let shifted = lane_shift(LaneOp::ShiftLeft, bits, value.clone(), amount64);
@@ -1059,7 +1060,7 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
             let limit = match (lanes.signed, lanes.unsigned) {
                 (true, false) => Expr::bin(
                     BinOp::Xor,
-                    Expr::number(replicated(ones(u64::from(bits) - 1), bits)),
+                    Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
                     signs(bits, value),
                 ),
                 (true, true) => complement(signs(bits, value)),
@@ -1077,7 +1078,7 @@ fn shifted(op: Shift, bits: u8, amount: u8, value: Expr, accumulator: Expr) -> E
             and(
                 accumulator,
                 replicated(
-                    (ones(u64::from(bits)) << (u64::from(bits) - amount64)) & ones(u64::from(bits)),
+                    (mask(u32::from(bits)) << (u64::from(bits) - amount64)) & mask(u32::from(bits)),
                     bits,
                 ),
             ),
@@ -1182,7 +1183,7 @@ fn saturated(
     let limit = if signed {
         Expr::bin(
             BinOp::Xor,
-            Expr::number(replicated(ones(u64::from(bits) - 1), bits)),
+            Expr::number(replicated(mask(u32::from(bits) - 1), bits)),
             signs(bits, value),
         )
     } else {
@@ -1265,7 +1266,7 @@ fn long_saturation(op: Long, bits: u8, a: Expr, b: Expr, accumulator: Expr) -> O
             LaneOp::Equal,
             wide,
             doubled(),
-            Expr::number(replicated(ones(u64::from(wide) - 1), wide)),
+            Expr::number(replicated(mask(u32::from(wide) - 1), wide)),
         )
     };
     let accumulated = |saturating, wrapping| {
@@ -1299,7 +1300,7 @@ fn polynomial_product(bits: u8, a: Expr, b: Expr) -> Expr {
                 Expr::bin(BinOp::Shr, b.clone(), Expr::number(bit)),
                 replicated(1, bits),
             ),
-            Expr::number(ones(u64::from(bits))),
+            Expr::number(mask(u32::from(bits))),
         );
         Expr::bin(
             BinOp::Xor,
@@ -1481,7 +1482,7 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
                     LaneOp::MinUnsigned,
                     wide,
                     value,
-                    Expr::number(replicated(ones(u64::from(bits)), wide)),
+                    Expr::number(replicated(mask(u32::from(bits)), wide)),
                 )
             })
         }
@@ -1517,10 +1518,14 @@ fn narrow(op: Narrow, bits: u8, n: u8, m: u8) -> Expr {
 /// Halves to and from singles: a subnormal single counts as zero, halves
 /// are never flushed, and a NaN gives the default NaN.
 fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
-    let lane = |register: u8, index: u64, bits: u64| {
+    let lane = |register: u8, index: u64, bits: u32| {
         and(
-            Expr::bin(BinOp::Shr, half(register), Expr::number(index * bits)),
-            ones(bits),
+            Expr::bin(
+                BinOp::Shr,
+                half(register),
+                Expr::number(index * u64::from(bits)),
+            ),
+            mask(bits),
         )
     };
     let placed = |value: Expr, at: u64| Expr::bin(BinOp::Shl, value, Expr::number(at));
@@ -1574,7 +1579,7 @@ fn permute(op: Permute, bits: u8, d: u8, m: u8, count: u8) -> Vec<(u8, Expr)> {
             .iter()
             .zip(&source)
             .map(|(x, y)| {
-                let even = replicated(ones(u64::from(bits)), wide);
+                let even = replicated(mask(u32::from(bits)), wide);
                 (
                     Expr::bin(
                         BinOp::Or,
@@ -1705,7 +1710,7 @@ impl Structures {
                     let register = self.register(structure, 0);
                     let at = u64::from(structure * bytes);
                     if self.load {
-                        let kept = and(half(register), !(ones(u64::from(self.bits)) << shift));
+                        let kept = and(half(register), !(mask(u32::from(self.bits)) << shift));
                         let value = Expr::bin(
                             BinOp::Or,
                             kept,
@@ -2030,7 +2035,7 @@ impl Instruction {
                 .collect(),
             Self::ToLane { bits, lane, core } => {
                 let shift = u64::from(lane.index) * u64::from(bits);
-                let mask = ones(u64::from(bits));
+                let mask = mask(u32::from(bits));
                 vec![(
                     lane.register,
                     Expr::bin(

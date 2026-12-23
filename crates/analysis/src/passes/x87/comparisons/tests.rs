@@ -1,4 +1,5 @@
 use super::settle_comparisons;
+use crate::testing::assign;
 use vlk_arch::arch::x86::X87_STATUS;
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::evaluate;
@@ -16,10 +17,6 @@ const VALUES: [u16; 4] = [1, 2, 3, 6];
 const STORED: u16 = 0;
 const WORD: u16 = 7;
 const EARLIER: u16 = 8;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 fn bits(op: BinOp, value: Expr, with: u64) -> Expr {
     Expr::bin(op, value, Expr::number(with))

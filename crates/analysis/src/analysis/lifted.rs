@@ -6,7 +6,8 @@ use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
 use vlk_types::types::{
-    AbiLocation, CType, Passing, Precision, SignatureAbi, StackParam, Structure, ValueAbi,
+    AbiLocation, CType, Convention, Passing, Precision, SignatureAbi, StackParam, Structure,
+    ValueAbi,
 };
 
 use super::dead_code::drop_unreached;
@@ -212,14 +213,19 @@ pub(super) fn set_returns(blocks: &mut [Block], returned: &Expr) {
     }
 }
 
+/// What a function returns in registers.
 struct RegisterReturn {
-    float: Option<Precision>,
-    /// A `long double` on the x87 stack that no declaration names.
-    extended: bool,
-    ignored: bool,
+    /// What every return gives, where that is not what the lifter took for it.
+    value: Option<Expr>,
+    /// How many result registers hold results past the first.
+    further: usize,
+    /// The type of the result, where the code or its callers tell it.
+    ty: Option<CType>,
 }
 
-fn settle_register_return(
+/// Decides what the function returns from its declaration, or else from its code and its
+/// callers.
+fn register_return(
     program: &Program,
     function: &Function,
     blocks: &mut [Block],
@@ -228,25 +234,14 @@ fn settle_register_return(
     abi: vlk_base::target::FloatAbi,
 ) -> RegisterReturn {
     let image = program.image();
-    let declared_bits = declared.map(|ty| lift::pairs32::passed_as(ty, abi));
-    if vlk_arch::arch::register_pairs(image.isa)
-        && declared_bits.as_ref().is_some_and(lift::pairs32::wide)
-    {
-        let (low, high) = lift::pairs32::result_registers(image);
-        set_returns(
-            blocks,
-            &lift::pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)),
-        );
-    }
-    let float = if stack_results {
+    let found = if stack_results {
         None
     } else {
         declared_result::float_result(program, function.addr, blocks, declared, abi, &|target| {
             summary::summary(program, target).float_return
         })
     };
-    let extended = float == Some(X87Result::Extended);
-    if declared.is_some() || float.is_none() {
+    if declared.is_some() || found.is_none() {
         // What the x87 stack holds is no result of this function.
         for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind
@@ -256,36 +251,26 @@ fn settle_register_return(
             }
         }
     }
-    let float = match float {
+    let float = match found {
         Some(X87Result::Float(precision)) => Some(precision),
         Some(X87Result::Extended) | None => None,
     };
+    let elsewhere = found.is_some() || stack_results;
     // Without debug info, a function whose callers all ignore the return register returns
     // nothing; a linkage stub returns what its library function does. A Go function
     // returns as many values as its callers read.
-    let further = if !extended
-        && (image.go_code(function.addr) || declared.is_none())
-        && float.is_none()
-        && !stack_results
-    {
+    let further = if !elsewhere && (image.go_code(function.addr) || declared.is_none()) {
         results::further_results(program, function.addr)
     } else {
         0
     };
     // A Go function returns what its debug information says, a method also
     // what the method table of its type says.
-    let listed = if float.is_none() && !stack_results {
-        results::stated_results(image, function.addr)
-    } else {
-        None
-    };
     let ignored = declared.is_none()
-        && !extended
-        && float.is_none()
-        && !stack_results
+        && !elsewhere
         && further == 0
         && !function.is_import_stub()
-        && match listed {
+        && match results::stated_results(image, function.addr) {
             Some(results) => results == 0,
             None => {
                 results::returns_unset(
@@ -296,46 +281,61 @@ fn settle_register_return(
                 ) || results::ignored_by_callers(program, function.addr)
             }
         };
-    if declared == Some(&CType::Void) || ignored {
-        set_returns(blocks, &Expr::number(0));
-    }
-    if let Some(precision) = float {
-        let convention = vlk_types::types::Convention::of(image.isa, image.format, false);
-        if image.isa == Isa::I386 {
-            set_returns(blocks, &lift::x87_float_result(precision));
-        } else if let Some(slot) = convention.float_result() {
-            let held = precision.held(image.isa, abi);
-            set_returns(blocks, &Expr::reg(slot, held.bits()));
-        }
-    }
-    if extended
+    let extended = found == Some(X87Result::Extended)
         || declared.is_some_and(CType::is_long_double)
             && matches!(image.isa, Isa::I386 | Isa::X86_64)
-            && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8
-    {
-        set_returns(blocks, &lift::x87_long_double_result());
-    }
-    if further > 0 {
-        let convention = lift::language_convention(image, function.addr);
-        let returned: Vec<Expr> = convention.results()[..=further]
-            .iter()
-            .map(|register| Expr::reg(*register, 64))
-            .collect();
-        for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-            if let StmtKind::Ret { value, .. } = &mut stmt.kind
-                && matches!(value, Expr::Reg { .. })
-            {
-                *value = Expr::Apply {
-                    op: Operation::Results,
-                    args: returned.clone(),
-                };
-            }
+            && vlk_arch::arch::DataModel::of(image.isa, image.format).long_double > 8;
+    let float_value = |precision: Precision| {
+        if image.isa == Isa::I386 {
+            return Some(lift::x87_float_result(precision));
         }
-    }
+        let convention = Convention::of(image.isa, image.format, false);
+        let held = precision.held(image.isa, abi);
+        convention
+            .float_result()
+            .map(|slot| Expr::reg(slot, held.bits()))
+    };
+    let value = if extended {
+        Some(lift::x87_long_double_result())
+    } else if let Some(value) = float.and_then(float_value) {
+        Some(value)
+    } else if ignored || declared == Some(&CType::Void) {
+        Some(Expr::number(0))
+    } else if vlk_arch::arch::register_pairs(image.isa)
+        && declared.is_some_and(|ty| lift::pairs32::wide(&lift::pairs32::passed_as(ty, abi)))
+    {
+        let (low, high) = lift::pairs32::result_registers(image);
+        Some(lift::pairs32::join(Expr::reg(low, 32), Expr::reg(high, 32)))
+    } else {
+        None
+    };
     RegisterReturn {
-        float,
-        extended,
-        ignored,
+        value,
+        further,
+        ty: match found {
+            _ if ignored => Some(CType::Void),
+            Some(X87Result::Float(precision)) => Some(CType::Named(precision.name().to_owned())),
+            Some(X87Result::Extended) => Some(CType::Named("long double".to_owned())),
+            None => None,
+        },
+    }
+}
+
+/// Makes each return of the first result alone one of the `further` ones as well.
+fn return_further(blocks: &mut [Block], convention: Convention, further: usize) {
+    let returned: Vec<Expr> = convention.results()[..=further]
+        .iter()
+        .map(|register| Expr::reg(*register, 64))
+        .collect();
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind
+            && matches!(value, Expr::Reg { .. })
+        {
+            *value = Expr::Apply {
+                op: Operation::Results,
+                args: returned.clone(),
+            };
+        }
     }
 }
 
@@ -399,8 +399,9 @@ fn recover_signature(
 fn stack_parameters(
     signature: &signature::Signature,
     function: &Function,
-    image: &Image,
+    program: &Program,
 ) -> (Vec<StackParam>, Vec<Structure>) {
+    let image = program.image();
     let isa = image.isa;
     // An x87 load reads a `long double` where the target's is the
     // extended format.
@@ -434,7 +435,7 @@ fn stack_parameters(
         let position = signature.params.len();
         let name = format!(
             "{}_a{position}",
-            vlk_types::types::structure_prefix(function.name.as_deref(), function.addr)
+            super::structures::prefix(program, function.name.as_deref(), function.addr)
         );
         let structure = Structure {
             name: name.clone(),
@@ -465,7 +466,7 @@ fn stack_parameters(
             let position = signature.params.len();
             let name = format!(
                 "{}_a{position}",
-                vlk_types::types::structure_prefix(function.name.as_deref(), function.addr)
+                super::structures::prefix(program, function.name.as_deref(), function.addr)
             );
             let structure = Structure {
                 name: name.clone(),
@@ -687,11 +688,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     // A function of Go's assembly ABI returns what it writes past its
     // arguments.
     let stack_results = returned_on_stack(program, function.addr);
-    let RegisterReturn {
-        float: float_return,
-        extended,
-        ignored,
-    } = settle_register_return(
+    let returned = register_return(
         program,
         function,
         &mut blocks,
@@ -699,13 +696,21 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         !stack_results.is_empty(),
         float_abi,
     );
-    // The scalar results of conventions of 32-bit words are settled above.
-    if let Some(Ok(binding)) = declared_signature.as_ref().map(|signature| &signature.abi)
-        && (!binding.convention.splits_wide_arguments()
-            || binding.result.as_ref().is_some_and(|value| value.aggregate))
-        && let Some(returned) = declared_return(binding)
-    {
-        set_returns(&mut blocks, &returned);
+    // The scalar results of conventions of 32-bit words are found above.
+    let bound = match declared_signature.as_ref().map(|signature| &signature.abi) {
+        Some(Ok(binding))
+            if !binding.convention.splits_wide_arguments()
+                || binding.result.as_ref().is_some_and(|value| value.aggregate) =>
+        {
+            declared_return(binding)
+        }
+        _ => None,
+    };
+    if let Some(value) = bound.or(returned.value) {
+        set_returns(&mut blocks, &value);
+    } else if returned.further > 0 {
+        let convention = lift::language_convention(image, function.addr);
+        return_further(&mut blocks, convention, returned.further);
     }
     jump_table::drop_data(&mut blocks, &tables, &landing_pads);
     if matches!(image.isa, Isa::I386 | Isa::X86_64) {
@@ -743,10 +748,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             signature.ret = CType::int(*width, *width > 1);
         }
     }
-    let (stack_params, structures) = stack_parameters(&signature, function, image);
+    let (stack_params, structures) = stack_parameters(&signature, function, program);
     let mut ir = FunctionIr {
-        isa: image.isa,
-        convention: lift::convention_of(program, function.addr),
         stack_removed: lift::callee_cleanup(program, function.addr),
         params: signature.params,
         declared_signature,
@@ -756,49 +759,28 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             .as_ref()
             .map(|declaration| declaration.unit.globals.clone())
             .unwrap_or_default(),
-        constant_tables: Vec::new(),
         debug_registers: types
             .map(|types| types.registers.clone())
             .unwrap_or_default(),
         debug_locals: types.map(|types| types.locals.clone()).unwrap_or_default(),
-        variadic: false,
-        ret_type: match float_return {
-            _ if ignored => CType::Void,
-            Some(precision) => CType::Named(precision.name().to_owned()),
-            None if extended => CType::Named("long double".to_owned()),
-            None => inferred.map_or(signature.ret, |(_, ret)| ret),
-        },
+        ret_type: returned
+            .ty
+            .unwrap_or_else(|| inferred.map_or(signature.ret, |(_, ret)| ret)),
         accesses: signature.accesses,
-        members: Vec::new(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
-        definitions: Vec::new(),
         structures,
-        shared_structures: std::collections::BTreeSet::new(),
         signed_params: signature.signed.into_iter().collect(),
         landing_pads,
-        pointer_values: Vec::new(),
-        addresses: Default::default(),
-        numbers: Default::default(),
-        saved_slots: Vec::new(),
-        slot_types: Default::default(),
-        frame_bottom: 0,
-        keeps_further_arguments: false,
-        pointed_ranges: Vec::new(),
         entry_alignment: entry_alignment(program, function.addr),
-        entry_extensions: Default::default(),
-        result_extensions: Default::default(),
-        callees: Default::default(),
         big_endian: image.byte_order() == Some(object::Endianness::Big),
         float_abi,
-        pointer_calls: Default::default(),
-        double_arguments: Default::default(),
-        value_types: std::collections::BTreeMap::new(),
-        variable_registers: std::collections::BTreeMap::new(),
         addr: function.addr,
         name: function.name.clone(),
         size,
-        blocks,
+        ..FunctionIr::new(
+            image.isa,
+            lift::convention_of(program, function.addr),
+            blocks,
+        )
     };
     clear_direction(&mut ir);
     ir.entry_extensions = super::extensions::entry(image, &ir);

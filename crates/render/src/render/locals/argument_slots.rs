@@ -4,7 +4,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::{Expr, FunctionIr, StmtKind, cfg, visit};
 use vlk_types::types::{CType, StackParam, type_of};
 
-use super::{Key, Locals, Variable, places, stack_pointer};
+use super::{Access, Key, Locals, Variable, places, stack_pointer};
 
 /// A variable for the whole stack slot of a parameter narrower than it, where
 /// the function reads or writes more of the slot than the parameter.
@@ -18,16 +18,10 @@ impl Locals {
     pub(super) fn bind_argument_slots(
         &mut self,
         ir: &FunctionIr,
-        accesses: &[(Key, bool, Option<i64>, u8)],
-        symbols: &super::super::Symbols,
+        accesses: &[Access],
+        meant: &FxHashMap<Key, i64>,
+        names: &mut super::super::names::Names<'_>,
     ) {
-        let mut origins: FxHashMap<Key, Option<i64>> = FxHashMap::default();
-        for (key, _, at, _) in accesses {
-            let origin = origins.entry(*key).or_insert(*at);
-            if *origin != *at {
-                *origin = None;
-            }
-        }
         for param in &ir.stack_params {
             let slot = slot(ir, param);
             let Some(width @ (2 | 4 | 8)) = u8::try_from(slot.end - slot.start).ok() else {
@@ -44,7 +38,7 @@ impl Locals {
             };
             let reached: Vec<(Key, i64, u8)> = accesses
                 .iter()
-                .filter_map(|(key, _, at, width)| Some((*key, (*at)?, *width)))
+                .filter_map(|access| Some((access.key, access.slot?, access.width)))
                 .filter(|(_, at, width)| {
                     *at < slot.end && at.saturating_add(i64::from(*width).max(1)) > slot.start
                 })
@@ -56,7 +50,7 @@ impl Locals {
                 .iter()
                 .all(|(_, at, width)| *width == 0 || within(&value, *at, *width))
                 || reached.iter().any(|(key, at, width)| {
-                    !within(&slot, *at, *width) || origins[key] != Some(*at)
+                    !within(&slot, *at, *width) || meant.get(key) != Some(at)
                 })
             {
                 continue;
@@ -72,13 +66,10 @@ impl Locals {
             } else {
                 slot.start + known..slot.end
             };
-            if reads_at_entry(ir, &origins, &undefined) {
+            if reads_at_entry(ir, meant, &undefined) {
                 continue;
             }
-            let mut reserved = super::super::naming::roles::reserved(ir, symbols);
-            reserved.extend(self.argument_slots.iter().map(|slot| slot.name.clone()));
-            let name =
-                super::super::names::vacant_name(&format!("arg_{:x}", slot.start), &mut reserved);
+            let name = super::super::names::vacant_name(&format!("arg_{:x}", slot.start), names);
             let ty = CType::int(width, false);
             let extended = param
                 .ty
@@ -121,17 +112,13 @@ impl Locals {
 
 /// Whether the function can read one of `bytes` before it writes it. What the caller left
 /// in bytes the ABI leaves undefined is not the parameter, however it is extended.
-fn reads_at_entry(
-    ir: &FunctionIr,
-    origins: &FxHashMap<Key, Option<i64>>,
-    bytes: &Range<i64>,
-) -> bool {
+fn reads_at_entry(ir: &FunctionIr, meant: &FxHashMap<Key, i64>, bytes: &Range<i64>) -> bool {
     if bytes.is_empty() {
         return false;
     }
     let sp = stack_pointer(ir.isa);
     let reached = |addr: &Expr, width: u8| {
-        let start = (*origins.get(&places::key(addr, sp)?)?)?;
+        let start = *meant.get(&places::key(addr, sp)?)?;
         Some(start..start.saturating_add(i64::from(width)))
     };
     let cfg = cfg::Cfg::of(ir);

@@ -581,7 +581,6 @@ fn run(
     }
     let memory = words(&memory, abi.big_endian);
     let setup = eval::Setup {
-        seed: 0,
         convention: eval::Convention {
             arguments: &abi.arguments,
             clobbered: abi.clobbered,
@@ -589,6 +588,7 @@ fn run(
         registers: &registers,
         memory: &memory,
         step_limit: 10_000,
+        ..Default::default()
     };
     eval::run_with_data(ir, &setup, constants, &mut eval::Unobserved)
 }
@@ -1324,7 +1324,7 @@ fn every_target_calls_as_the_source_does() {
                     .addr
             })
             .collect();
-        let printed: Vec<String> = binary
+        let units: Vec<vlk::render::Unit> = binary
             .decompile_program(&addresses, None)
             .and_then(|results| results.into_iter().collect())
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.display()));
@@ -1336,7 +1336,7 @@ fn every_target_calls_as_the_source_does() {
         for name in program.functions {
             writeln!(text, "#undef {name}").expect("writing to a String");
         }
-        text.push_str(&vlk::render::combine(&printed.concat()));
+        text.push_str(&vlk::render::join(&units));
         text.push_str("\nint main(void) {\n    int failed = 0;\n");
         for (name, result, calls) in program.calls {
             let position = program
@@ -1344,7 +1344,8 @@ fn every_target_calls_as_the_source_does() {
                 .iter()
                 .position(|function| function == name)
                 .expect("a called function is printed");
-            let defined = defined_name(&printed[position]);
+            let code = units[position].code();
+            let defined = defined_name(&code);
             let bits = abi.bits(*result);
             for arguments in *calls {
                 writeln!(

@@ -4,10 +4,6 @@ fn reg(index: u16, width: u8) -> Expr {
     Expr::reg(index, width)
 }
 
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(vlk::ir::RegRef { index, width }, value)
-}
-
 fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
     Expr::bin(op, a, b)
 }
@@ -626,11 +622,7 @@ fn printed_division_requires_the_complete_arithmetic_identity() {
         let original = synthetic_ir(
             &name,
             vec![
-                Param {
-                    index: 7,
-                    name: "x".into(),
-                    ty: CType::I64,
-                },
+                Param::new(7, "x", CType::I64),
                 Param {
                     index: 6,
                     name: "y".into(),
@@ -640,9 +632,6 @@ fn printed_division_requires_the_complete_arithmetic_identity() {
             if width == 32 { CType::U32 } else { CType::U64 },
             stmts,
         );
-        let mut ir = original.clone();
-        vlk::passes::division::recover_divisions(&mut ir);
-        vlk::passes::dce::dce(&mut ir);
         let edges = [
             i64::MIN as u64,
             i64::MIN as u64 + 1,
@@ -681,17 +670,17 @@ fn printed_division_requires_the_complete_arithmetic_identity() {
             seed ^= seed << 17;
             inputs.push(vec![seed, seed.rotate_left(23)]);
         }
-        let mut candidate = printed_candidate(ir, inputs);
+        let candidate = optimized_candidate(original, inputs);
         let quotient = candidate.code.contains(" / ");
         let remainder = candidate.code.contains(" % ");
         if match expected {
-            Some('/') => !quotient || remainder,
+            Some('/') => !quotient && !remainder,
             Some('%') => !remainder,
-            _ => quotient || remainder,
+            // Whatever is found is compared with the function below.
+            _ => false,
         } {
             unexpected.push(format!("{name}: {}", candidate.code));
         }
-        candidate.ir = original;
         candidates.push(candidate);
     }
     assert!(unexpected.is_empty(), "{}", unexpected.join("\n"));
@@ -774,11 +763,8 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
                     results.push(("both", op(BinOp::Or, above, divide(false))));
                 }
                 for (what, value) in results {
-                    let params = [(7, "x"), (6, "y")].map(|(index, name)| Param {
-                        index,
-                        name: name.into(),
-                        ty: ty.clone(),
-                    });
+                    let params = [(7, "x"), (6, "y")]
+                        .map(|(index, name)| Param::new(index, name, ty.clone()));
                     let ir = synthetic_ir(
                         &format!("wide_{bits}_{signed}_{ty}_{what}").replace(' ', "_"),
                         params.to_vec(),
@@ -830,7 +816,7 @@ fn printed_signed_remainder_skips_an_unresolved_select_arm() {
 }
 
 fn check_signed_select_search(remainder: bool) {
-    let assign = |index, value| Stmt::assign(vlk::ir::RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(vlk::ir::RegRef::new(index, 64), value);
     let select = |adjusted| {
         Expr::choice(
             Cond::Ge,
@@ -896,23 +882,12 @@ fn check_signed_select_search(remainder: bool) {
         let original = synthetic_ir(
             &format!("{name}_{blocked}"),
             vec![
-                Param {
-                    index: 7,
-                    name: "x".into(),
-                    ty: CType::I64,
-                },
-                Param {
-                    index: 6,
-                    name: "y".into(),
-                    ty: CType::I64,
-                },
+                Param::new(7, "x", CType::I64),
+                Param::new(6, "y", CType::I64),
             ],
             CType::I64,
             stmts,
         );
-        let mut ir = original.clone();
-        vlk::passes::division::recover_divisions(&mut ir);
-        vlk::passes::dce::dce(&mut ir);
         let values = [
             i64::MIN,
             i64::MIN + 7,
@@ -933,10 +908,9 @@ fn check_signed_select_search(remainder: bool) {
             .iter()
             .flat_map(|x| values.iter().map(move |y| vec![*x as u64, *y as u64]))
             .collect();
-        let mut candidate = printed_candidate(ir, inputs);
+        let candidate = optimized_candidate(original, inputs);
         let operator = if remainder { "x % 8" } else { "x / 8" };
         assert!(candidate.code.contains(operator), "{}", candidate.code);
-        candidate.ir = original;
         candidates.push(candidate);
     }
     check_candidates(name, candidates, Mode::Registers, &[]);

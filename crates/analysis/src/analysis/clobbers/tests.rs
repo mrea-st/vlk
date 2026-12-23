@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::assign;
 use vlk_ir::ir::RegRef;
 
 const RSP: u16 = 4;
@@ -7,10 +8,6 @@ const RBP: u16 = 5;
 
 fn reg(index: u16) -> Expr {
     Expr::reg(index, 64)
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn push(index: u16) -> [Stmt; 2] {
@@ -348,10 +345,41 @@ fn an_address_rising_through_a_loop_is_given_up_soon() {
     assert!(!changed.contains(RBP));
 }
 
+/// The rules of a frame whose stack pointer is a multiple of `modulus` on entry.
+fn aligned_to(modulus: u64, narrow: bool) -> Rules {
+    Rules {
+        sp: RSP,
+        convention: Convention::SysV,
+        alignment: Some(vlk_types::types::EntryAlignment {
+            residue: 0,
+            modulus,
+        }),
+        narrow,
+    }
+}
+
+#[test]
+fn a_mask_moves_a_known_address_to_a_known_one() {
+    let masked = |op, residue: u64, at, mask: u64| {
+        let mut rules = aligned_to(16, false);
+        rules.alignment = Some(vlk_types::types::EntryAlignment {
+            residue,
+            modulus: 16,
+        });
+        let mut state = State::entry(rules, 0);
+        state.machine[usize::from(RSP)] = Value::Frame(at);
+        state.value(&Expr::bin(op, reg(RSP), Expr::number(mask)))
+    };
+    assert_eq!(masked(BinOp::And, 8, -16, !15), Value::Frame(-24));
+    assert_eq!(masked(BinOp::And, 0, -24, !15), Value::Frame(-32));
+    assert_eq!(masked(BinOp::Or, 0, -24, 8), Value::Frame(-24));
+    assert_eq!(masked(BinOp::And, 8, -16, !63), Value::Derived(!63));
+}
+
 #[test]
 fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
     let at = |value: Value| {
-        let mut state = State::entry(RSP, 0, 16);
+        let mut state = State::entry(aligned_to(16, false), 0);
         state.machine[usize::from(RSP)] = value;
         state
     };
@@ -368,7 +396,7 @@ fn a_bound_rises_where_paths_meet_but_not_around_a_loop() {
 #[test]
 fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
     let aligned = |alignment: u64| {
-        let mut state = State::entry(RSP, 0, alignment);
+        let mut state = State::entry(aligned_to(alignment, false), 0);
         state.machine[usize::from(RSP)] = Value::Beneath(-25);
         state.value(&Expr::bin(
             BinOp::And,
@@ -383,7 +411,7 @@ fn an_aligned_address_is_as_low_as_the_stack_pointer_is_aligned() {
 #[test]
 fn a_constant_moves_an_address_down_at_the_width_of_the_registers() {
     let moved = |narrow: u16, held: Value| {
-        let mut state = State::entry(RSP, narrow, 4);
+        let mut state = State::entry(aligned_to(4, narrow != 0), narrow);
         state.machine[usize::from(RSP)] = held;
         state.value(&Expr::unfolded(
             BinOp::Add,

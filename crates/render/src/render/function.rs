@@ -7,13 +7,13 @@ mod register_names;
 mod signature;
 mod types;
 
-use super::unit::Definition;
+use super::names::Names;
+use super::unit::{Definition, Unit};
 use definitions::{debug_definitions, union_views};
 pub use definitions::{element_size, structure_definition};
 use register_names::{
-    debug_register_names, entry_names, exception_providers, machine_names, name_incoming_bytes,
-    name_segment_bases, project_names, resolve_logical_names, return_slot_provider, role_names,
-    type_reservations, variable_reservations,
+    add_types, debug_register_names, entry_names, exception_providers, machine_names,
+    name_segment_bases, project_names, return_slot_provider, role_names, variable_reservations,
 };
 pub(crate) use signature::declaration;
 use signature::{definition_heading, union_declaration, unused_signature};
@@ -69,6 +69,7 @@ pub fn render_with_dependencies(
         None,
     )
     .expect("no deadline to pass")
+    .rendered()
 }
 
 pub fn render_with_symbols(
@@ -77,18 +78,18 @@ pub fn render_with_symbols(
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
     deadline: Option<Instant>,
-) -> Result<Rendered> {
-    let mut rendered = render_unannotated(ir, references, symbols, data_ranges, deadline)?;
+) -> Result<Unit> {
+    let mut unit = render_unannotated(ir, references, symbols, data_ranges, deadline)?;
     // The comments of calls printed as something else follow the function.
     for (call, comments) in &symbols.call_comments {
-        if rendered.commented.contains(call) {
+        if unit.commented.contains(call) {
             continue;
         }
         for text in comments {
-            rendered.code.push_str(&format!("/* {text} */\n"));
+            unit.after.push_str(&format!("/* {text} */\n"));
         }
     }
-    Ok(rendered)
+    Ok(unit)
 }
 
 fn render_unannotated(
@@ -97,39 +98,26 @@ fn render_unannotated(
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
     deadline: Option<Instant>,
-) -> Result<Rendered> {
+) -> Result<Unit> {
     vlk_base::timing::scope!("render/function::render_with_dependencies");
+    let platform = Platform::of(symbols.target_format);
     if symbols.import_thunks.contains(&ir.addr) {
         let name = symbols
             .functions
             .get(&ir.addr)
             .map(String::as_str)
             .unwrap_or("function");
-        let code = match symbols.library_prototype(name) {
-            Some(prototype) => {
-                let declaration = super::support::prototype(name, prototype, symbols.target_format);
-                super::unit::standalone(
-                    [declaration].into_iter().collect(),
-                    "",
-                    Platform::of(symbols.target_format),
-                )
-            }
-            None => String::new(),
-        };
-        return Ok(Rendered {
-            code,
-            segment_bases: Vec::new(),
-            inline_functions: Vec::new(),
-            commented: Vec::new(),
-        });
+        let definitions = symbols
+            .library_prototype(name)
+            .map(|prototype| super::support::prototype(name, prototype, symbols.target_format));
+        return Ok(Unit::new(
+            definitions.into_iter().collect(),
+            String::new(),
+            platform,
+        ));
     }
     if let Some((definitions, code)) = super::forwarding::render(ir, symbols) {
-        return Ok(Rendered {
-            code: super::unit::standalone(definitions, &code, Platform::of(symbols.target_format)),
-            segment_bases: Vec::new(),
-            inline_functions: Vec::new(),
-            commented: Vec::new(),
-        });
+        return Ok(Unit::new(definitions, code, platform));
     }
     let Some(merged) = super::structure::merge_exits::merged(ir) else {
         return prepare_function(ir, references, symbols, deadline)?.render(
@@ -150,7 +138,7 @@ fn render_unannotated(
             Variables::Merged,
             deadline,
         )?
-        .code;
+        .code();
     let mut candidate = prepare_function(&merged, references, symbols, deadline)?;
     candidate.merged = vlk_analysis::passes::step("render::structure::merge_exits", ir, &merged);
     let candidate_code = candidate
@@ -161,7 +149,7 @@ fn render_unannotated(
             Variables::Merged,
             deadline,
         )?
-        .code;
+        .code();
     let lines = candidate_code.lines().count();
     let gotos = candidate_code.matches("goto ").count();
     let original_lines = original_code.lines().count();
@@ -187,20 +175,20 @@ enum Variables {
 /// A function made ready to render: everything before its variables are
 /// merged or split, for the folded function and for the copy-folding
 /// candidate if there is one.
-struct PreparedFunction {
-    baseline: Prepared,
-    candidate: Option<Prepared>,
+struct PreparedFunction<'a> {
+    baseline: Prepared<'a>,
+    candidate: Option<Prepared<'a>>,
     /// The rewrite that made the function prepared from the one analyzed, for the
     /// checker.
     merged: Option<vlk_analysis::passes::Step>,
 }
 
-fn prepare_function(
+fn prepare_function<'a>(
     ir: &FunctionIr,
     references: &[Reference],
-    symbols: &FunctionSymbols<'_>,
+    symbols: &'a FunctionSymbols<'_>,
     deadline: Option<Instant>,
-) -> Result<PreparedFunction> {
+) -> Result<PreparedFunction<'a>> {
     passed(deadline)?;
     let keeps_target = |ir: &FunctionIr, call: &vlk_ir::ir::Stmt| {
         super::virtual_calls::keeps_target(ir, call, symbols)
@@ -235,7 +223,7 @@ fn prepare_function(
     })
 }
 
-impl PreparedFunction {
+impl PreparedFunction<'_> {
     fn render(
         &self,
         references: &[Reference],
@@ -243,7 +231,7 @@ impl PreparedFunction {
         data_ranges: &[(u64, u64)],
         variables: Variables,
         deadline: Option<Instant>,
-    ) -> Result<Rendered> {
+    ) -> Result<Unit> {
         passed(deadline)?;
         let baseline = self
             .baseline
@@ -253,10 +241,10 @@ impl PreparedFunction {
             None => (&self.baseline, baseline),
             Some(candidate) => {
                 let rendered = candidate.render(references, symbols, data_ranges, variables);
-                if super::cost::casts(&rendered.code) <= super::cost::casts(&baseline.code)
-                    && rendered.code.lines().count() <= baseline.code.lines().count()
-                    && rendered.code.matches("goto ").count()
-                        <= baseline.code.matches("goto ").count()
+                let (code, plain) = (rendered.code(), baseline.code());
+                if super::cost::casts(&code) <= super::cost::casts(&plain)
+                    && code.lines().count() <= plain.lines().count()
+                    && code.matches("goto ").count() <= plain.matches("goto ").count()
                 {
                     (candidate, rendered)
                 } else {
@@ -275,7 +263,7 @@ impl PreparedFunction {
     }
 }
 
-struct Prepared {
+struct Prepared<'a> {
     folded: FunctionIr,
     /// The variant of `folded` the structure was found for, when it is
     /// not `folded` itself.
@@ -287,21 +275,23 @@ struct Prepared {
     incoming: Option<stack_bytes::Plan>,
     float_entries: rustc_hash::FxHashSet<u16>,
     variadic: Option<super::variadic::Plan>,
+    /// The names in use before the variables have any.
+    names: Names<'a>,
     /// The rewrites that made `folded`, for the checker.
     steps: Vec<vlk_analysis::passes::Step>,
 }
 
-fn prepare(
+fn prepare<'a>(
     original: &FunctionIr,
     variant: vlk_analysis::passes::printing::Variant,
     references: &[Reference],
-    symbols: &FunctionSymbols<'_>,
+    symbols: &'a FunctionSymbols<'_>,
     deadline: Option<Instant>,
-) -> Result<Prepared> {
+) -> Result<Prepared<'a>> {
     let vlk_analysis::passes::printing::Variant {
         ir: mut folded,
         float_entries,
-        plan,
+        mut plan,
         incoming,
         frame,
         steps,
@@ -311,21 +301,19 @@ fn prepare(
         std::borrow::Cow::Borrowed(_) => None,
         std::borrow::Cow::Owned(structured) => Some(structured),
     };
-    naming::roles::name_parameters(&mut folded, symbols, &nodes);
+    let mut names = naming::roles::reserved(&folded, symbols);
+    naming::roles::name_parameters(&mut folded, symbols, &nodes, &mut names);
     for param in &mut folded.params {
         if let Some(name) = symbols.variable_names.get(&(folded.addr, param.index)) {
             param.name = name.clone();
+            names.insert(name.clone());
         }
     }
-    stack_bytes::protect_parameter_names(&mut folded);
+    stack_bytes::protect_parameter_names(&mut folded, &mut names);
     if let Some(structured) = &mut structured {
         structured.params.clone_from(&folded.params);
         structured.stack_params.clone_from(&folded.stack_params);
     }
-    let variadic = super::variadic::plan(&folded, symbols);
-    let logical = plan.map(|plan| abi::Plan::named(plan, &folded, symbols));
-    let interface = Interface::new(&folded, logical.as_ref());
-    let incoming = incoming.map(stack_bytes::Plan::new);
     let ir = &folded;
     let structured_ir = structured.as_ref().unwrap_or(ir);
     let strings: FxHashMap<u64, &str> = references
@@ -342,13 +330,40 @@ fn prepare(
     let variable_types = vlk_analysis::analysis::variables::variable_types(
         ir,
         &registers_read_narrow(ir),
-        interface.ret_type.held(ir.isa, ir.float_abi).precision(),
+        plan.as_ref()
+            .map_or(&ir.ret_type, |plan| &plan.ret)
+            .held(ir.isa, ir.float_abi)
+            .precision(),
         vlk_analysis::analysis::variables::MixedAccess::Untyped,
     );
+    if let Some(plan) = &mut plan {
+        let mut taken = Names::default();
+        taken.extend(super::locals::usual_names(&frame));
+        taken.add_types(
+            variable_types
+                .values()
+                .chain(ir.debug_locals.iter().map(|local| &local.ty))
+                .chain(ir.members.iter().map(|member| &member.ty))
+                .chain(plan.params.iter().map(|(_, ty)| ty))
+                .chain(plan.result.iter().map(|result| &result.ty))
+                .chain(std::iter::once(&plan.ret)),
+        );
+        abi::name_parameters(plan, ir, &mut taken);
+        names.extend(plan.params.iter().map(|(name, _)| name.clone()));
+    }
     let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
-    let mut locals =
-        super::locals::stack_locals_with_roles(ir, &frame, &variable_types, symbols, &roles);
+    let mut locals = super::locals::stack_locals_with_roles(
+        ir,
+        &frame,
+        &variable_types,
+        symbols,
+        &roles,
+        &mut names,
+    );
     locals.bind_register_tops(original);
+    let logical = plan.map(|plan| abi::Plan::named(plan, ir, &mut names));
+    let variadic = super::variadic::plan(ir, &mut names);
+    let incoming = incoming.map(|incoming| stack_bytes::Plan::new(incoming, &mut names));
     Ok(Prepared {
         nodes,
         block_addresses,
@@ -357,25 +372,25 @@ fn prepare(
         incoming,
         float_entries,
         variadic,
+        names,
         structured,
         folded,
         steps,
     })
 }
 
-impl Prepared {
+impl Prepared<'_> {
     fn render(
         &self,
         references: &[Reference],
         symbols: &FunctionSymbols<'_>,
         data_ranges: &[(u64, u64)],
         variables: Variables,
-    ) -> Rendered {
+    ) -> Unit {
         let variadic = self.variadic.as_ref();
         let structured_ir = self.structured.as_ref().unwrap_or(&self.folded);
         let mut nodes = self.nodes.clone();
-        let mut logical = self.logical.clone();
-        let mut incoming = self.incoming.clone();
+        let logical = self.logical.as_ref();
         let locals = self.locals.clone();
         let (mut split, split_locations) = match variables {
             Variables::Merged => (self.folded.clone(), None),
@@ -391,7 +406,6 @@ impl Prepared {
         };
         let prototypes = variables::prototypes(&split, symbols);
         let returned = logical
-            .as_ref()
             .map_or(&split.ret_type, abi::Plan::ret_type)
             .held(split.isa, split.float_abi)
             .precision();
@@ -409,13 +423,7 @@ impl Prepared {
         let ir = &split;
         let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
-        if let Some(logical) = &mut logical {
-            resolve_logical_names(logical, ir, &locals, &variable_types);
-        }
-        let interface = Interface::new(ir, logical.as_ref());
-        if let Some(incoming) = &mut incoming {
-            name_incoming_bytes(incoming, ir, &interface, symbols, &locals, &variable_types);
-        }
+        let interface = Interface::new(ir, logical);
         render_with(
             ir,
             references,
@@ -424,8 +432,8 @@ impl Prepared {
             data_ranges,
             EntryStorage {
                 variadic,
-                logical: logical.as_ref(),
-                incoming: incoming.as_ref(),
+                logical,
+                incoming: self.incoming.as_ref(),
                 interface: &interface,
                 float_entries: self.float_entries.clone(),
             },
@@ -433,6 +441,7 @@ impl Prepared {
                 nodes,
                 printed,
                 roles,
+                names: self.names.clone(),
                 block_addresses: self.block_addresses.clone(),
                 landing_pads: self.folded.landing_pads.clone(),
             },
@@ -448,13 +457,14 @@ struct EntryStorage<'a> {
     float_entries: rustc_hash::FxHashSet<u16>,
 }
 
-struct PreparedBody {
+struct PreparedBody<'a> {
     nodes: Vec<Node>,
     /// The nodes as blocks, where the function rendered was not made from them.
     printed: Option<FunctionIr>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
+    names: Names<'a>,
 }
 
 fn render_with(
@@ -464,12 +474,13 @@ fn render_with(
     symbols: &FunctionSymbols<'_>,
     data_ranges: &[(u64, u64)],
     entry: EntryStorage<'_>,
-    body: PreparedBody,
-) -> Rendered {
+    body: PreparedBody<'_>,
+) -> Unit {
     let PreparedBody {
         mut nodes,
         printed,
         roles,
+        names: mut taken,
         block_addresses,
         landing_pads,
     } = body;
@@ -505,15 +516,8 @@ fn render_with(
         logical,
     );
     locals.type_char_reloads(ir, &mut variable_types);
-    let (mut taken, variable_names) = variable_reservations(
-        ir,
-        interface,
-        symbols,
-        &names,
-        &locals,
-        &variable_types,
-        logical,
-    );
+    add_types(&mut taken, interface, &variable_types, &locals);
+    let (variable_names, stack_name) = variable_reservations(ir, &variable_types, &mut taken);
     // Any other machine register the body uses is a variable of its own;
     // Go keeps the running goroutine in r14.
     let (used_registers, written_registers) = machine_registers(ir);
@@ -536,6 +540,11 @@ fn render_with(
     }
     for (index, name) in &variable_names {
         names.entry(*index).or_insert(name);
+    }
+    let sp = stack_pointer(ir.isa);
+    let entry_stack_pointer = !names.contains_key(&sp);
+    if entry_stack_pointer && stack_name != vlk_ir::ir::reg_name(ir.isa, sp, 64) {
+        names.insert(sp, &stack_name);
     }
     type_machine_integers(
         ir,
@@ -626,7 +635,7 @@ fn render_with(
     // The names of data are those the globals have themselves.
     let shared_code = [&symbols.shared().functions, &symbols.shared().import_slots];
     // Of the types and variables found since the first were taken.
-    taken.extend(type_reservations(interface, &variable_types, &locals));
+    add_types(&mut taken, interface, &variable_types, &locals);
     taken.extend(
         variable_types
             .keys()
@@ -707,7 +716,7 @@ fn render_with(
         fused: Default::default(),
         address_locals,
         frame_origins,
-        frame_addresses: Vec::new(),
+        frame_addresses: FxHashMap::default(),
         local_aggregates: super::aggregates::layouts(&locals.declarations),
         wide_parameters,
         parameter_variables,
@@ -758,6 +767,8 @@ fn render_with(
         transfer_values: super::transfers::single_use_loads(ir),
         extended_values: Default::default(),
         taken: Default::default(),
+        helpers: Default::default(),
+        members_printed: Default::default(),
         memo: Default::default(),
     };
     super::go_values::bind_stack(&go_groups, &mut ctx);
@@ -831,7 +842,6 @@ fn render_with(
     // A function whose address the body takes is declared ahead of it,
     // with no type known for it.
     let own = sanitize(&name);
-    let stack_name = vlk_ir::ir::reg_name(ir.isa, stack_pointer(ir.isa), 64);
     if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
         super::frame_registers::drop_unused_adjustments(&mut body, &stack_name);
     }
@@ -843,9 +853,8 @@ fn render_with(
         .iter()
         .filter(|(_, _, _, snapshot)| code_names.contains(snapshot.as_str()))
         .collect();
-    let stack_provider = (!ctx.names.contains_key(&stack_pointer(ir.isa))
-        && mentions.contains(&stack_name))
-    .then(|| vacant_name("vlk_entry_stack_pointer", &mut taken));
+    let stack_provider = (entry_stack_pointer && mentions.contains(&stack_name))
+        .then(|| vacant_name("vlk_entry_stack_pointer", &mut taken));
     output
         .definitions
         .extend(prototypes::callees(&prototypes::Input {
@@ -918,17 +927,13 @@ fn render_with(
         output.declarations.push('\n');
     }
     output.body = lines.text();
-    let (globals, accesses) = ctx.globals.finish(&body);
-    output.definitions.extend(globals);
-    output.declarations = accesses.written(&output.declarations);
-    output.body = accesses.written(&output.body);
     output.define_structures();
     output
         .definitions
-        .extend(debug_definitions(ir, &output.code(), &ctx.arrays, symbols));
-    output
-        .definitions
-        .extend(super::vector_helpers::definitions(ir, &output.text()));
+        .extend(debug_definitions(ir, &output.code(), &ctx));
+    let text = output.text();
+    let kept = self::code_names(&text).collect();
+    output.definitions.extend(ctx.helpers.definitions(&kept));
     if names_x87_type(ir.isa, &output.code()) {
         output
             .definitions
@@ -975,39 +980,38 @@ fn render_with(
             .values()
             .map(|definition| Definition::helper(definition.trim_end())),
     );
-    output
-        .definitions
-        .extend(super::float_conversions::definitions(ir, &output.text()));
     if variadic.is_some() {
         output.definitions.add(Definition::include("stdarg.h"));
     }
-    match logical {
-        Some(plan) => output.definitions.name(plan.param_types()),
-        None => output
-            .definitions
-            .name(interface.parameters().map(|(_, ty)| ty)),
-    }
-    let mut code = output.text();
-    if symbols.addresses {
-        code = super::lines::with_addresses(&code, &lines);
-    }
-    let code = super::unit::standalone(
+    let parameters: Vec<&CType> = match logical {
+        Some(plan) => plan.param_types().collect(),
+        None => interface.parameters().map(|(_, ty)| ty).collect(),
+    };
+    output.definitions.name(parameters.iter().copied());
+    let code = output.text();
+    let mut unit = Unit::new(
         output.definitions,
-        &code,
+        code,
         Platform::of(symbols.target_format),
     );
-    Rendered {
-        commented: lines.commented,
-        inline_functions: ctx.inline_functions.take(),
-        code,
-        segment_bases: segment_bases
-            .into_iter()
-            .map(|(segment, _, provider, _)| SegmentBaseRead {
-                segment: *segment,
-                provider: provider.clone(),
-            })
-            .collect(),
-    }
+    unit.globals = ctx.globals.uses(&unit.code);
+    let returned = match results {
+        0 => interface.ret_type.clone(),
+        _ => CType::Named(super::results::type_name(results)),
+    };
+    unit.declared_by(own, &output.heading, &returned, parameters);
+    unit.before = output.comments;
+    unit.origins = symbols.addresses.then(|| lines.origins());
+    unit.commented = lines.commented;
+    unit.inline_functions = ctx.inline_functions.take();
+    unit.segment_bases = segment_bases
+        .into_iter()
+        .map(|(segment, _, provider, _)| SegmentBaseRead {
+            segment: *segment,
+            provider: provider.clone(),
+        })
+        .collect();
+    unit
 }
 
 /// The text of each referenced string that is not reached through a
@@ -1237,27 +1241,62 @@ pub fn code_mentions(text: &str, name: &str) -> bool {
 }
 
 pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
-    identifiers(text).filter_map(|(member, name)| (!member).then_some(name))
+    identifiers(text).filter_map(|(place, name)| (place == Place::Name).then_some(name))
 }
 
-/// The identifiers of `text` outside comments and literals, and whether each is that
-/// of a member.
-fn identifiers(text: &str) -> impl Iterator<Item = (bool, &str)> {
+/// The identifiers of `text` that may name a variable: those of [`code_names`], and those
+/// in comments, which speak of variables.
+pub(super) fn mentioned_names(text: &str) -> impl Iterator<Item = &str> {
+    identifiers(text).filter_map(|(place, name)| (place != Place::Member).then_some(name))
+}
+
+/// Where an identifier stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Name,
+    /// After `.` or `->`.
+    Member,
+    Comment,
+}
+
+/// The identifiers of `text` outside literals.
+fn identifiers(text: &str) -> impl Iterator<Item = (Place, &str)> {
     let bytes = text.as_bytes();
+    let word = |at: usize| {
+        let length = bytes[at..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || **byte == b'_')
+            .count();
+        at + length
+    };
     let mut at = 0;
     let mut member = false;
+    let mut comment = 0;
     std::iter::from_fn(move || {
         while at < bytes.len() {
-            if bytes[at..].starts_with(b"//") {
-                while at < bytes.len() && bytes[at] != b'\n' {
-                    at += 1;
-                }
-            } else if bytes[at..].starts_with(b"/*") {
+            let start = at;
+            if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+                at = word(at);
+                let place = if start < comment {
+                    Place::Comment
+                } else if std::mem::take(&mut member) {
+                    Place::Member
+                } else {
+                    Place::Name
+                };
+                return Some((place, &text[start..at]));
+            } else if bytes[at].is_ascii_digit() {
+                at = word(at);
+                member = false;
+            } else if at < comment {
+                at += 1;
+            } else if bytes[at..].starts_with(b"//") {
+                comment = memchr::memchr(b'\n', &bytes[at..]).map_or(bytes.len(), |end| at + end);
                 at += 2;
-                while at < bytes.len() && !bytes[at..].starts_with(b"*/") {
-                    at += 1;
-                }
-                at = (at + 2).min(bytes.len());
+            } else if bytes[at..].starts_with(b"/*") {
+                comment = memchr::memmem::find(&bytes[at + 2..], b"*/")
+                    .map_or(bytes.len(), |end| at + end + 4);
+                at += 2;
             } else if matches!(bytes[at], b'\'' | b'"') {
                 member = false;
                 let quote = bytes[at];
@@ -1274,12 +1313,6 @@ fn identifiers(text: &str) -> impl Iterator<Item = (bool, &str)> {
             } else if bytes[at..].starts_with(b"->") {
                 member = true;
                 at += 2;
-            } else if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-                let start = at;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
-                    at += 1;
-                }
-                return Some((std::mem::take(&mut member), &text[start..at]));
             } else {
                 if !bytes[at].is_ascii_whitespace() {
                     member = bytes[at] == b'.';

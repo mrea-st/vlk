@@ -5,14 +5,7 @@ fn go_return_slot_and_frame_address_compile_and_run() {
     let sp = vlk::arch::stack_pointer(Isa::X86_64);
     let mut source = String::from(HEADER);
     for (name, value) in [
-        (
-            "return_pc",
-            Expr::Load {
-                addr: Box::new(Expr::reg(sp, 64)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        ("return_pc", Expr::load(Expr::reg(sp, 64), 8)),
         (
             "argument_frame",
             Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(8)),

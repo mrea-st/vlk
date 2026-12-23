@@ -341,7 +341,7 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
                 .render_analysis(analysis, &BTreeMap::new(), &[], None)
                 .expect("the analysis renders")
                 .0
-                .code
+                .code()
         };
         let mut compared = 0;
         for function in binary.program.image().functions.values() {

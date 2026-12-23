@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::{
     BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Stmt, StmtKind,
 };
@@ -47,9 +48,7 @@ const MACHINE_REGISTER_COUNT: usize = vlk_arch::arch::aarch64::V0 as usize + 64;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct State {
-    sp: u16,
-    /// What the stack pointer on entry is a multiple of.
-    alignment: u64,
+    rules: Rules,
     /// How many of the first machine registers hold 32-bit values; none
     /// where registers are 64 bits wide.
     narrow: u16,
@@ -88,18 +87,24 @@ impl State {
         }
     }
 
-    fn entry(sp: u16, narrow: u16, alignment: u64) -> Self {
+    fn entry(rules: Rules, narrow: u16) -> Self {
         State {
-            sp,
-            alignment,
+            rules,
             narrow,
-            machine: std::array::from_fn(|index| Self::entry_value(sp, index)),
+            machine: std::array::from_fn(|index| Self::entry_value(rules.sp, index)),
             other_registers: BTreeMap::new(),
             slots: BTreeMap::new(),
             exposed: BTreeSet::new(),
             exposed_below: None,
             lost: false,
         }
+    }
+
+    /// What the stack pointer on entry is a multiple of.
+    fn alignment(&self) -> u64 {
+        self.rules.alignment.map_or(1, |alignment| {
+            1 << (alignment.residue | alignment.modulus).trailing_zeros()
+        })
     }
 
     fn register(&self, index: u16) -> Value {
@@ -156,7 +161,7 @@ impl State {
     /// A tagged address `span` past at most, when that stays within the aligned
     /// block `at` starts.
     fn tagged(&self, at: i64, span: u64) -> Option<Value> {
-        let aligned = self.alignment.min(1 << at.trailing_zeros().min(63));
+        let aligned = self.alignment().min(1 << at.trailing_zeros().min(63));
         (span < aligned).then_some(Value::Tagged(at, span))
     }
 
@@ -268,16 +273,12 @@ impl State {
                         return (Value::Bits(bits & mask), false);
                     }
                 }
-                if *op == BinOp::Or
-                    && let (Value::Frame(at), Value::Constant(mask))
-                    | (Value::Constant(mask), Value::Frame(at)) = (left.0, right.0)
+                if let (Value::Frame(at), Value::Constant(mask))
+                | (Value::Constant(mask), Value::Frame(at)) = (left.0, right.0)
+                    && let Some(value) = self.rules.with_bits(*op, Address::stack(at), mask)
+                    && let Some(offset) = value.stack()
                 {
-                    let address = Expr::bin(BinOp::Or, Expr::reg(self.sp, 64), Expr::number(mask));
-                    if let Some(offset) =
-                        crate::passes::frame_slots::frame_slot(&address, at, self.sp)
-                    {
-                        return (Value::Frame(offset), false);
-                    }
+                    return (Value::Frame(offset), false);
                 }
                 // Aligning an address moves it down, to a multiple of what
                 // both the mask and the stack pointer on entry are.
@@ -286,7 +287,7 @@ impl State {
                     | (Value::Constant(mask), Value::Beneath(top)) = (left.0, right.0)
                     && self.signed(mask) < 0
                 {
-                    let step = 1i64 << mask.trailing_zeros().min(self.alignment.trailing_zeros());
+                    let step = 1i64 << mask.trailing_zeros().min(self.alignment().trailing_zeros());
                     return (Value::Beneath(top.div_euclid(step) * step), false);
                 }
                 let bits = |value| match value {
@@ -429,7 +430,7 @@ impl State {
         // A frame address held on one way in only is no longer followed; a
         // register keeps one computed from it as such, other storage not.
         let mut unfollowed = Vec::new();
-        let sp = usize::from(self.sp);
+        let sp = usize::from(self.rules.sp);
         for (index, (held, incoming)) in self.machine.iter_mut().zip(&other.machine).enumerate() {
             if held == incoming {
                 continue;
@@ -680,7 +681,7 @@ impl State {
         };
         // The stack grows down: what is taken from the stack
         // pointer leaves it no higher.
-        let lowered = match (value, self.register(self.sp)) {
+        let lowered = match (value, self.register(self.rules.sp)) {
             (
                 Expr::Bin {
                     op: BinOp::Sub,
@@ -688,9 +689,9 @@ impl State {
                     ..
                 },
                 Value::Frame(top) | Value::Beneath(top),
-            ) if dest.index == self.sp
+            ) if dest.index == self.rules.sp
                 && !matches!(computed, Value::Frame(_) | Value::Beneath(_))
-                && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.sp) =>
+                && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.rules.sp) =>
             {
                 Some(Value::Beneath(top))
             }
@@ -702,8 +703,8 @@ impl State {
                     ..
                 },
                 Value::Beneath(top),
-            ) if dest.index == self.sp
-                && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.sp)
+            ) if dest.index == self.rules.sp
+                && matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == self.rules.sp)
                 && matches!(rhs.as_ref(), Expr::Const(..)) =>
             {
                 Some(Value::Beneath(top))
@@ -712,7 +713,7 @@ impl State {
             // that was lowered: code puts back one it saved
             // before lowering it, and none above its frame.
             (_, Value::Beneath(top))
-                if dest.index == self.sp
+                if dest.index == self.rules.sp
                     && matches!(computed, Value::Other | Value::Derived(_)) =>
             {
                 Some(Value::Beneath(top))
@@ -762,7 +763,7 @@ impl State {
             self.set(destination, value);
         }
         // The callee's frame lies below the stack pointer.
-        match self.register(self.sp) {
+        match self.register(self.rules.sp) {
             Value::Frame(top) | Value::Beneath(top) => {
                 self.slots.retain(|slot, _| *slot >= top);
             }
@@ -817,12 +818,15 @@ pub(crate) fn clobbers_knowing(
     }
     let clobbered = convention.clobbered();
     let narrow = convention.first_other_register();
-    let alignment = convention.entry_alignment().map_or(1, |alignment| {
-        1 << (alignment.residue | alignment.modulus).trailing_zeros()
-    });
+    let rules = Rules {
+        sp,
+        convention,
+        alignment: convention.entry_alignment(),
+        narrow: narrow != 0,
+    };
     let starts = vlk_ir::ir::cfg::index(blocks);
     let mut entry_states: Vec<Option<State>> = vec![None; blocks.len()];
-    entry_states[0] = Some(State::entry(sp, narrow, alignment));
+    entry_states[0] = Some(State::entry(rules, narrow));
     let mut pending = std::collections::BTreeSet::from([0]);
     let mut changed = Registers::default();
     let mut visits = 0;

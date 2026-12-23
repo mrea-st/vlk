@@ -70,13 +70,11 @@ fn condition_joins() {
                 ir.params = ["a", "b", "choose"]
                     .iter()
                     .zip(indices)
-                    .map(|(name, index)| Param {
-                        index,
-                        name: (*name).into(),
-                        ty: CType::U64,
-                    })
+                    .map(|(name, index)| Param::new(index, *name, CType::U64))
                     .collect();
-                vlk::passes::optimize(&mut ir);
+                ir = vlk::analysis::optimized_ir(binary.program(), ir)
+                    .expect("the passes finish")
+                    .ir;
                 printed.push_str(&vlk::render::render(&ir, &[], &Default::default(), &[]));
                 let mask = u64::MAX >> (64 - width);
                 let sign = 1u64 << (width - 1);

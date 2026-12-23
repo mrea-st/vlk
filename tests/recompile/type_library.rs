@@ -416,11 +416,7 @@ fn header_variables_keep_declared_names_and_types() {
             syntax::run_printed(&code, "", assertions);
             if name == "optind" {
                 ir.ret_type = CType::int(1, false);
-                ir.blocks[0].stmts = vec![Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::number(0x9000)),
-                    width: 1,
-                    signed: false,
-                })];
+                ir.blocks[0].stmts = vec![Stmt::ret(Expr::load(Expr::number(0x9000), 1))];
                 let partial = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
                 assert!(!partial.contains("extern "), "{partial}");
                 syntax::run_printed(
@@ -429,17 +425,9 @@ fn header_variables_keep_declared_names_and_types() {
                     "optind = 0x123456ab; return read_object() != 0xab;",
                 );
                 ir.ret_type = CType::I32;
-                ir.blocks[0].stmts.insert(
-                    0,
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Store {
-                            addr: Expr::number(0x9000),
-                            width: 1,
-                            value: Expr::number(0xcd),
-                        },
-                    },
-                );
+                ir.blocks[0]
+                    .stmts
+                    .insert(0, Stmt::store(Expr::number(0x9000), Expr::number(0xcd), 1));
                 ir.blocks[0].stmts[1] = Stmt::ret(Expr::Load {
                     addr: Box::new(Expr::number(0x9000)),
                     width: 4,
@@ -492,11 +480,7 @@ fn header_variable_import_slots_keep_address_storage() {
         "read_slot",
         vec![],
         CType::U64,
-        vec![Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::number(0x9000)),
-            width: 8,
-            signed: false,
-        })],
+        vec![Stmt::ret(Expr::load(Expr::number(0x9000), 8))],
     );
     let code = vlk::render::render(&ir, &[], &symbols, &[(0x9000, 8)]);
     assert!(code.contains("extern uint64_t data_stderr_9000;"), "{code}");

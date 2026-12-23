@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::Candidate;
 use super::candidates::kept;
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt, StmtKind};
 
 /// What one side does in the loop headed by one block.
@@ -96,29 +97,21 @@ fn loops(blocks: &[Block]) -> BTreeMap<u64, (usize, BTreeSet<usize>)> {
 
 /// The constant `value` adds to `register`, kept to `width` bits.
 fn step(value: &Expr, register: u16, width: u8) -> Option<u64> {
-    let mask = |value: u64| {
-        if width >= 64 {
-            value
-        } else {
-            value & ((1u64 << width) - 1)
-        }
-    };
+    let ones = mask(u32::from(width));
     match value {
         Expr::Bin { op, lhs, rhs, .. } => match (op, lhs.as_ref(), rhs.as_ref()) {
             (BinOp::Add, Expr::Reg { index, width: read }, Expr::Const(constant, _))
             | (BinOp::Add, Expr::Const(constant, _), Expr::Reg { index, width: read })
                 if *index == register && *read >= width =>
             {
-                Some(mask(*constant))
+                Some(constant & ones)
             }
             (BinOp::Sub, Expr::Reg { index, width: read }, Expr::Const(constant, _))
                 if *index == register && *read >= width =>
             {
-                Some(mask(constant.wrapping_neg()))
+                Some(constant.wrapping_neg() & ones)
             }
-            (BinOp::And, inner, Expr::Const(low, _))
-                if width < 64 && *low == (1u64 << width) - 1 =>
-            {
+            (BinOp::And, inner, Expr::Const(low, _)) if width < 64 && *low == ones => {
                 step(inner, register, width)
             }
             _ => None,
@@ -248,12 +241,8 @@ fn side(blocks: &[Block], header: usize, body: &BTreeSet<usize>) -> Side {
 
 /// The k with `k * divisor = value` modulo 2^bits, the least such.
 fn quotient(value: u64, divisor: u64, bits: u8) -> Option<u64> {
-    let mask = if bits >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << bits) - 1
-    };
-    let (value, divisor) = (value & mask, divisor & mask);
+    let ones = mask(u32::from(bits));
+    let (value, divisor) = (value & ones, divisor & ones);
     if divisor == 0 {
         return None;
     }
@@ -267,12 +256,7 @@ fn quotient(value: u64, divisor: u64, bits: u8) -> Option<u64> {
         inverse = inverse.wrapping_mul(2u64.wrapping_sub(odd.wrapping_mul(inverse)));
     }
     let left = u32::from(bits).saturating_sub(shift);
-    let low = if left >= 64 {
-        u64::MAX
-    } else {
-        (1u64 << left) - 1
-    };
-    Some(((value >> shift).wrapping_mul(inverse)) & low)
+    Some((value >> shift).wrapping_mul(inverse) & mask(left))
 }
 
 fn scaled(register: u16, factor: u64) -> Expr {

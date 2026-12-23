@@ -131,10 +131,7 @@ fn saved_virtual_target_is_not_reloaded_after_a_store() {
         panic!("an entry of the table");
     };
     let load = std::mem::replace(table.as_mut(), Expr::reg(saved, 64));
-    let saved = vlk::ir::RegRef {
-        index: saved,
-        width: 64,
-    };
+    let saved = vlk::ir::RegRef::new(saved, 64);
     block.stmts.splice(
         position..position,
         [

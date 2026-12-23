@@ -6,9 +6,9 @@ use super::super::{
 };
 use crate::lift::lanes::{complement, replicate};
 use vlk_arch::arch::x86::{K0, vector_slot};
-use vlk_ir::ir::RegRef;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::temporaries::{X86_HELD, X86_HELD_COUNT};
+use vlk_ir::ir::{MachineInstruction, RegRef};
 
 /// How an instruction reads and writes vector registers, in whichever encoding it has.
 /// Values are lists of 64-bit slots, the lowest first.
@@ -96,6 +96,12 @@ impl<'a> Form<'a> {
     }
 
     pub(super) fn hold(&self, lifter: &mut Lifter, value: Expr) -> Expr {
+        let held = self.held(lifter);
+        lifter.out.stmts.push(Stmt::assign(held, value));
+        Expr::reg(held.index, held.width)
+    }
+
+    fn held(&self, lifter: &mut Lifter) -> RegRef {
         let next = self.held.get();
         assert!(
             next < X86_HELD_COUNT,
@@ -104,11 +110,7 @@ impl<'a> Form<'a> {
         self.held.set(next + 1);
         let index = X86_HELD + next;
         lifter.out.preserve(Write::Register(index, None));
-        lifter
-            .out
-            .stmts
-            .push(Stmt::assign(RegRef { index, width: 64 }, value));
-        Expr::reg(index, 64)
+        RegRef { index, width: 64 }
     }
 
     /// The slots operand `index` has, a vector register or memory in place of one.
@@ -125,8 +127,8 @@ impl<'a> Form<'a> {
         self.read_parts(index, self.parts)
     }
 
-    /// The first `parts` slots of operand `index`, a vector register or memory; a
-    /// broadcast repeats its one element.
+    /// The first `parts` slots of operand `index`, a vector register or memory, all of
+    /// which is read whatever the opmask; a broadcast repeats its one element.
     pub(super) fn read_parts(&self, index: u32, parts: usize) -> Option<Vec<Expr>> {
         if self.ins.op_kind(index) == OpKind::Register {
             let (number, length) = vector(self.ins.op_register(index))?;
@@ -145,16 +147,93 @@ impl<'a> Form<'a> {
             };
             return Some(vec![element; parts]);
         }
-        // A masked load reads only the lanes its mask selects and does not fault on
-        // the others, which a whole read would.
-        if self.mask.is_some() {
-            return None;
-        }
         Some(
             (0..parts)
                 .map(|part| load_at(offset(&address, 8 * part), 8))
                 .collect(),
         )
+    }
+
+    /// The slots that hold the first `lanes` lanes of `bits` of operand `index`. Those
+    /// the opmask leaves out are not read from memory, where they may fault, and are zero.
+    pub(super) fn read_lanes(
+        &self,
+        lifter: &mut Lifter,
+        index: u32,
+        lanes: usize,
+        bits: u32,
+    ) -> Option<Vec<Expr>> {
+        let bytes = lanes * bits as usize / 8;
+        let parts = bytes.div_ceil(8);
+        if self.ins.op_kind(index) == OpKind::Register {
+            return self.read_parts(index, parts);
+        }
+        if self.ins.is_broadcast() {
+            return Some(vec![self.repeated(lifter, index, lanes, bits)?; parts]);
+        }
+        match self.mask {
+            Some(mask) => self.load_lanes(lifter, index, Expr::reg(mask, 64), (lanes, bits)),
+            None if bytes < 8 => Some(vec![self.element(index, bytes as u8)?]),
+            None => self.read_parts(index, parts),
+        }
+    }
+
+    /// The same for as many lanes as the longest vector has.
+    pub(super) fn read_each(
+        &self,
+        lifter: &mut Lifter,
+        index: u32,
+        bits: u32,
+    ) -> Option<Vec<Expr>> {
+        self.read_lanes(lifter, index, self.parts * (64 / bits) as usize, bits)
+    }
+
+    /// A slot of the element of `bits` in operand `index` again and again, for as many
+    /// `lanes`. One in memory is read only where the opmask selects any of them.
+    pub(super) fn repeated(
+        &self,
+        lifter: &mut Lifter,
+        index: u32,
+        lanes: usize,
+        bits: u32,
+    ) -> Option<Expr> {
+        let element = match self.mask {
+            Some(slot) if self.ins.op_kind(index) == OpKind::Memory => {
+                let selected = low_bits(Expr::reg(slot, 64), lanes as u32);
+                let any = Expr::holds(Cond::Ne, 64, selected, Expr::number(0));
+                self.load_lanes(lifter, index, any, (1, bits))?.pop()?
+            }
+            _ => self.element(index, (bits / 8) as u8)?,
+        };
+        Some(replicate(element, bits as u8))
+    }
+
+    /// The slots of the lanes of `bits` in memory operand `index` that `selected` has a
+    /// bit for, the others zero and not read.
+    pub(super) fn load_lanes(
+        &self,
+        lifter: &mut Lifter,
+        index: u32,
+        selected: Expr,
+        (lanes, bits): (usize, u32),
+    ) -> Option<Vec<Expr>> {
+        let address = self.memory(index)?;
+        let slots: Vec<RegRef> = (0..(lanes * bits as usize).div_ceil(64))
+            .map(|_| self.held(lifter))
+            .collect();
+        let values = slots
+            .iter()
+            .map(|slot| Expr::reg(slot.index, slot.width))
+            .collect();
+        let instruction = MachineInstruction::LoadLanes {
+            lanes: lanes as u8,
+            bits: bits as u8,
+        };
+        lifter
+            .out
+            .stmts
+            .push(Stmt::machine(instruction, vec![address, selected], slots));
+        Some(values)
     }
 
     fn memory(&self, index: u32) -> Option<Expr> {
@@ -180,6 +259,18 @@ impl<'a> Form<'a> {
         Some((self.read(self.first)?, self.read(self.first + 1)?))
     }
 
+    /// The sources of an operation that takes lanes of `bits` one by one.
+    pub(super) fn lane_sources(
+        &self,
+        lifter: &mut Lifter,
+        bits: u32,
+    ) -> Option<(Vec<Expr>, Vec<Expr>)> {
+        Some((
+            self.read_each(lifter, self.first, bits)?,
+            self.read_each(lifter, self.first + 1, bits)?,
+        ))
+    }
+
     pub(super) fn destination(&self) -> Option<u16> {
         (self.ins.op0_kind() == OpKind::Register)
             .then(|| vector(self.ins.op0_register()).map(|(number, _)| number))
@@ -196,8 +287,7 @@ impl<'a> Form<'a> {
         )
     }
 
-    /// Stores `values` from the address of the destination on; a masked store, which
-    /// writes only the selected lanes, is none.
+    /// Stores `values` from the address of the destination on; none under an opmask.
     pub(super) fn store(&self, lifter: &mut Lifter, values: Vec<Expr>, width: u8) -> Option<()> {
         if self.mask.is_some() {
             return None;
@@ -206,6 +296,41 @@ impl<'a> Form<'a> {
         for (part, value) in values.into_iter().enumerate() {
             lifter.out.store(offset(&address, 8 * part), value, width);
         }
+        Some(())
+    }
+
+    /// Stores the lanes of `bits` in `values` that the opmask selects.
+    pub(super) fn store_lanes(
+        &self,
+        lifter: &mut Lifter,
+        values: Vec<Expr>,
+        bits: u32,
+    ) -> Option<()> {
+        let Some(mask) = self.mask else {
+            return self.store(lifter, values, 8);
+        };
+        self.store_selected(lifter, Expr::reg(mask, 64), values, bits)
+    }
+
+    /// Stores the lanes of `bits` in `values` that `selected` has a bit for.
+    pub(super) fn store_selected(
+        &self,
+        lifter: &mut Lifter,
+        selected: Expr,
+        values: Vec<Expr>,
+        bits: u32,
+    ) -> Option<()> {
+        let instruction = MachineInstruction::StoreLanes {
+            lanes: (values.len() * (64 / bits) as usize) as u8,
+            bits: bits as u8,
+        };
+        let mut inputs = vec![self.memory(0)?, selected];
+        inputs.extend(values);
+        lifter.out.preserve(Write::Memory);
+        lifter
+            .out
+            .stmts
+            .push(Stmt::machine(instruction, inputs, Vec::new()));
         Some(())
     }
 

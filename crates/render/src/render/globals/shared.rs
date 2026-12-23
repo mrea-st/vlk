@@ -1,0 +1,376 @@
+//! The data the functions of a program name, declared once for all of them.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use vlk_ir::ir::ConstantTable;
+use vlk_types::types::CType;
+
+use super::super::unit::Definition;
+use super::{Base, CLOSE, OPEN, View, table_definition, view_pointer};
+
+/// The data one function names.
+#[derive(Clone, Default)]
+pub(in crate::render) struct Uses {
+    pub(super) base: Arc<Base>,
+    pub(super) objects: BTreeMap<u64, Object>,
+    /// Each view by the name its places hold: its address, and whether it is indexed.
+    pub(super) views: FxHashMap<String, (u64, View, bool)>,
+    /// The name of each datum viewed, which nothing else in the function has.
+    pub(super) names: BTreeMap<u64, String>,
+    pub(super) tables: Vec<ConstantTable>,
+}
+
+/// Data of a known type.
+#[derive(Clone)]
+pub(super) struct Object {
+    pub(super) name: String,
+    pub(super) ty: Option<CType>,
+    pub(super) size: u64,
+    pub(super) header: Option<&'static str>,
+}
+
+impl Object {
+    fn pointer(&self) -> String {
+        if matches!(self.ty, Some(CType::Array(_))) {
+            self.name.clone()
+        } else {
+            format!("(&{})", self.name)
+        }
+    }
+
+    fn declaration(&self, address: u64) -> Definition {
+        if let Some(header) = self.header {
+            return Definition::include(header);
+        }
+        let declared = self.ty.as_ref().map_or_else(
+            || self.name.clone(),
+            |ty| super::super::declaration(ty, &self.name),
+        );
+        Definition::object(
+            self.ty.as_ref(),
+            format!("extern {declared}; /* address: 0x{address:x} */"),
+        )
+    }
+}
+
+/// How a view reads under the declaration of its datum.
+struct Written {
+    pointer: String,
+    value: String,
+}
+
+/// Views that overlap, or that read parts of one named datum, from its start.
+struct Group {
+    base: u64,
+    views: Vec<(u64, View, bool)>,
+}
+
+/// The declarations of what several functions name, and how each view is written under
+/// them.
+pub(in crate::render) struct Shared {
+    declarations: Vec<Definition>,
+    written: FxHashMap<(u64, u8), Written>,
+}
+
+impl Shared {
+    /// Those of functions given each with its code.
+    pub(in crate::render) fn of<'u>(functions: impl Iterator<Item = (&'u Uses, &'u str)>) -> Self {
+        let functions: Vec<_> = functions
+            .filter(|(uses, _)| !uses.objects.is_empty() || !uses.views.is_empty())
+            .collect();
+        let mut shared = Self {
+            declarations: Vec::new(),
+            written: FxHashMap::default(),
+        };
+        let Some((first, _)) = functions.first() else {
+            return shared;
+        };
+        let base = &first.base;
+        let mut objects: BTreeMap<u64, &Object> = BTreeMap::new();
+        let mut views: BTreeMap<(u64, u8), (View, bool)> = BTreeMap::new();
+        let mut viewers: FxHashMap<(u64, u8), Vec<usize>> = FxHashMap::default();
+        for (at, (uses, _)) in functions.iter().enumerate() {
+            for (address, object) in &uses.objects {
+                objects.entry(*address).or_insert(object);
+            }
+            for (address, view, array) in uses.views.values() {
+                views
+                    .entry((*address, view.key()))
+                    .and_modify(|(_, known)| *known |= array)
+                    .or_insert((*view, *array));
+                viewers.entry((*address, view.key())).or_default().push(at);
+            }
+        }
+        // What one function knows the type of, another may only view.
+        views.retain(|(address, key), (view, _)| {
+            let object = objects
+                .range(..=*address)
+                .next_back()
+                .filter(|(start, object)| {
+                    (address - *start)
+                        .checked_add(view.width())
+                        .is_some_and(|end| end <= object.size)
+                });
+            if let Some((start, object)) = object {
+                let pointer = view_pointer(&object.pointer(), "", view.ty(), address - start);
+                let written = Written {
+                    value: format!("*{pointer}"),
+                    pointer,
+                };
+                shared.written.insert((*address, *key), written);
+            }
+            object.is_none()
+        });
+        let named: FxHashSet<u64> = functions
+            .iter()
+            .flat_map(|(uses, _)| uses.names.keys().copied())
+            .collect();
+        let mut taken: FxHashSet<String> =
+            objects.values().map(|object| object.name.clone()).collect();
+        for group in groups(base, &objects, &named, &views) {
+            let users: BTreeSet<usize> = group
+                .views
+                .iter()
+                .flat_map(|(address, view, _)| &viewers[&(*address, view.key())])
+                .copied()
+                .collect();
+            let users: Vec<_> = users.into_iter().map(|at| functions[at]).collect();
+            let name = name(group.base, &users, &mut taken);
+            shared.declare(base, &group, &name, &users);
+        }
+        let declared = objects
+            .iter()
+            .map(|(address, object)| object.declaration(*address));
+        shared.declarations.extend(declared);
+        shared
+    }
+
+    fn declare(&mut self, base: &Base, group: &Group, name: &str, users: &[(&Uses, &str)]) {
+        let start = group.base;
+        let mut primary = group.views[0].1;
+        let mut extent = 0;
+        let mut array = false;
+        for (address, view, indexed) in &group.views {
+            if *address == start && view.width() > primary.width() {
+                primary = *view;
+            }
+            extent = extent.max((address - start).saturating_add(view.width()));
+            array |= indexed;
+        }
+        // A datum read in one width at whole steps is an array of it.
+        let elements = base.extents.contains_key(&start)
+            && group.views.iter().any(|(address, ..)| *address != start)
+            && group.views.iter().all(|(address, view, _)| {
+                view.key() == primary.key() && (address - start).is_multiple_of(primary.width())
+            });
+        let ty = if extent > primary.width() && !elements {
+            "uint8_t"
+        } else {
+            primary.ty()
+        };
+        array |= extent > primary.width() || elements;
+        let pointer = if array {
+            name.to_owned()
+        } else {
+            format!("(&{name})")
+        };
+        for (address, view, _) in &group.views {
+            let offset = address - start;
+            let written = if elements {
+                let index = offset / primary.width();
+                Written {
+                    pointer: if index == 0 {
+                        name.to_owned()
+                    } else {
+                        format!("({name} + {index})")
+                    },
+                    value: format!("{name}[{index}]"),
+                }
+            } else {
+                let pointer = view_pointer(&pointer, ty, view.ty(), offset);
+                let whole = offset == 0 && view.ty() == ty;
+                Written {
+                    value: match (whole, array) {
+                        (true, false) => name.to_owned(),
+                        (true, true) => format!("{name}[0]"),
+                        (false, _) => format!("*{pointer}"),
+                    },
+                    pointer,
+                }
+            };
+            self.written.insert((*address, view.key()), written);
+        }
+        // Read-only data every function reads no further than it is known to reach is
+        // defined, so that the program compiles and runs without the binary.
+        let table = users
+            .iter()
+            .map(|(uses, _)| {
+                uses.tables.iter().find(|table| {
+                    table.address == start
+                        && array
+                        && matches!(primary, View::Unsigned(width) if width == table.width)
+                        && extent <= u64::from(table.width)
+                        && !base.bindings.contains_key(&start)
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+            .and_then(|tables| tables.into_iter().max_by_key(|table| table.values.len()));
+        if let Some(table) = table {
+            let values: Vec<String> = table
+                .values
+                .iter()
+                .map(|value| {
+                    if *value < 256 {
+                        value.to_string()
+                    } else {
+                        format!("0x{value:x}")
+                    }
+                })
+                .collect();
+            let text = table_definition(ty, name, &values, start);
+            self.declarations.push(Definition::object(None, text));
+            return;
+        }
+        let suffix = if array { "[]" } else { "" };
+        let mut text = format!("extern {ty} {name}{suffix}; /* address: 0x{start:x} */");
+        if let Some((symbol, addend)) = base.bindings.get(&start) {
+            text.push_str(&format!(
+                "\n/* Initial pointer: {symbol}, byte addend {addend}. */"
+            ));
+        }
+        self.declarations.push(Definition::object(None, text));
+    }
+
+    /// `code`, the function that has `uses`, with its places written.
+    pub(in crate::render) fn written(&self, uses: &Uses, code: &str) -> String {
+        let mut parts = code.split(OPEN);
+        let mut output = parts.next().unwrap_or("").to_owned();
+        for part in parts {
+            let Some((name, rest)) = part.split_once(CLOSE) else {
+                output.push_str(part);
+                continue;
+            };
+            let (address, view, _) = uses.views[name];
+            let Written { pointer, value } = &self.written[&(address, view.key())];
+            if output.ends_with('*') {
+                output.pop();
+                output.push_str(value);
+            } else {
+                output.push_str(pointer);
+            }
+            output.push_str(rest);
+        }
+        output
+    }
+
+    pub(in crate::render) fn into_declarations(self) -> Vec<Definition> {
+        self.declarations
+    }
+}
+
+fn groups(
+    base: &Base,
+    objects: &BTreeMap<u64, &Object>,
+    named: &FxHashSet<u64>,
+    views: &BTreeMap<(u64, u8), (View, bool)>,
+) -> Vec<Group> {
+    let datum_of = |address: u64, view: View| {
+        let part_of = base
+            .extents
+            .range(..=address)
+            .next_back()
+            .filter(|(start, size)| {
+                **start != address
+                    && named.contains(start)
+                    && !base.names.contains_key(&address)
+                    && !objects.contains_key(start)
+                    && address
+                        .checked_add(view.width())
+                        .is_some_and(|end| end <= *start + *size)
+            })
+            .map(|(start, _)| *start);
+        part_of.or_else(|| base.extents.contains_key(&address).then_some(address))
+    };
+    // Only a datum read as one array keeps its parts together: other
+    // parts read as themselves, without a cast each.
+    let mut layouts: FxHashMap<u64, Option<u8>> = FxHashMap::default();
+    for ((address, _), (view, _)) in views {
+        if let Some(start) = datum_of(*address, *view) {
+            let key = (address - start)
+                .is_multiple_of(view.width())
+                .then_some(view.key());
+            layouts
+                .entry(start)
+                .and_modify(|layout| {
+                    if *layout != key {
+                        *layout = None;
+                    }
+                })
+                .or_insert(key);
+        }
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut end = 0;
+    for ((address, _), (view, array)) in views {
+        let datum = datum_of(*address, *view)
+            .filter(|start| layouts.get(start).is_some_and(Option::is_some));
+        let joins = groups.last().is_some_and(|group| {
+            datum == Some(group.base)
+                || *address < end
+                || group
+                    .views
+                    .last()
+                    .is_some_and(|(previous, ..)| previous == address)
+        });
+        if !joins {
+            groups.push(Group {
+                base: datum.unwrap_or(*address),
+                views: Vec::new(),
+            });
+        }
+        end = end.max(address.saturating_add(view.width()));
+        let group = groups.last_mut().expect("a group was just inserted");
+        group.views.push((*address, *view, *array));
+    }
+    groups
+}
+
+/// The name of the datum at `address`, one of those its `users` have for it that means
+/// nothing else in any of them.
+fn name(address: u64, users: &[(&Uses, &str)], taken: &mut FxHashSet<String>) -> String {
+    let own = |uses: &Uses| uses.names.get(&address).cloned();
+    let proposed: BTreeSet<(usize, String)> = users
+        .iter()
+        .filter_map(|(uses, _)| own(uses))
+        .map(|name| (name.len(), name))
+        .collect();
+    let agreed = proposed.len() == 1 && users.iter().all(|(uses, _)| own(uses).is_some());
+    let vacant = |name: &str| {
+        !taken.contains(name)
+            && (agreed
+                || users.iter().all(|(uses, code)| {
+                    own(uses).as_deref() == Some(name)
+                        || !outside_places(code).any(|word| word == name)
+                }))
+    };
+    let first = &proposed.first().expect("a user names its data").1;
+    let numbered = (2..).map(|number| format!("{first}_{address:x}_{number}"));
+    let name = proposed
+        .iter()
+        .map(|(_, name)| name.clone())
+        .chain([format!("{first}_{address:x}")])
+        .chain(numbered)
+        .find(|name| vacant(name))
+        .expect("a name nothing has");
+    taken.insert(name.clone());
+    name
+}
+
+/// The names in `code` other than those its places hold.
+fn outside_places(code: &str) -> impl Iterator<Item = &str> {
+    code.split(OPEN)
+        .map(|part| part.split_once(CLOSE).map_or(part, |(_, rest)| rest))
+        .flat_map(super::super::function::code_names)
+}

@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use super::frame::FrameAddresses;
 use crate::{BITS, MEMORY, Script, modeled, registers_read};
-use vlk_ir::ir::memory::FrameAddresses;
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{Expr, RegRef, Stmt};
 use vlk_smt::smt::{Value, constant, low, memory_value_read, signed, wrapped};

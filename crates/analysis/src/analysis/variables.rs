@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use crate::analysis::signature::unwrapped;
 use crate::analysis::typing::SignEvidence;
 use crate::analysis::widths::Narrow;
+use vlk_ir::ir::visit::low_word;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
@@ -1375,34 +1376,17 @@ impl Uses {
     }
 }
 
-fn copied(expr: &Expr) -> Option<u16> {
-    match expr {
+/// The register `expr` copies, all of it or its low word.
+pub(super) fn copied(expr: &Expr) -> Option<u16> {
+    match low_word(expr) {
         Expr::Reg { index, .. } => Some(*index),
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
-            Expr::Reg { index, .. } => Some(*index),
-            _ => None,
-        },
         _ => None,
     }
 }
 
 pub fn base(addr: &Expr) -> Option<u16> {
     // An address wrapped to 32 bits, as a 32-bit target computes it.
-    if let Expr::Bin {
-        op: BinOp::And,
-        lhs,
-        rhs,
-        ..
-    } = addr
-        && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-    {
-        return base(lhs);
-    }
+    let addr = low_word(addr);
     fn terms<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
         match expr {
             Expr::Bin {

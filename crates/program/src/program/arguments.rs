@@ -8,7 +8,8 @@ use vlk_types::types::{
 pub struct Arguments {
     /// Those in integer registers, then those on the stack, then those in floating-point
     /// registers. What the calls of an import show under a convention that counts both
-    /// kinds together is in the order of the positions.
+    /// kinds together is in the order of the positions, and what the prototype of a
+    /// library function declares for a target of 64-bit words is in its order.
     pub values: Vec<ValueAbi>,
     pub source: Source,
     /// The registers its body reads of them, where known.

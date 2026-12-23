@@ -1177,6 +1177,17 @@ fn wine_output(command: &mut Command, phase: &str, timeout: Duration) -> std::io
     }
 }
 
+/// What the program wrote to standard error. The processes Wine starts beside it share
+/// the stream, and Wine reports there when one of them crashes; a crash of the program
+/// itself changes its exit status, which is compared apart from this.
+fn without_wine_crashes(stderr: &str) -> String {
+    stderr
+        .replace("\r\n", "\n")
+        .split_inclusive('\n')
+        .filter(|line| !line.starts_with("wine: Unhandled "))
+        .collect()
+}
+
 fn wine_starts(command: &mut Command, expected: i32, phase: &str) -> bool {
     match wine_output(command, phase, Duration::from_secs(45)) {
         Ok(output) if output.status.code() == Some(expected) => true,
@@ -1328,6 +1339,7 @@ fn windows_programs_run_as_in_wine() {
                     ("stderr", report.stderr, native.stderr),
                 ] {
                     let expected = match String::from_utf8(expected) {
+                        Ok(expected) if stream == "stderr" => without_wine_crashes(&expected),
                         Ok(expected) => expected.replace("\r\n", "\n"),
                         Err(error) => {
                             differences.push(format!("{phase} {stream}: {error}"));

@@ -25,14 +25,8 @@ enum Node {
 /// A pointer in a register plus a constant: the register and the constant. An address
 /// computed at 32 bits is read without the wrap, which no object reaches.
 fn field_address(value: &Expr, bits: u8) -> Option<(u16, u64)> {
-    match value {
+    match vlk_ir::ir::visit::unmasked(value, bits.into()) {
         Expr::Reg { index, width } if holds_pointer(*width, bits) => Some((*index, 0)),
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if bits == 32 && **rhs == Expr::number(0xffff_ffff) => field_address(lhs, bits),
         Expr::Bin {
             op: vlk_ir::ir::BinOp::Add,
             lhs,

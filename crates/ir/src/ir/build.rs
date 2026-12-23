@@ -36,6 +36,16 @@ impl Expr {
         Expr::Const(value, origin)
     }
 
+    /// The `width` bytes at `addr`, zeros above them.
+    #[must_use]
+    pub fn load(addr: Expr, width: u8) -> Self {
+        Expr::Load {
+            addr: Box::new(addr),
+            width,
+            signed: false,
+        }
+    }
+
     /// `lhs op rhs` on the low `width` bits of each, zeros above them in the result.
     /// The result has the one form [`Expr::Bin`] states.
     #[must_use]

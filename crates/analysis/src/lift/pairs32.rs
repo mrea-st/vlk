@@ -687,7 +687,7 @@ pub fn join(low: Expr, high: Expr) -> Expr {
     )
 }
 
-pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> bool {
+pub(super) fn call(program: &Program, caller: u64, target: Option<u64>, stmt: &mut Stmt) -> bool {
     let image = program.image();
     let Some(target) = target else { return false };
     if image
@@ -703,7 +703,7 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
         Some((params, ret)) => (params, Some(ret)),
         None => match inference::parameters(program, target) {
             Some(params) => (params, None),
-            None if undeclared_wide_result(program, target) => {
+            None if undeclared_wide_result(program, caller, target) => {
                 logical_result(stmt, 64);
                 return true;
             }
@@ -759,28 +759,29 @@ pub(super) fn call(program: &Program, target: Option<u64>, stmt: &mut Stmt) -> b
     false
 }
 
-/// Whether callers read both result words of a function of another module
-/// that nothing declares. Of a function defined here that would be no
-/// evidence: a caller may know that it leaves the second register alone.
-fn undeclared_wide_result(program: &Program, target: u64) -> bool {
-    let image = program.image();
+/// Whether `caller` or another function reads both result words of a
+/// function whose code is not here and that nothing declares.
+fn undeclared_wide_result(program: &Program, caller: u64, target: u64) -> bool {
+    super::convention_of(program, target).splits_wide_arguments()
+        && undeclared(program.image(), target)
+        && callers::reads_high_result(program, caller, target)
+}
+
+/// Whether neither code nor a declaration tells what the function at
+/// `target` returns. Of a function defined here, a caller that reads the
+/// second result register is no evidence: it may know that the function
+/// leaves that register alone.
+fn undeclared(image: &Image, target: u64) -> bool {
     let defined = image
         .functions
         .get(&target)
         .is_some_and(|function| !function.is_import_stub());
-    if defined
-        || !super::convention_of(program, target).splits_wide_arguments()
-        || dwarf::function_types(image, target).is_some()
-    {
-        return false;
-    }
-    let Some((name, _)) = callee_name(image, target) else {
-        return false;
-    };
-    // This helper leaves the remainder in the second register.
-    RuntimeDivision::of(image, Some(target)) != Some(RuntimeDivision::Word)
-        && vlk_prototypes::prototypes::for_image(name, image).is_none()
-        && callers::reads_high_result(program, target)
+    !defined
+        && dwarf::function_types(image, target).is_none()
+        // This helper leaves the remainder in the second register.
+        && RuntimeDivision::of(image, Some(target)) != Some(RuntimeDivision::Word)
+        && callee_name(image, target)
+            .is_none_or(|(name, _)| vlk_prototypes::prototypes::for_image(name, image).is_none())
 }
 
 /// A call of a function that a convention of 32-bit words passes composites
@@ -1128,9 +1129,14 @@ fn logical_result(stmt: &mut Stmt, width: u8) {
 /// The statements that take the place of the call `stmt` of the function at `target`: the
 /// call with its arguments and its result as values, and the words of the result, and of
 /// the remainder of a runtime division, in the registers the function leaves them in.
-pub(super) fn split_call(program: &Program, target: Option<u64>, mut stmt: Stmt) -> Vec<Stmt> {
+pub(super) fn split_call(
+    program: &Program,
+    caller: u64,
+    target: Option<u64>,
+    mut stmt: Stmt,
+) -> Vec<Stmt> {
     let image = program.image();
-    let pair = call(program, target, &mut stmt);
+    let pair = call(program, caller, target, &mut stmt);
     super::soft_float::lower(image, target, &mut stmt);
     let division = RuntimeDivision::of(image, target)
         .filter(|division| pair || *division == RuntimeDivision::Word);

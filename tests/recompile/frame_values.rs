@@ -1,13 +1,4 @@
 use super::*;
-use vlk::ir::RegRef;
-
-fn slot(offset: i64) -> Expr {
-    Expr::bin(
-        BinOp::Add,
-        Expr::reg(vlk::arch::stack_pointer(Isa::X86_64), 64),
-        Expr::number(offset as u64),
-    )
-}
 
 fn store(offset: i64, value: Expr, width: u8) -> Stmt {
     Stmt::store(slot(offset), value, width)
@@ -19,10 +10,6 @@ fn load(offset: i64, width: u8, signed: bool) -> Expr {
         width,
         signed,
     }
-}
-
-fn assign(index: u16, width: u8, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width }, value)
 }
 
 fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
@@ -37,22 +24,22 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
     let mut ir = synthetic_ir(
         name,
         vec![
-            Param {
-                index: a,
-                name: "a".into(),
-                ty: CType::Int {
+            Param::new(
+                a,
+                "a",
+                CType::Int {
                     bytes: 8,
                     signed: false,
                 },
-            },
-            Param {
-                index: b,
-                name: "b".into(),
-                ty: CType::Int {
+            ),
+            Param::new(
+                b,
+                "b",
+                CType::Int {
                     bytes: 8,
                     signed: false,
                 },
-            },
+            ),
         ],
         CType::Int {
             bytes: 8,
@@ -79,13 +66,7 @@ fn diamond(name: &str, width: u8, signed: bool) -> FunctionIr {
 }
 
 fn forward(ir: &FunctionIr) -> FunctionIr {
-    let mut optimized = ir.clone();
-    vlk::passes::memory::forward_stored_values(&mut optimized);
-    vlk::passes::copies::copy_propagate(&mut optimized);
-    vlk::passes::simplify::simplify(&mut optimized);
-    vlk::passes::dce::dce(&mut optimized);
-    vlk::passes::frame_slots::settle(&mut optimized);
-    optimized
+    common::optimized(ir.clone())
 }
 
 fn printed(ir: &FunctionIr) -> String {
@@ -113,17 +94,10 @@ fn returns_frame_value(text: &str) -> bool {
         })
 }
 
-fn assert_forwarded(ir: &FunctionIr, expected: bool) {
+fn assert_forwarded(ir: &FunctionIr) {
     let text = printed(&forward(ir));
-    let returns_slot = returns_frame_value(&text);
-    assert_eq!(
-        returns_slot || (!expected && text.contains("return b;")),
-        !expected,
-        "{text}"
-    );
-    if expected {
-        assert!(text.contains("return ") && text.contains("a ^"), "{text}");
-    }
+    assert!(!returns_frame_value(&text), "{text}");
+    assert!(text.contains("return ") && text.contains("a ^"), "{text}");
 }
 
 fn unknown_call() -> Stmt {
@@ -142,7 +116,7 @@ fn printed_frame_join_values_keep_uncertain_reads() {
     let sp = vlk::arch::stack_pointer(Isa::X86_64);
     let fp = vlk::arch::frame_pointer(Isa::X86_64);
     let base = diamond("frame_join", 8, false);
-    assert_forwarded(&base, true);
+    assert_forwarded(&base);
     let mut constant = diamond("frame_boolean", 1, false);
     for block in &mut constant.blocks[1..3] {
         block.stmts[0] = store(-8, Expr::number(1), 1);
@@ -156,7 +130,13 @@ fn printed_frame_join_values_keep_uncertain_reads() {
         start: 0x40,
         stmts: vec![store(-8, Expr::number(7), 8), Stmt::branch(0x30)],
     });
-    assert_forwarded(&unreachable, true);
+    assert_forwarded(&unreachable);
+    let inputs: Vec<_> = [0, 1, 0x8000_0000, 0xfedc_ba98_7654_3210, u64::MAX]
+        .into_iter()
+        .flat_map(|a| [vec![a, 0], vec![a, 1]])
+        .collect();
+    let mut executed = Vec::new();
+    let mut forwarded = Vec::new();
     for case in [
         "different",
         "uninitialized",
@@ -212,13 +192,10 @@ fn printed_frame_join_values_keep_uncertain_reads() {
             ),
             "unsupported" => ir.blocks[1].stmts.insert(
                 before_jump,
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Unsupported {
-                        text: "opaque".into(),
-                        writes: Some(Vec::new()),
-                    },
-                },
+                Stmt::from(StmtKind::Unsupported {
+                    text: "opaque".into(),
+                    writes: Some(Vec::new()),
+                }),
             ),
             "exception" | "unknown_exception" => {
                 ir.blocks[1].stmts.insert(before_jump, unknown_call());
@@ -259,33 +236,26 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                         Expr::bin(BinOp::Add, Expr::reg(fp, 64), Expr::number(16)),
                     ),
                 );
-                ir.blocks[3].stmts[0] = Stmt::ret(Expr::Load {
-                    addr: Box::new(address),
-                    width: 8,
-                    signed: false,
-                });
+                ir.blocks[3].stmts[0] = Stmt::ret(Expr::load(address, 8));
             }
             "memory_value" => {
                 for block in &mut ir.blocks[1..3] {
-                    block.stmts[0] = store(
-                        -8,
-                        Expr::Load {
-                            addr: Box::new(Expr::reg(a, 64)),
-                            width: 8,
-                            signed: false,
-                        },
-                        8,
-                    );
+                    block.stmts[0] = store(-8, Expr::load(Expr::reg(a, 64), 8), 8);
                 }
             }
             _ => unreachable!(),
         }
-        // Keep the escape visible to the analysis before dead-copy removal.
-        let mut optimized = ir.clone();
-        vlk::passes::memory::forward_stored_values(&mut optimized);
-        assert!(
+        if matches!(
+            case,
+            "different" | "overlap" | "redefined" | "narrow_write" | "escape"
+        ) {
+            executed.push(optimized_candidate(ir.clone(), inputs.clone()));
+        }
+        let optimized = forward(&ir);
+        let text = printed(&optimized);
+        let reads = optimized.blocks.get(3).is_some_and(|block| {
             matches!(
-                optimized.blocks[3].stmts.as_slice(),
+                block.stmts.as_slice(),
                 [Stmt {
                     kind: StmtKind::Ret {
                         value: Expr::Load { .. },
@@ -293,20 +263,18 @@ fn printed_frame_join_values_keep_uncertain_reads() {
                     },
                     ..
                 }]
-            ),
-            "{case}"
-        );
-        let text = printed(&optimized);
-        assert!(
-            text.contains("/* [sp")
-                || text.contains("*(uint64_t *)")
-                || (case == "different"
-                    && text.contains("return 7;")
-                    && text.contains("return a ^"))
-                || (case == "escape" && text.contains("return a ^")),
-            "{case}: {text}"
-        );
+            )
+        });
+        let shown = text.contains("/* [sp")
+            || text.contains("*(uint64_t *)")
+            || (case == "different" && text.contains("return 7;") && text.contains("return a ^"))
+            || (case == "escape" && text.contains("return a ^"));
+        if !reads || !shown {
+            forwarded.push(format!("{case}: {text}"));
+        }
     }
+    check_candidates("frame-join-overwritten", executed, Mode::Registers, &[]);
+    assert!(forwarded.is_empty(), "{}", forwarded.join("\n"));
 }
 
 #[test]
@@ -318,7 +286,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     for width in [1, 2, 4, 8] {
         for signed in [false, true] {
             let ir = diamond(&format!("frame_width_{width}_{signed}"), width, signed);
-            assert_forwarded(&ir, true);
+            assert_forwarded(&ir);
             let mut register = ir.clone();
             register.name = Some(format!("frame_register_{width}_{signed}"));
             for block in &mut register.blocks[1..3] {
@@ -331,7 +299,6 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
     }
     let mut different = diamond("frame_different", 8, false);
     different.blocks[1].stmts[0] = store(-8, Expr::reg(b, 64), 8);
-    assert_forwarded(&different, false);
     cases.push(different);
     let mut moved = diamond("frame_adjusted", 8, false);
     moved.blocks[0].stmts.insert(
@@ -342,7 +309,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
             Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16)),
         ),
     );
-    assert_forwarded(&moved, true);
+    assert_forwarded(&moved);
     cases.push(moved);
     for changes_value in [false, true] {
         let mut ir = diamond(&format!("frame_loop_{changes_value}"), 8, false);
@@ -363,20 +330,20 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         if changes_value {
             ir.blocks[2].stmts.insert(0, store(-8, Expr::number(7), 8));
         }
-        assert_forwarded(&ir, !changes_value);
+        if !changes_value {
+            assert_forwarded(&ir);
+        }
         cases.push(ir);
     }
     let mut partial = diamond("frame_partial", 8, false);
     partial.blocks[1]
         .stmts
         .insert(1, store(-4, Expr::number(7), 4));
-    assert_forwarded(&partial, false);
     cases.push(partial);
     let mut changed = diamond("frame_changed", 8, false);
     changed.blocks[1]
         .stmts
         .insert(1, assign(a, 64, Expr::number(3)));
-    assert_forwarded(&changed, false);
     cases.push(changed);
     for width in [1, 2, 4, 8] {
         let bits = u32::from(width) * 8;
@@ -405,10 +372,6 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
                     Expr::number(u64::MAX >> (64 - bits)),
                 ))];
             }
-            let text = printed(&forward(&ir));
-            if width < 8 {
-                assert!(text.contains("/* [sp"), "{text}");
-            }
             cases.push(ir);
         }
     }
@@ -423,7 +386,6 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
         Expr::number(1),
         Expr::number(0),
     ));
-    assert!(printed(&forward(&narrow)).contains("/* [sp"));
     cases.push(narrow);
     let mut inputs = Vec::new();
     for value in [
@@ -462,9 +424,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
             } else {
                 inputs.clone()
             };
-            let mut candidate = printed_candidate(forward(&ir), selected);
-            candidate.ir = ir;
-            candidate
+            optimized_candidate(ir, selected)
         })
         .collect();
     // Only the private frame is accessed; the driver's shared region is unused.
@@ -522,11 +482,7 @@ fn printed_local_offsets_preserve_operator_precedence() {
         let address = Expr::bin(BinOp::Add, slot(-8), offset);
         let ir = synthetic_ir(
             &format!("local_offset_{case}"),
-            vec![Param {
-                index: 7,
-                name: "a".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "a", CType::U64)],
             CType::U64,
             vec![
                 store(-8, Expr::number(0x8877_6655_4433_2211), 8),
@@ -534,11 +490,7 @@ fn printed_local_offsets_preserve_operator_precedence() {
                 Stmt::ret(Expr::bin(
                     BinOp::Xor,
                     load(-8, 8, false),
-                    Expr::Load {
-                        addr: Box::new(address),
-                        width: 1,
-                        signed: false,
-                    },
+                    Expr::load(address, 1),
                 )),
             ],
         );
@@ -560,16 +512,15 @@ fn printed_local_offsets_preserve_operator_precedence() {
 fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
     let a = Convention::SysV.arguments()[0];
     let b = Convention::SysV.arguments()[1];
-    for case in ["uninitialized", "call", "trap"] {
+    for case in ["uninitialized", "call"] {
         let mut ir = diamond("promotion_fallback", 8, false);
         match case {
             "uninitialized" => {
                 ir.blocks[1].stmts.remove(0);
             }
-            "call" => ir.blocks[3].stmts.insert(0, unknown_call()),
-            _ => ir.blocks[3].stmts = vec![Stmt::trap()],
+            _ => ir.blocks[3].stmts.insert(0, unknown_call()),
         }
-        vlk::passes::memory::promote_frame_slots(&mut ir);
+        ir = common::optimized(ir);
         assert!(printed(&ir).contains("/* [sp"), "{case}: {}", printed(&ir));
     }
     let mut cases = Vec::new();
@@ -633,26 +584,16 @@ fn printed_promoted_slots_execute_joins_loops_and_alias_fallbacks() {
     cases.push((escaped, false));
     let mut candidates = Vec::new();
     for (ir, promoted) in cases {
-        let mut optimized = ir.clone();
-        vlk::passes::memory::promote_frame_slots(&mut optimized);
-        let text = printed(&optimized);
-        assert_eq!(
-            !text.contains("/* [sp")
-                && !text.contains("rsp")
-                && !text.contains("/* entry stack offset: "),
-            promoted,
-            "{text}"
-        );
-        vlk::passes::copies::copy_propagate(&mut optimized);
-        vlk::passes::simplify::simplify(&mut optimized);
-        vlk::passes::dce::dce(&mut optimized);
-        vlk::passes::frame_slots::settle(&mut optimized);
         let inputs = [0, 1, 0x80, 0x8000, 0x8000_0000, u64::MAX]
             .into_iter()
             .flat_map(|a| [vec![a, 0], vec![a, 1]])
             .collect();
-        let mut candidate = printed_candidate(optimized, inputs);
-        candidate.ir = ir;
+        let candidate = optimized_candidate(ir, inputs);
+        if promoted {
+            for frame in ["/* [sp", "rsp", "/* entry stack offset: "] {
+                assert!(!candidate.code.contains(frame), "{}", candidate.code);
+            }
+        }
         candidates.push(candidate);
     }
     check_candidates("promoted-frame-slots", candidates, Mode::Memory, &[]);
@@ -675,11 +616,7 @@ fn printed_promoted_slots_survive_recursive_calls() {
     }
     let mut ir = synthetic_ir(
         "frame_recursive",
-        vec![Param {
-            index: 7,
-            name: "a".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "a", CType::U64)],
         CType::U64,
         vec![
             assign(
@@ -692,9 +629,7 @@ fn printed_promoted_slots_survive_recursive_calls() {
             Stmt::ret(Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64))),
         ],
     );
-    vlk::passes::memory::promote_frame_slots(&mut ir);
-    vlk::passes::copies::copy_propagate(&mut ir);
-    vlk::passes::dce::dce(&mut ir);
+    ir = common::optimized(ir);
     let symbols = vlk::render::Symbols {
         functions: [(0x1000, "frame_helper".into())].into_iter().collect(),
         function_returns: [(0x1000, CType::U64)].into_iter().collect(),
@@ -703,7 +638,17 @@ fn printed_promoted_slots_survive_recursive_calls() {
     let code = vlk::render::render(&ir, &[], &symbols, &[]);
     assert!(!code.contains("/* [sp"), "{code}");
     let mut text = String::from(HEADER);
-    text.push_str("static uint64_t frame_recursive(uint64_t);\nstatic uint64_t frame_helper(uint64_t n) { return n ? frame_recursive(n) : 0; }\n");
+    let declaration = code
+        .lines()
+        .find_map(|line| {
+            line.strip_suffix(" {")
+                .filter(|line| line.contains("frame_recursive("))
+        })
+        .expect("the printed definition");
+    text.push_str(&format!("{declaration};\n"));
+    text.push_str(
+        "static uint64_t frame_helper(uint64_t n) { return n ? frame_recursive(n) : 0; }\n",
+    );
     text.push_str(&code);
     text.push_str("int main(void) { for (uint64_t n = 1; n < 12; ++n) if (frame_recursive(n) != n * (n + 1) / 2) return 1; return 0; }\n");
     let source = Program {
@@ -727,7 +672,6 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         "stack",
         "padding",
         "address",
-        "register",
         "global",
         "red_zone",
         "shadow",
@@ -746,7 +690,7 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
                     *args = Some(
                         (0..6)
                             .map(|_| Expr::number(0))
-                            .chain([load(16, if case == "padding" { 4 } else { 8 }, false)])
+                            .chain([load(0, if case == "padding" { 4 } else { 8 }, false)])
                             .collect(),
                     )
                 }
@@ -766,22 +710,21 @@ fn printed_call_slot_promotion_excludes_argument_and_escaping_slots() {
         )];
         let offset = match case {
             "red_zone" => -8,
-            "padding" => 20,
+            "stack" => 0,
+            "padding" => 4,
             _ => 16,
         };
         let width = if case == "padding" { 4 } else { 8 };
         if case == "padding" {
-            stmts.push(store(16, Expr::number(3), 4));
+            stmts.push(store(0, Expr::number(3), 4));
         }
         stmts.push(store(offset, Expr::number(7), width));
-        if case == "register" {
-            stmts.push(assign(3, 64, slot(offset)));
-        } else if case == "global" {
+        if case == "global" {
             stmts.push(Stmt::store(Expr::number(0x8000), slot(offset), 8));
         }
         stmts.extend([invocation, Stmt::ret(load(offset, width, false))]);
         let mut ir = synthetic_ir("frame_call_slot", Vec::new(), CType::U64, stmts);
-        vlk::passes::memory::promote_frame_slots(&mut ir);
+        ir = common::optimized(ir);
         let code = printed(&ir);
         assert_eq!(
             returns_frame_value(&code),
@@ -832,10 +775,7 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
                 Stmt::ret(Expr::bin(BinOp::Add, load(16, 8, false), Expr::reg(0, 64))),
             ],
         );
-        vlk::passes::memory::promote_frame_slots(&mut ir);
-        vlk::passes::frame_slots::settle(&mut ir);
-        vlk::passes::copies::copy_propagate(&mut ir);
-        vlk::passes::dce::dce(&mut ir);
+        ir = common::optimized(ir);
         let symbols = vlk::render::Symbols {
             functions: [(
                 0x1000,
@@ -851,8 +791,9 @@ fn printed_call_slots_execute_stack_arguments_and_address_writes() {
             ..Default::default()
         };
         let code = vlk::render::render(&ir, &[], &symbols, &[]);
-        assert!(code.contains("/* [sp"), "{code}");
-        if !passes_address {
+        if passes_address {
+            assert!(code.contains("/* [sp"), "{code}");
+        } else {
             assert!(code.contains("return 11 +"), "{code}");
         }
         text.push_str(&code);

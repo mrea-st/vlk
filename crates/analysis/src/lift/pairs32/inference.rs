@@ -1258,6 +1258,12 @@ impl Evidence {
         }) = declared
         else {
             state.invalidate_call_registers(*convention);
+            // Either result register may hold what the callee returned.
+            if target.is_none_or(|target| super::undeclared(image, target)) {
+                let (low, high) = super::result_registers(image);
+                state.registers.insert(low, Value::default());
+                state.registers.insert(high, Value::default());
+            }
             state.floats_written = u16::MAX;
             state.results = Results::returned(None, 0);
             return Some((true, false));

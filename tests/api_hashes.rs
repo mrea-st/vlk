@@ -21,11 +21,6 @@ fn assert_decompiled_code_compiles(binary: &mut Binary, address: u64, label: &st
     common::compiler::compiles("assert-decompiled-code", &code);
 }
 
-const UNRESOLVED: &[(&str, &str)] = &[(
-    "x86_64 O2 elf",
-    "the compiler's form of the ELF hash loop is not followed to the comparison",
-)];
-
 #[test]
 fn hash_comparisons_reach_indirect_calls() {
     let mut outcomes = Vec::new();
@@ -65,7 +60,7 @@ fn hash_comparisons_reach_indirect_calls() {
             }
         }
     }
-    common::only_known_gaps(UNRESOLVED, &outcomes);
+    common::only_known_gaps(&[], &outcomes);
 }
 
 #[test]

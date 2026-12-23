@@ -1,4 +1,5 @@
 use super::cse;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -8,10 +9,6 @@ use vlk_ir::ir::{
 use vlk_types::types::{CType, Param, Precision};
 
 const ANSWER: u64 = 0xfedc_ba98_7654_3210;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 fn repeated(input: u16, addend: u64) -> Expr {
     let value = Expr::bin(BinOp::Add, Expr::reg(input, 64), Expr::number(addend));

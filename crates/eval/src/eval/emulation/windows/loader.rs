@@ -224,12 +224,7 @@ impl Runner<'_> {
         width: u8,
     ) -> Result<Module, String> {
         let (mut bytes, layout) = synthetic_image(dll, &functions, width as usize)?;
-        let base = self
-            .machine
-            .strict_memory
-            .as_mut()
-            .expect("strict memory")
-            .map_zeroed(bytes.len() as u64, true)?;
+        let base = self.machine.space.map_zeroed(bytes.len() as u64, true)?;
         put(
             &mut bytes,
             0x98 + if width == 8 { 24 } else { 28 },
@@ -330,9 +325,7 @@ impl Runner<'_> {
             });
         let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
         self.machine
-            .strict_memory
-            .as_mut()
-            .expect("strict memory")
+            .space
             .map(header.base, header.headers_size.into(), true)?;
         let bytes = self
             .program
@@ -362,12 +355,7 @@ impl Runner<'_> {
                 width,
             );
         }
-        let teb = self
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .tls_base;
+        let teb = self.machine.space.tls_base;
         let stack_end = crate::eval::stack_top(self.program.image().isa) + 0x1000;
         for (address, value) in [
             (teb, if width == 4 { u64::from(u32::MAX) } else { 0 }),
@@ -391,7 +379,7 @@ impl Runner<'_> {
         );
         let flags = peb + if width == 8 { 0xbc } else { 0x68 };
         self.setup_store(flags, 0, 4);
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         memory.watch_read(peb + 2, 1, "PEB.BeingDebugged");
         memory.watch_read(flags, 4, "PEB.NtGlobalFlag");
         self.setup_store(ldr, if width == 8 { 0x58 } else { 0x30 }, 4);
@@ -528,13 +516,7 @@ impl Runner<'_> {
                 .find(|module| module.name == dll)
                 .expect("created imported DLL");
             let address = module.exports[&name].0;
-            if !self
-                .machine
-                .strict_memory
-                .as_ref()
-                .expect("strict memory")
-                .check(slot, u64::from(width), false)
-            {
+            if !self.machine.space.check(slot, u64::from(width), false) {
                 return Err(format!("invalid IAT slot at 0x{slot:x}"));
             }
             self.setup_store(slot, address, width);
@@ -699,13 +681,7 @@ impl Runner<'_> {
                 self.machine.memory.insert(data + offset as u64, byte);
             }
         }
-        if !self
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .check(index, 4, true)
-        {
+        if !self.machine.space.check(index, 4, true) {
             return Err(format!("invalid PE TLS index at 0x{index:x}"));
         }
         if self.windows.is_none() {

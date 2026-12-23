@@ -67,11 +67,7 @@ fn printed_masked_float_operands_preserve_result_bits() {
         }
         let width = precision.bits() / 8;
         let inputs = (0..3)
-            .map(|index| Expr::Load {
-                addr: Box::new(Expr::number(REGION + 0x8000 + index * 8)),
-                width,
-                signed: false,
-            })
+            .map(|index| Expr::load(Expr::number(REGION + 0x8000 + index * 8), width))
             .collect::<Vec<_>>();
         let [a, b, c]: [Expr; 3] = inputs.try_into().expect("three floating inputs");
         let value = if fused {
@@ -103,38 +99,22 @@ fn printed_masked_float_operands_preserve_result_bits() {
         let params = registers
             .iter()
             .zip(["a_bits", "b_bits", "c_bits"])
-            .map(|(&index, name)| Param {
-                index,
-                name: name.to_owned(),
-                ty: CType::U64,
-            })
+            .map(|(&index, name)| Param::new(index, name, CType::U64))
             .collect();
         let mut stmts = registers
             .iter()
             .enumerate()
-            .map(|(index, &register)| Stmt {
-                at: None,
-                kind: StmtKind::Store {
-                    addr: Expr::number(REGION + 0x8000 + index as u64 * 8),
+            .map(|(index, &register)| {
+                Stmt::store(
+                    Expr::number(REGION + 0x8000 + index as u64 * 8),
+                    Expr::reg(register, 64),
                     width,
-                    value: Expr::reg(register, 64),
-                },
+                )
             })
             .collect::<Vec<_>>();
         let result = REGION + 0x8040;
-        stmts.push(Stmt {
-            at: None,
-            kind: StmtKind::Store {
-                addr: Expr::number(result),
-                width,
-                value,
-            },
-        });
-        stmts.push(Stmt::ret(Expr::Load {
-            addr: Box::new(Expr::number(result)),
-            width,
-            signed: false,
-        }));
+        stmts.push(Stmt::store(Expr::number(result), value, width));
+        stmts.push(Stmt::ret(Expr::load(Expr::number(result), width)));
         let ir = synthetic_ir(name, params, CType::U64, stmts);
         if fused {
             let registers = registers.into_iter().zip(rows[0]).collect::<Vec<_>>();
@@ -240,7 +220,7 @@ fn printed_scalar_half_immediate_wrappers_preserve_raw_patterns() {
             .expect("original wrapper lift");
         for optimized in [false, true] {
             if optimized {
-                vlk::passes::optimize(&mut ir);
+                ir = common::optimized(ir);
             }
             assert!(
                 !ir.blocks
@@ -348,7 +328,7 @@ fn printed_physical_vector_slots_preserve_integer_bits_and_float_views() {
             Isa::AArch64 => vlk::arch::aarch64::V0,
             _ => vlk::arch::x86::XMM0,
         };
-        let set = |index, width, value| Stmt::assign(vlk::ir::RegRef { index, width }, value);
+        let set = |index, width, value| Stmt::assign(vlk::ir::RegRef::new(index, width), value);
         let full = 0xfedc_ba98_7654_3210;
         let mut cases = Vec::new();
         for (width, expected) in [(16, 0x3210), (32, 0x7654_3210), (64, full)] {
@@ -517,25 +497,12 @@ fn printed_typed_float_parameters_interoperate_with_raw_vector_storage() {
             let name = format!("typed_{isa:?}_{}", precision.bits());
             let mut ir = synthetic_ir(
                 &name,
-                vec![Param {
-                    index: low,
-                    name: "input".to_owned(),
-                    ty: CType::Named(ty.to_owned()),
-                }],
+                vec![Param::new(low, "input", CType::Named(ty.to_owned()))],
                 CType::U64,
                 vec![
+                    Stmt::assign(vlk::ir::RegRef::new(low + 2, 64), Expr::number(second)),
                     Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: low + 2,
-                            width: 64,
-                        },
-                        Expr::number(second),
-                    ),
-                    Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: low + 4,
-                            width: 64,
-                        },
+                        vlk::ir::RegRef::new(low + 4, 64),
                         Expr::Apply {
                             op: Operation::FloatAdd(precision),
                             args: vec![Expr::reg(low, 64), Expr::reg(low + 2, 64)],
@@ -610,18 +577,12 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
         ] {
             let name = format!("entry_{isa:?}_{case}");
             let mut stmts = vec![Stmt::assign(
-                vlk::ir::RegRef {
-                    index: low + 2,
-                    width: 64,
-                },
+                vlk::ir::RegRef::new(low + 2, 64),
                 Expr::number(0),
             )];
             let returned = if copied {
                 stmts.push(Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: vlk::ir::VARIABLE_BASE,
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                     Expr::reg(low, 64),
                 ));
                 vlk::ir::VARIABLE_BASE
@@ -630,19 +591,13 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             };
             if case == "read_then_overwritten" {
                 stmts.push(Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: vlk::ir::VARIABLE_BASE,
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                     Expr::reg(low, 32),
                 ));
             }
             if matches!(case, "overwritten" | "read_then_overwritten") {
                 stmts.push(Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: low,
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(low, 64),
                     Expr::number(0x1234_5678_3fc0_0000),
                 ));
             }
@@ -658,11 +613,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             stmts.push(Stmt::ret(value));
             let mut ir = synthetic_ir(
                 &name,
-                vec![Param {
-                    index: low,
-                    name: "input".to_owned(),
-                    ty: CType::Named("float".to_owned()),
-                }],
+                vec![Param::new(low, "input", CType::Named("float".to_owned()))],
                 CType::U64,
                 stmts,
             );
@@ -709,13 +660,7 @@ fn printed_vector_entry_bits_and_numeric_patterns_do_not_acquire_new_meanings() 
             Vec::new(),
             CType::U64,
             vec![
-                Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: low,
-                        width: 64,
-                    },
-                    Expr::number(0x1000),
-                ),
+                Stmt::assign(vlk::ir::RegRef::new(low, 64), Expr::number(0x1000)),
                 Stmt::ret(Expr::reg(low, 64)),
             ],
         );
@@ -785,20 +730,10 @@ fn printed_floating_returns_read_the_mutable_raw_vector_slot() {
             let name = format!("return_{isa:?}_{width}");
             let mut ir = synthetic_ir(
                 &name,
-                vec![Param {
-                    index: low,
-                    name: "input".to_owned(),
-                    ty: CType::Named(ty.to_owned()),
-                }],
+                vec![Param::new(low, "input", CType::Named(ty.to_owned()))],
                 CType::Named(ty.to_owned()),
                 vec![
-                    Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: low,
-                            width: 64,
-                        },
-                        Expr::number(bits),
-                    ),
+                    Stmt::assign(vlk::ir::RegRef::new(low, 64), Expr::number(bits)),
                     Stmt::ret(Expr::reg(low, width)),
                 ],
             );
@@ -960,11 +895,7 @@ fn printed_nested_physical_floating_operations_preserve_grouping() {
                 let name = format!("group_{isa:?}_{}_{case}", precision.bits());
                 let params = [(low, "a"), (low + 2, "b"), (low + 4, "t")]
                     .into_iter()
-                    .map(|(index, name)| Param {
-                        index,
-                        name: name.to_owned(),
-                        ty: CType::Named(ty.to_owned()),
-                    })
+                    .map(|(index, name)| Param::new(index, name, CType::Named(ty.to_owned())))
                     .collect();
                 let mut ir = synthetic_ir(
                     &name,
@@ -1142,11 +1073,7 @@ fn check_printed_unary_floating_negation(constants: bool) {
                 let name = format!("unary_{isa:?}_{}_{case}", precision.bits());
                 let mut ir = synthetic_ir(
                     &name,
-                    vec![Param {
-                        index: low,
-                        name: "input".to_owned(),
-                        ty: CType::Named(ty.to_owned()),
-                    }],
+                    vec![Param::new(low, "input", CType::Named(ty.to_owned()))],
                     CType::Named(ty.to_owned()),
                     vec![Stmt::ret(value)],
                 );
@@ -1273,17 +1200,11 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                     "mixed_raw" => Expr::bin(BinOp::Xor, sum, Expr::reg(low, precision.bits())),
                     "overwritten" => {
                         stmts.push(Stmt::assign(
-                            vlk::ir::RegRef {
-                                index: vlk::ir::VARIABLE_BASE,
-                                width: 64,
-                            },
+                            vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                             sum,
                         ));
                         stmts.push(Stmt::assign(
-                            vlk::ir::RegRef {
-                                index: low,
-                                width: 64,
-                            },
+                            vlk::ir::RegRef::new(low, 64),
                             Expr::number(written),
                         ));
                         Expr::apply(
@@ -1296,11 +1217,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
                 stmts.push(Stmt::ret(value));
                 let params = [(low, "a"), (low + 2, "b")]
                     .into_iter()
-                    .map(|(index, name)| Param {
-                        index,
-                        name: name.to_owned(),
-                        ty: CType::Named(ty.to_owned()),
-                    })
+                    .map(|(index, name)| Param::new(index, name, CType::Named(ty.to_owned())))
                     .collect();
                 let mut ir = synthetic_ir(
                     &name,
@@ -1354,11 +1271,7 @@ fn printed_readonly_floating_views_preserve_raw_reads_and_overwrites() {
         let name = format!("view_{isa:?}_heterogeneous_precision");
         let mut ir = synthetic_ir(
             &name,
-            vec![Param {
-                index: low,
-                name: "a".to_owned(),
-                ty: CType::Named("double".to_owned()),
-            }],
+            vec![Param::new(low, "a", CType::Named("double".to_owned()))],
             CType::Named("float".to_owned()),
             vec![Stmt::ret(Expr::apply(
                 Operation::FloatAdd(Precision::Single),
@@ -1436,11 +1349,7 @@ fn printed_readonly_floating_views_keep_narrow_same_precision_reads_raw() {
             let name = format!("narrow_view_{isa:?}_{width}");
             let mut ir = synthetic_ir(
                 &name,
-                vec![Param {
-                    index: low,
-                    name: "a".to_owned(),
-                    ty: CType::Named(ty.to_owned()),
-                }],
+                vec![Param::new(low, "a", CType::Named(ty.to_owned()))],
                 CType::Named(ty.to_owned()),
                 vec![Stmt::ret(Expr::reg(low, width))],
             );

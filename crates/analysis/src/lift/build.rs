@@ -279,11 +279,15 @@ fn build<M: Machine>(
         let mut ended = machine.step(&d.instruction, d.pc);
         let origin = machine.origin(&d.instruction, d.pc);
         finish_instruction(&mut machine, &d.instruction, from);
+        let facts = (mode == Mode::Execution).then(|| execution::Facts::of(&machine, d));
         let stmts = &mut machine.out().stmts;
         ended |= calls.settle(program, summaries, stmts, from);
         // Each statement names its instruction; a temporary's assignment
         // and the mark of an instruction's address do not.
         let from = from.min(stmts.len());
+        if let Some(facts) = &facts {
+            facts.note(&mut stmts[from..]);
+        }
         for stmt in &mut stmts[from..] {
             if !matches!(&mut stmt.kind, StmtKind::Assign { dest, .. }
                 if vlk_ir::ir::is_temp(dest.index) || dest.index == execution::ADDRESS)
@@ -309,6 +313,9 @@ fn build<M: Machine>(
                 }
                 calls.enter(extra.start, carried.constants.get(&extra.start));
                 calls.settle(program, summaries, &mut extra.stmts, 0);
+                if let Some(facts) = &facts {
+                    facts.note(&mut extra.stmts);
+                }
                 blocks.push(finish_block(
                     exit,
                     image.isa,

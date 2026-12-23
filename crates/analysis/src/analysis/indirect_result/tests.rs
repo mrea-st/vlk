@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, RegRef};
 use vlk_types::types::{CType, CallKind, Convention, Param};
@@ -17,16 +18,6 @@ fn at(base: Expr, offset: u64) -> Expr {
 
 fn store(addr: Expr, value: Expr, width: u8) -> Stmt {
     Stmt::store(addr, value, width)
-}
-
-fn assign(dest: u16, value: Expr) -> Stmt {
-    Stmt::assign(
-        RegRef {
-            index: dest,
-            width: 64,
-        },
-        value,
-    )
 }
 
 fn call(target: u64, args: Vec<Expr>) -> Stmt {

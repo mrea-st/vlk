@@ -1,55 +1,43 @@
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Call, Stmt, StmtKind};
+use vlk_arch::arch::x86::{FS_BASE, XMM0};
+use vlk_base::target::Isa;
+use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-/// Go code on x86-64 keeps xmm15 zero: it holds zero as a function starts
-/// and after every call. It keeps the goroutine in r14 too, and reloading it
-/// from thread-local storage after a call changes nothing.
-pub(super) fn initialize_go_registers(
-    blocks: &mut [vlk_ir::ir::Block],
-    isa: vlk_base::target::Isa,
-) {
-    if isa != vlk_base::target::Isa::X86_64 {
+/// States what Go code on x86-64 keeps in two registers: xmm15 is set to zero at the start,
+/// where every caller has it so, and a load of the goroutine from thread-local storage into
+/// r14, which holds it already, is dropped.
+pub(super) fn initialize_go_registers(blocks: &mut [Block], isa: Isa) {
+    if isa != Isa::X86_64 {
         return;
     }
+    let goroutine = |addr: &Expr| {
+        matches!(addr, Expr::Bin { op: BinOp::Add, lhs, rhs, .. }
+            if matches!(lhs.as_ref(), Expr::Reg { index: FS_BASE, .. })
+                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_ffff_fff8, _)))
+    };
     for block in blocks.iter_mut() {
         block.stmts.retain(|stmt| {
-            !matches!(&stmt.kind, vlk_ir::ir::StmtKind::Assign {
-                dest: vlk_ir::ir::RegRef { index: 14, width: 64 },
-                value: vlk_ir::ir::Expr::Load { addr, width: 8, .. },
-                ..
-            } if matches!(addr.as_ref(), vlk_ir::ir::Expr::Bin {
-                    op: vlk_ir::ir::BinOp::Add,
-                    lhs,
-                    rhs, ..
-                } if matches!(lhs.as_ref(), vlk_ir::ir::Expr::Reg { index: vlk_arch::arch::x86::FS_BASE, .. })
-                    && matches!(rhs.as_ref(), vlk_ir::ir::Expr::Const(0xffff_ffff_ffff_fff8, _))))
+            !matches!(&stmt.kind, StmtKind::Assign {
+                dest: RegRef { index: 14, width: 64 },
+                value: Expr::Load { addr, width: 8, .. },
+            } if goroutine(addr))
         });
     }
     let Some(first) = blocks.first_mut() else {
         return;
     };
-    for half in [
-        vlk_arch::arch::x86::XMM0 + 30,
-        vlk_arch::arch::x86::XMM0 + 31,
-    ] {
-        first.stmts.insert(
-            0,
-            vlk_ir::ir::Stmt::assign(
-                vlk_ir::ir::RegRef {
-                    index: half,
-                    width: 64,
-                },
-                vlk_ir::ir::Expr::number(0),
-            ),
-        );
-    }
+    let zero = [XMM0 + 31, XMM0 + 30].map(|index| {
+        let half = RegRef { index, width: 64 };
+        Stmt::assign(half, Expr::number(0))
+    });
+    first.stmts.splice(..0, zero);
 }
 
 /// Drops the stack-growth check a Go function starts with, and the blocks that grow
 /// the stack and restart.
-pub(super) fn drop_stack_growth_check(blocks: &mut Vec<vlk_ir::ir::Block>, image: &Image) {
+pub(super) fn drop_stack_growth_check(blocks: &mut Vec<Block>, image: &Image) {
     let grows = |target: u64| {
         image
             .functions

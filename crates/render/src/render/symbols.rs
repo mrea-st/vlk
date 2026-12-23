@@ -91,7 +91,6 @@ pub struct Symbols {
 #[derive(Clone, Default)]
 pub struct SharedNames {
     sanitized: std::sync::OnceLock<Shared>,
-    written: std::sync::OnceLock<Shared>,
     globals: std::sync::OnceLock<std::sync::Arc<super::globals::Base>>,
     method_owners: std::sync::OnceLock<MethodOwners>,
     addresses: std::sync::OnceLock<FxHashMap<String, Vec<u64>>>,
@@ -132,17 +131,6 @@ impl Symbols {
                     .map(|name| vlk_types::types::sanitize(name))
                     .collect()
             };
-            Shared {
-                functions: names(&self.functions),
-                import_slots: names(&self.import_slots),
-                data: names(&self.data),
-            }
-        })
-    }
-
-    pub(crate) fn written(&self) -> &Shared {
-        self.shared.written.get_or_init(|| {
-            let names = |table: &FxHashMap<u64, String>| table.values().cloned().collect();
             Shared {
                 functions: names(&self.functions),
                 import_slots: names(&self.import_slots),

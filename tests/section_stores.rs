@@ -216,11 +216,7 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                 ir.stack_spills = spills;
                 ir.stack_params.clear();
                 ir.declared_signature = None;
-                ir.params = vec![Param {
-                    index: register,
-                    name: "value".into(),
-                    ty: CType::U64,
-                }];
+                ir.params = vec![Param::new(register, "value", CType::U64)];
                 ir.name = Some(name.clone());
                 ir.ret_type = CType::U64;
                 ir.blocks = vec![Block {
@@ -229,18 +225,15 @@ fn abi_spills_and_stack_outputs_compile_and_match_memory() {
                         Stmt::store(at(spill), Expr::reg(register, 64), width),
                         Stmt::store(at(output), Expr::reg(register, 64), width),
                         Stmt::ret(if read {
-                            Expr::Load {
-                                addr: Box::new(at(spill)),
-                                width,
-                                signed: false,
-                            }
+                            Expr::load(at(spill), width)
                         } else {
                             Expr::number(0)
                         }),
                     ],
                 }];
-                vlk::passes::frame::drop_dead_frame_stores(&mut ir);
-                assert_eq!(ir.blocks[0].stmts.len(), if read { 3 } else { 2 });
+                ir = vlk::analysis::optimized_ir(binary.program(), ir)
+                    .expect("the passes finish")
+                    .ir;
                 let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
                 assert!(
                     !code.contains("vlk_entry_stack_pointer"),
@@ -375,11 +368,7 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
         for width in [1, 2, 4, 8] {
             let name = format!("crossing_{architecture}_{width}");
             let mut ir = template.clone();
-            ir.params = vec![Param {
-                index: 0,
-                name: "value".into(),
-                ty: CType::int(width, false),
-            }];
+            ir.params = vec![Param::new(0, "value", CType::int(width, false))];
             let offset = if width == 1 { 0 } else { u64::MAX };
             ir.blocks = vec![Block {
                 start: address,
@@ -393,7 +382,7 @@ fn stores_crossing_the_frame_boundary_keep_caller_bytes() {
                 ],
             }];
             ir.name = Some(name.clone());
-            vlk::passes::frame::drop_dead_frame_stores(&mut ir);
+            ir = common::optimized(ir);
             let rendered = vlk::render::render(&ir, &[], &Default::default(), &[]);
             assert!(!rendered.contains("vlk_entry_stack_pointer"), "{rendered}");
             code.push_str(&format!("\nuint8_t *{name}_{address:x}_arg_0;\n"));

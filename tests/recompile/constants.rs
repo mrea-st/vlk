@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use super::*;
 
 #[test]
@@ -37,11 +39,7 @@ fn printed_constants_preserve_promotions_and_signed_values() {
             for op in [BinOp::Add, BinOp::Mul, BinOp::DivU, BinOp::And] {
                 let ir = synthetic_ir(
                     &format!("constant_{bits}_{constant}_{op:?}"),
-                    vec![Param {
-                        index: 7,
-                        name: "x".into(),
-                        ty: ty.clone(),
-                    }],
+                    vec![Param::new(7, "x", ty.clone())],
                     CType::U64,
                     vec![Stmt::ret(Expr::bin(
                         op,
@@ -72,11 +70,7 @@ fn printed_constants_preserve_promotions_and_signed_values() {
             for cond in [Cond::Lt, Cond::Cc, Cond::Eq] {
                 let ir = synthetic_ir(
                     &format!("compare_{bits}_{constant}_{cond:?}"),
-                    vec![Param {
-                        index: 7,
-                        name: "x".into(),
-                        ty: ty.clone(),
-                    }],
+                    vec![Param::new(7, "x", ty.clone())],
                     CType::U64,
                     vec![Stmt::ret(Expr::choice(
                         cond,
@@ -136,19 +130,11 @@ fn printed_narrow_stores_discard_constant_upper_bits() {
     for width in [1, 2, 4] {
         let ir = synthetic_ir(
             &format!("narrow_store_{width}"),
-            vec![Param {
-                index: 7,
-                name: "p".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "p", CType::U64)],
             CType::U64,
             vec![
                 Stmt::store(Expr::reg(7, 64), Expr::number(0x10000fffe), width),
-                Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::reg(7, 64)),
-                    width,
-                    signed: false,
-                }),
+                Stmt::ret(Expr::load(Expr::reg(7, 64), width)),
             ],
         );
         let candidate = printed_candidate(ir, vec![vec![REGION]]);
@@ -162,25 +148,47 @@ fn printed_narrow_stores_discard_constant_upper_bits() {
     check_candidates("narrow-store-constants", candidates, Mode::Memory, &[]);
 }
 
+/// The bits above a returned word are open to a caller that is not known, so a small
+/// negative word is one; a caller that stores the whole register stores zeros in them.
 #[test]
-fn printed_zero_extended_constant_returns_keep_unsigned_values() {
-    for (target, body) in [
-        ("x86_64-unknown-linux-gnu", "movl $0xfffffffb, %eax\nret"),
-        ("aarch64-unknown-linux-gnu", "mov w0, #-5\nret"),
+fn printed_constant_returns_keep_the_bits_their_callers_read() {
+    for (target, returned, stores) in [
+        (
+            "x86_64-unknown-linux-gnu",
+            "movl $0xfffffffb, %eax\nret",
+            "pushq %rbx\nmovq %rdi, %rbx\ncall return_bits\nmovq %rax, (%rbx)\npopq %rbx\nret",
+        ),
+        (
+            "aarch64-unknown-linux-gnu",
+            "mov w0, #-5\nret",
+            "stp x29, x30, [sp, #-32]!\nstr x19, [sp, #16]\nmov x19, x0\nbl return_bits\n\
+             str x0, [x19]\nldr x19, [sp, #16]\nldp x29, x30, [sp], #32\nret",
+        ),
     ] {
-        let mut binary = common::compiler::assembled(
-            "constant-return-extension",
-            target,
-            &format!(
-                ".text\n.globl return_bits\n.type return_bits,@function\nreturn_bits:\n{body}\n.size return_bits, .-return_bits\n"
-            ),
-        );
-        let address = binary.find("return_bits").unwrap().addr;
-        let code = binary.decompile(address, None).unwrap();
+        let functions = [("return_bits", returned), ("store_bits", stores)];
+        let mut text = String::from(".text\n");
+        for (name, body) in functions {
+            writeln!(
+                text,
+                ".globl {name}\n.type {name},@function\n{name}:\n{body}\n.size {name}, .-{name}"
+            )
+            .expect("writing to a String");
+        }
+        let mut binary = common::compiler::assembled("constant-return-extension", target, &text);
+        let addresses = functions.map(|(name, _)| binary.find(name).unwrap().addr);
+        let units: Vec<_> = binary
+            .decompile_program(&addresses, None)
+            .unwrap()
+            .into_iter()
+            .map(|unit| unit.unwrap())
+            .collect();
         syntax::run_printed(
-            &code,
+            &vlk::render::join(&units),
             "",
-            "if ((uint64_t)return_bits() != UINT64_C(0xfffffffb)) return 1;",
+            "if ((uint32_t)return_bits() != UINT32_C(0xfffffffb)) return 1;
+    uint64_t stored = 0;
+    store_bits(&stored);
+    if (stored != UINT64_C(0xfffffffb)) return 2;",
         );
     }
 }
@@ -189,18 +197,11 @@ fn printed_zero_extended_constant_returns_keep_unsigned_values() {
 fn printed_partial_writes_drop_unobserved_constant_upper_bits() {
     let mut ir = synthetic_ir(
         "low_partial_value",
-        vec![Param {
-            index: 7,
-            name: "x".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "x", CType::U64)],
         CType::U64,
         vec![
             Stmt::assign(
-                vlk::ir::RegRef {
-                    index: 40,
-                    width: 64,
-                },
+                vlk::ir::RegRef::new(40, 64),
                 Expr::bin(
                     BinOp::Or,
                     Expr::number(0x100010000),
@@ -214,7 +215,7 @@ fn printed_partial_writes_drop_unobserved_constant_upper_bits() {
         ],
     );
     let original = ir.clone();
-    vlk::ssa::narrow_partial_writes(&mut ir);
+    ir = common::optimized(ir);
     let mut candidate = printed_candidate(
         ir,
         [0, 1, 255, 256, 65535, u64::MAX]

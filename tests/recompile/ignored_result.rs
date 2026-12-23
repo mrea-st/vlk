@@ -132,12 +132,13 @@ fn a_second_result_word_left_unset_is_no_argument() {
                 .addr
         })
         .collect();
-    let code: String = binary
+    let units: Vec<_> = binary
         .decompile_program(&addresses, None)
         .expect("the program decompiles")
         .into_iter()
-        .map(|code| code.expect("each function decompiles"))
+        .map(|unit| unit.expect("each function decompiles"))
         .collect();
+    let code = vlk::render::join(&units);
     assert!(code.contains("find(uint64_t *a0, int64_t a1) {"), "{code}");
     assert!(code.contains("= find(a0, a1);"), "{code}");
 }

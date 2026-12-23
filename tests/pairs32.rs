@@ -931,7 +931,7 @@ fn a_caller_with_a_branch_shows_a_64_bit_argument() {
 
 /// Prints `functions` of `source` compiled for `target` and runs what is printed on this
 /// machine: each of the checks holds.
-fn printed_functions_run(
+pub(crate) fn printed_functions_run(
     name: &str,
     target: &str,
     flags: &[&str],

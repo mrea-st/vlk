@@ -1069,7 +1069,7 @@ pub(super) fn kept(value: Expr, width: u8) -> Expr {
     Expr::bin(
         vlk_ir::ir::BinOp::And,
         value,
-        Expr::number((1u64 << width) - 1),
+        Expr::number(vlk_ir::ir::semantics::mask(u32::from(width))),
     )
 }
 

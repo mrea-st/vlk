@@ -199,6 +199,41 @@ fn a_register_pushed_before_a_call_is_read_where_the_callee_takes_it() {
 }
 
 #[test]
+fn a_slot_whose_address_a_call_takes_holds_what_the_call_wrote() {
+    // push eax; lea eax, [esp]; push eax; call; add esp, 4; mov eax, [esp]; inc eax;
+    // pop ecx; ret
+    let mut pointed = vec![0x50, 0x8d, 0x04, 0x24, 0x50];
+    pointed.extend(call(LEAF + pointed.len() as u64, OUTER));
+    pointed.extend([0x83, 0xc4, 0x04, 0x8b, 0x04, 0x24, 0x40, 0x59, 0xc3]);
+    assert_eq!(alone(&pointed), (0, EAX));
+    // push eax; push 0; lea eax, [esp]; push eax; call; add esp, 8; mov eax, [esp]; ...:
+    // the address is that of the slot below
+    let mut beside = vec![0x50, 0x6a, 0x00, 0x8d, 0x04, 0x24, 0x50];
+    beside.extend(call(LEAF + beside.len() as u64, OUTER));
+    beside.extend([0x83, 0xc4, 0x08, 0x8b, 0x04, 0x24, 0x40, 0x59, 0xc3]);
+    assert_eq!(alone(&beside).0, EAX);
+    // mov eax, esp instead of the lea
+    let mut moved = vec![0x50, 0x89, 0xe0, 0x50];
+    moved.extend(call(LEAF + moved.len() as u64, OUTER));
+    moved.extend([0x83, 0xc4, 0x04, 0x8b, 0x04, 0x24, 0x40, 0x59, 0xc3]);
+    assert_eq!(alone(&moved), (0, EAX));
+}
+
+#[test]
+fn a_slot_keeps_only_the_bytes_no_store_replaced() {
+    // push ebp; mov ebp, esp; push eax; mov eax, [ebp + 8]; mov [ebp - 1], al;
+    let store = [0x55, 0x89, 0xe5, 0x50, 0x8b, 0x45, 0x08, 0x88, 0x45, 0xff];
+    // mov cl, [ebp - 1]; mov [eax + 2], cl; mov esp, ebp; pop ebp; ret
+    let mut replaced = store.to_vec();
+    replaced.extend([0x8a, 0x4d, 0xff, 0x88, 0x48, 0x02, 0x89, 0xec, 0x5d, 0xc3]);
+    assert_eq!(alone(&replaced), (0, EAX));
+    // mov cl, [ebp - 2] instead: the third byte of eax
+    let mut beside = store.to_vec();
+    beside.extend([0x8a, 0x4d, 0xfe, 0x88, 0x48, 0x02, 0x89, 0xec, 0x5d, 0xc3]);
+    assert_eq!(alone(&beside), (EAX & 0x444, EAX));
+}
+
+#[test]
 fn a_function_calling_itself_takes_the_registers_it_uses() {
     // push ebp; mov ebp, esp; push ebx; mov ebx, eax; mov eax, edx; push ecx; test ebx, ebx;
     // jle 1f; lea eax, [edx + edx*2]; lea edx, [eax + ebx]; lea eax, [ebx - 1]; call self;

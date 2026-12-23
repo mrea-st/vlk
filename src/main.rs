@@ -169,35 +169,35 @@ fn decompile_functions(
     json: bool,
 ) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
-    let results: Vec<_> = if addresses.len() <= 1 {
-        addresses
-            .iter()
-            .map(|&addr| binary.decompile(addr, None))
-            .collect()
+    let failed = |addr: u64, error: &Error| eprintln!("error: function at 0x{addr:x}: {error}");
+    let code = if let &[addr] = addresses {
+        binary.decompile(addr, None).unwrap_or_else(|error| {
+            failed(addr, &error);
+            status = ExitCode::FAILURE;
+            String::new()
+        })
     } else {
-        match binary.decompile_program(addresses, None) {
+        let results = match binary.decompile_program(addresses, None) {
             Ok(results) => results,
             Err(error) => {
-                for addr in addresses {
-                    eprintln!("error: function at 0x{addr:x}: {error}");
+                for &addr in addresses {
+                    failed(addr, &error);
                 }
                 return ExitCode::FAILURE;
             }
-        }
-    };
-    // Sized once: growing the text of every function of a large binary
-    // leaves each outgrown copy behind.
-    let mut code = String::with_capacity(results.iter().flatten().map(String::len).sum());
-    for (&addr, result) in std::iter::zip(addresses, results) {
-        match result {
-            Ok(text) => code.push_str(&text),
-            Err(error) => {
-                eprintln!("error: function at 0x{addr:x}: {error}");
-                status = ExitCode::FAILURE;
+        };
+        let mut units = Vec::with_capacity(results.len());
+        for (&addr, result) in std::iter::zip(addresses, results) {
+            match result {
+                Ok(unit) => units.push(unit),
+                Err(error) => {
+                    failed(addr, &error);
+                    status = ExitCode::FAILURE;
+                }
             }
         }
-    }
-    let code = vlk::render::combine_owned(code);
+        vlk::render::join(&units)
+    };
     let addr = addresses.first().copied().unwrap_or(0);
     if json {
         println!(

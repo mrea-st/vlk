@@ -6,37 +6,14 @@ use vlk_types::types::CType;
 
 pub(super) fn apply(
     ir: &FunctionIr,
-    symbols: &crate::render::Symbols,
     slots: &mut FxHashMap<i64, Local>,
     accesses: &[(Option<i64>, Expr, u8, Option<bool>)],
+    names: &mut crate::render::names::Names<'_>,
 ) -> FxHashSet<i64> {
     let mut applied = FxHashSet::default();
     let candidates = candidates(ir);
     if candidates.is_empty() {
         return applied;
-    }
-    let mut reserved = crate::render::names::Names::over(
-        [
-            &symbols.written().functions,
-            &symbols.written().import_slots,
-            &symbols.written().data,
-            &symbols.reserved_names,
-        ],
-        slots
-            .values()
-            .map(|local| local.name.clone())
-            .chain(ir.params.iter().map(|param| param.name.clone()))
-            .chain(ir.stack_params.iter().map(|param| param.name.clone())),
-    );
-    let registers =
-        vlk_ir::ir::visit::statements_registers(ir.blocks.iter().flat_map(|block| &block.stmts));
-    for reg in registers {
-        for width in [8, 16, 32, 64] {
-            reserved.insert(vlk_ir::ir::reg_name(ir.isa, reg, width));
-        }
-    }
-    if let Some(name) = &ir.name {
-        reserved.insert(vlk_types::types::sanitize(name));
     }
     for var in candidates {
         let Some(local) = slots.get_mut(&var.slot) else {
@@ -58,14 +35,7 @@ pub(super) fn apply(
         {
             continue;
         }
-        let mut name = var.name.clone();
-        let mut suffix = 2u64;
-        while reserved.contains(&name) || vlk_types::types::reserved_identifier(&name) {
-            name = format!("{}_{suffix}", var.name);
-            suffix = suffix.saturating_add(1);
-        }
-        reserved.insert(name.clone());
-        local.name = name;
+        local.name = crate::render::names::source_name(&var.name, names);
         applied.insert(var.slot);
         if let Some((bits, signed)) = var.ty.integer() {
             if u64::from(bits) == var.size.saturating_mul(8) {

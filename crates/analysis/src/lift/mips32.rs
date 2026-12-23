@@ -26,6 +26,7 @@ use super::registers::{self, WORD, is_frame_address, low, offset_by};
 use steps::written_register;
 use vlk_arch::arch::mips32::{F0, F1, FLAG0, FP, GP, HI, LO, RA, SP, THREAD, slot};
 use vlk_arch::arch::mips64;
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{
     BinOp, Cond, Expr, MachineInstruction, Operation, Ordering, RegRef, Stmt, StmtKind,
 };
@@ -102,11 +103,6 @@ enum Control {
     /// 3 down.
     Rounds(u8),
     Unknown,
-}
-
-/// `size` one bits, up to 64.
-fn low_bits(size: u8) -> u64 {
-    u64::MAX >> (64 - size)
 }
 
 impl<'a> Lifter<'a> {
@@ -784,7 +780,7 @@ impl<'a> Lifter<'a> {
                 let value = if size == 64 {
                     value
                 } else {
-                    Expr::bin(BinOp::And, value, Expr::number(low_bits(size)))
+                    Expr::bin(BinOp::And, value, Expr::number(mask(u32::from(size))))
                 };
                 // Only a field of all 32 bits has a sign to extend.
                 let value = if size == 32 && !double {
@@ -795,15 +791,15 @@ impl<'a> Lifter<'a> {
                 self.write(rt, value);
             }
             Op::Insert { size, double } => {
-                let mask = low_bits(size) << imm;
+                let field = mask(u32::from(size)) << imm;
                 let all = if double { u64::MAX } else { WORD };
                 let value = Expr::bin(
                     BinOp::Or,
-                    Expr::bin(BinOp::And, self.read(rt), Expr::number(all & !mask)),
+                    Expr::bin(BinOp::And, self.read(rt), Expr::number(all & !field)),
                     Expr::bin(
                         BinOp::And,
                         Expr::bin(BinOp::Shl, self.read(rs), Expr::number(imm as u64)),
-                        Expr::number(mask),
+                        Expr::number(field),
                     ),
                 );
                 let value = if double { value } else { self.word(value) };
@@ -1651,7 +1647,11 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED);
+        super::exclusive_loops::recover(
+            blocks,
+            vlk_ir::ir::temporaries::EXCLUSIVE_OBSERVED,
+            vlk_arch::arch::pointer_bytes(self.image.isa),
+        );
     }
 
     fn rules(&self) -> Rules {

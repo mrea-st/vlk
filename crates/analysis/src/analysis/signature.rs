@@ -525,9 +525,7 @@ fn add_register_parameters(
         Isa::I386 => (0..8).filter(|register| *register != 4).collect(),
         _ => return,
     };
-    let mut ir = vlk_ir::ir::FunctionIr::single_block(isa, Vec::new());
-    ir.convention = convention;
-    ir.blocks = blocks.to_vec();
+    let mut ir = vlk_ir::ir::FunctionIr::new(isa, convention, blocks.to_vec());
     ir.landing_pads = landing_pads.to_vec();
     crate::passes::frame_slots::settle(&mut ir);
     let mut recovered = register_inputs(
@@ -1963,18 +1961,24 @@ fn prototype_types(
         };
         // A variadic call's arguments are counted later; its fixed ones are
         // in the first argument registers.
-        let registers: Vec<u16> = match args {
+        let passed: Vec<(u16, &CType)> = match args {
             Some(args) => args
                 .iter()
-                .map(|arg| match arg {
-                    Expr::Reg { index, .. } => *index,
-                    _ => u16::MAX,
+                .zip(prototype.passed_params())
+                .filter_map(|(arg, ty)| match arg {
+                    Expr::Reg { index, .. } if !ty.is_sse_float() => Some((*index, ty)),
+                    _ => None,
                 })
                 .collect(),
-            None => convention.arguments().to_vec(),
+            None => convention
+                .arguments()
+                .iter()
+                .copied()
+                .zip(prototype.integer_params())
+                .collect(),
         };
-        for (register, ty) in registers.iter().zip(prototype.integer_params()) {
-            let Some(param) = origin.get(register) else {
+        for (register, ty) in passed {
+            let Some(param) = origin.get(&register) else {
                 continue;
             };
             let ty = match offered.remove(param) {
@@ -2316,15 +2320,8 @@ fn operation_loads<'e>(expr: &'e Expr, out: &mut Vec<(Operation, &'e Expr, u8)>)
 }
 
 fn copy_origin(expr: &Expr, origin: &FxHashMap<u16, u16>) -> Option<u16> {
-    match expr {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => copy_origin(lhs, origin),
-        _ => register_of(expr).and_then(|index| origin.get(&index).copied()),
-    }
+    let index = register_of(vlk_ir::ir::visit::low_word(expr))?;
+    origin.get(&index).copied()
 }
 
 fn register_of(expr: &Expr) -> Option<u16> {

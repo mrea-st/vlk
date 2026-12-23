@@ -163,33 +163,5 @@ fn allocated_runtime_record_fields_compile_and_preserve_bits() {
         "#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n_Alignas(8) static uint8_t storage[{}];\nstatic void *runtime_newobject(uint64_t t) {{ (void)t; return storage; }}\n{code}\nint main(void) {{ for (uint64_t i = 0; i < 100; ++i) {{ uint64_t value = i * UINT64_C(0xfedcba987654321); memcpy(storage + {}, &value, 8); if (read_record() != value) return 1; }} return 0; }}\n",
         layout.definition.size, member.offset
     );
-    let scratch = std::env::temp_dir().join(format!("vlk-go-types-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).unwrap();
-    let input = scratch.join("record.c");
-    std::fs::write(&input, &source).unwrap();
-    let executable = scratch.join("record");
-    let output = std::process::Command::new("clang")
-        .args([
-            "-fwrapv",
-            "-fno-strict-aliasing",
-            "-Werror=implicit-function-declaration",
-            "-O2",
-        ])
-        .arg(&input)
-        .arg("-o")
-        .arg(&executable)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{source}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        std::process::Command::new(executable)
-            .status()
-            .unwrap()
-            .success()
-    );
-    std::fs::remove_dir_all(scratch).unwrap();
+    crate::testing::compile_and_run("go-types", &source);
 }

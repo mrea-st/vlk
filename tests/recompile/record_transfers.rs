@@ -11,31 +11,23 @@ fn printed_partial_record_transfers_keep_members_without_extra_casts() {
             Expr::number(offset),
         )
     };
-    let load = |offset| Expr::Load {
-        addr: Box::new(at(1, offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset| Expr::load(at(1, offset), 8);
     let mut ir = synthetic_ir(
         "partial_record_transfer",
         ["dst", "src"]
             .into_iter()
             .enumerate()
-            .map(|(index, name)| Param {
-                index: arguments[index],
-                name: name.into(),
-                ty: CType::pointer_to(CType::Named("struct record".into())),
+            .map(|(index, name)| {
+                Param::new(
+                    arguments[index],
+                    name,
+                    CType::pointer_to(CType::Named("struct record".into())),
+                )
             })
             .collect(),
         CType::U64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                load(16),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), load(16)),
             Stmt::store(at(0, 8), load(8), 8),
             Stmt::store(at(0, 16), Expr::reg(VARIABLE_BASE, 64), 8),
             Stmt::ret(Expr::number(0)),
@@ -89,19 +81,12 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                         Expr::number(part as u64 * 8),
                     )
                 };
-                let load = |part| Expr::Load {
-                    addr: Box::new(at(1, part)),
-                    width: 8,
-                    signed: false,
-                };
+                let load = |part| Expr::load(at(1, part), 8);
                 let mut statements = Vec::new();
                 for part in (0..words).rev() {
                     if !inline || part != inline_part {
                         statements.push(Stmt::assign(
-                            RegRef {
-                                index: VARIABLE_BASE + part as u16,
-                                width: 64,
-                            },
+                            RegRef::new(VARIABLE_BASE + part as u16, 64),
                             load(part),
                         ));
                     }
@@ -132,10 +117,12 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
                     ["dst", "src"]
                         .into_iter()
                         .enumerate()
-                        .map(|(index, name)| Param {
-                            index: arguments[index],
-                            name: name.into(),
-                            ty: CType::pointer_to(CType::int(1, false)),
+                        .map(|(index, name)| {
+                            Param::new(
+                                arguments[index],
+                                name,
+                                CType::pointer_to(CType::int(1, false)),
+                            )
                         })
                         .collect(),
                     CType::U64,
@@ -165,22 +152,15 @@ fn printed_reordered_transfers_preserve_snapshots_and_word_offsets() {
 
 #[test]
 fn printed_record_transfers_keep_recovered_frame_storage() {
-    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
-    let load = |offset| Expr::Load {
-        addr: Box::new(at(offset)),
-        width: 8,
-        signed: false,
-    };
+    let at = slot;
+    let load = |offset| Expr::load(at(offset), 8);
     let mut stmts = vec![
         Stmt::store(at(-16), Expr::number(123), 8),
         Stmt::store(at(-8), Expr::number(456), 8),
     ];
     for part in 0..2 {
         stmts.push(Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE + part as u16,
-                width: 64,
-            },
+            RegRef::new(VARIABLE_BASE + part as u16, 64),
             load(-16 + part * 8),
         ));
     }
@@ -221,26 +201,13 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                 Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(offset))
             };
             let mut stmts = vec![
-                Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    Expr::number(123),
-                ),
+                Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::number(123)),
                 Stmt::store(at(arguments[0], 96), Expr::reg(VARIABLE_BASE, 64), 8),
             ];
             for part in 0..size / 8 {
                 stmts.push(Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE + part as u16,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(at(arguments[1], part * 8)),
-                        width: 8,
-                        signed: false,
-                    },
+                    RegRef::new(VARIABLE_BASE + part as u16, 64),
+                    Expr::load(at(arguments[1], part * 8), 8),
                 ));
             }
             for part in 0..size / 8 {
@@ -265,15 +232,8 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                 stmts.insert(
                     2 + (size / 8) as usize,
                     Stmt::assign(
-                        RegRef {
-                            index: VARIABLE_BASE + 10,
-                            width: 64,
-                        },
-                        Expr::Load {
-                            addr: Box::new(at(arguments[1], 128)),
-                            width: 8,
-                            signed: false,
-                        },
+                        RegRef::new(VARIABLE_BASE + 10, 64),
+                        Expr::load(at(arguments[1], 128), 8),
                     ),
                 );
             }
@@ -291,18 +251,20 @@ fn printed_record_transfers_snapshot_overlapping_ranges() {
                 arguments[..2]
                     .iter()
                     .enumerate()
-                    .map(|(part, index)| Param {
-                        index: *index,
-                        name: ["dst", "src"][part].into(),
-                        ty: if integer {
-                            CType::U64
-                        } else {
-                            CType::pointer_to(if typed {
-                                CType::Named(format!("struct record_{size}"))
+                    .map(|(part, index)| {
+                        Param::new(
+                            *index,
+                            ["dst", "src"][part],
+                            if integer {
+                                CType::U64
                             } else {
-                                CType::int(1, false)
-                            })
-                        },
+                                CType::pointer_to(if typed {
+                                    CType::Named(format!("struct record_{size}"))
+                                } else {
+                                    CType::int(1, false)
+                                })
+                            },
+                        )
                     })
                     .collect(),
                 CType::U64,
@@ -384,15 +346,8 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
             let mut statements = Vec::new();
             for part in 0..2 {
                 statements.push(Stmt::assign(
-                    RegRef {
-                        index: first + part,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(at(1, u64::from(part) * 8)),
-                        width: 8,
-                        signed: false,
-                    },
+                    RegRef::new(first + part, 64),
+                    Expr::load(at(1, u64::from(part) * 8), 8),
                 ));
             }
             for part in 0..2 {
@@ -411,14 +366,16 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                     arguments[..3]
                         .iter()
                         .enumerate()
-                        .map(|(part, index)| Param {
-                            index: *index,
-                            name: ["array", "i", "j"][part].into(),
-                            ty: if part == 0 {
-                                CType::pointer_to(CType::Named("struct item".into()))
-                            } else {
-                                CType::U64
-                            },
+                        .map(|(part, index)| {
+                            Param::new(
+                                *index,
+                                ["array", "i", "j"][part],
+                                if part == 0 {
+                                    CType::pointer_to(CType::Named("struct item".into()))
+                                } else {
+                                    CType::U64
+                                },
+                            )
                         })
                         .collect()
                 },
@@ -439,19 +396,13 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                 let exit = body.pop().expect("return statement");
                 for index in &arguments[1..3] {
                     body.push(Stmt::assign(
-                        RegRef {
-                            index: *index,
-                            width: 64,
-                        },
+                        RegRef::new(*index, 64),
                         Expr::bin(BinOp::Add, Expr::reg(*index, 64), Expr::number(1)),
                     ));
                 }
                 let counter = VARIABLE_BASE + 8;
                 body.push(Stmt::assign(
-                    RegRef {
-                        index: counter,
-                        width: 64,
-                    },
+                    RegRef::new(counter, 64),
                     Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::number(1)),
                 ));
                 body.push(Stmt::brif(
@@ -463,13 +414,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
                 ir.blocks = vec![
                     Block {
                         start: 0,
-                        stmts: vec![Stmt::assign(
-                            RegRef {
-                                index: counter,
-                                width: 64,
-                            },
-                            Expr::number(0),
-                        )],
+                        stmts: vec![Stmt::assign(RegRef::new(counter, 64), Expr::number(0))],
                     },
                     Block {
                         start: 16,
@@ -531,7 +476,7 @@ fn printed_indexed_and_vector_record_moves_preserve_bytes() {
 
 #[test]
 fn printed_frame_buffer_transfers_use_one_object_extent() {
-    let at = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
+    let at = slot;
     let mut statements = Vec::new();
     for part in 0..4 {
         statements.push(Stmt::store(
@@ -542,15 +487,8 @@ fn printed_frame_buffer_transfers_use_one_object_extent() {
     }
     for part in 0..2 {
         statements.push(Stmt::assign(
-            RegRef {
-                index: VARIABLE_BASE + part,
-                width: 64,
-            },
-            Expr::Load {
-                addr: Box::new(at(-64 + i64::from(part) * 8)),
-                width: 8,
-                signed: false,
-            },
+            RegRef::new(VARIABLE_BASE + part, 64),
+            Expr::load(at(-64 + i64::from(part) * 8), 8),
         ));
     }
     for part in 0..2 {
@@ -560,11 +498,7 @@ fn printed_frame_buffer_transfers_use_one_object_extent() {
             8,
         ));
     }
-    statements.push(Stmt::ret(Expr::Load {
-        addr: Box::new(at(-48)),
-        width: 8,
-        signed: false,
-    }));
+    statements.push(Stmt::ret(Expr::load(at(-48), 8)));
     let mut ir = synthetic_ir("frame_buffer_record", vec![], CType::U64, statements);
     ir.debug_locals.push(vlk::types::DebugLocal {
         name: "buffer".into(),
@@ -587,11 +521,11 @@ fn printed_frame_buffer_transfers_use_one_object_extent() {
 fn raw_memory_calls_preserve_bytes_past_a_string_terminator() {
     let ir = synthetic_ir(
         "copy_raw_bytes",
-        vec![Param {
-            index: 7,
-            name: "out".into(),
-            ty: CType::pointer_to(CType::int(1, false)),
-        }],
+        vec![Param::new(
+            7,
+            "out",
+            CType::pointer_to(CType::int(1, false)),
+        )],
         CType::U64,
         vec![
             call(
@@ -656,11 +590,11 @@ fn printed_repeated_byte_stores_fill_only_the_written_range() {
             statements.push(Stmt::ret(Expr::number(0)));
             let ir = synthetic_ir(
                 "repeated_byte_stores",
-                vec![Param {
-                    index: 7,
-                    name: "dst".into(),
-                    ty: CType::pointer_to(CType::int(1, false)),
-                }],
+                vec![Param::new(
+                    7,
+                    "dst",
+                    CType::pointer_to(CType::int(1, false)),
+                )],
                 CType::U64,
                 statements,
             );
@@ -730,11 +664,7 @@ fn printed_global_fills_reuse_the_stored_words_address() {
         vec![
             Stmt::store(Expr::number(REGION), Expr::number(0), 8),
             Stmt::store(Expr::number(REGION + 8), Expr::number(0), 8),
-            Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::number(REGION)),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(Expr::number(REGION), 8)),
         ],
     );
     let symbols = vlk::render::Symbols {
@@ -764,34 +694,16 @@ fn printed_global_fills_reuse_the_stored_words_address() {
 fn printed_global_copies_read_the_named_objects() {
     let mut ir = synthetic_ir(
         "copy_objects",
-        vec![Param {
-            index: 7,
-            name: "dst".into(),
-            ty: CType::pointer_to(CType::U64),
-        }],
+        vec![Param::new(7, "dst", CType::pointer_to(CType::U64))],
         CType::U64,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(Expr::number(0x2000)),
-                    width: 8,
-                    signed: false,
-                },
+                RegRef::new(VARIABLE_BASE, 64),
+                Expr::load(Expr::number(0x2000), 8),
             ),
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE + 1,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(Expr::number(0x2008)),
-                    width: 8,
-                    signed: false,
-                },
+                RegRef::new(VARIABLE_BASE + 1, 64),
+                Expr::load(Expr::number(0x2008), 8),
             ),
             Stmt::store(Expr::reg(7, 64), Expr::reg(VARIABLE_BASE, 64), 8),
             Stmt::store(

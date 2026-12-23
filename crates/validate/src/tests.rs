@@ -91,7 +91,7 @@ fn whole_verdict(
             separated: None,
             narrow_stack: None,
             big_endian,
-            stack_entries: Default::default(),
+            stack_entries: (vlk_arch::arch::stack_pointer(isa), Default::default()),
             private_frame: None,
             frame_addresses: Default::default(),
             frames: None,

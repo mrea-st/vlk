@@ -157,6 +157,9 @@ pub(super) struct Consumed {
     writes: FxHashSet<(u64, u16)>,
     /// What each call that does not tell passes on the stack, by its address.
     stacked: FxHashMap<u64, stacked::Passed>,
+    /// How many argument registers hold what the function was entered with at each call
+    /// through a pointer, by its address.
+    untouched: FxHashMap<u64, usize>,
 }
 
 pub(super) fn consumed_writes(
@@ -204,6 +207,9 @@ pub(super) fn consumed_writes(
     Consumed {
         writes: consumed,
         stacked,
+        untouched: program.map_or_else(FxHashMap::default, |program| {
+            super::import_arguments::untouched_at_pointer_calls(program.image(), ir)
+        }),
     }
 }
 
@@ -384,14 +390,22 @@ pub(super) fn set_up_arguments(
                 );
             }
             constants.clear();
-            let declared = through
+            let through = through
                 .as_ref()
                 .filter(|_| position == 0)
-                .and_then(|through| in_entry_terms(through, &entry_values, &touched))
-                .zip(declared)
-                .and_then(|(through, declared)| {
-                    declared_function(&through, declared, *convention, isa)
-                });
+                .and_then(|through| in_entry_terms(through, &entry_values, &touched));
+            // The parameter that holds where the call goes, in Go through its closure.
+            let holder = match &through {
+                Some(Expr::Load { addr, .. }) if convention.go_registers() => match **addr {
+                    Expr::Reg { index, .. } => Some(index),
+                    _ => None,
+                },
+                Some(Expr::Reg { index, .. }) => Some(*index),
+                _ => None,
+            };
+            let declared = through.zip(declared).and_then(|(through, declared)| {
+                declared_function(&through, declared, *convention, isa)
+            });
             if let (Some(function), Some(at)) = (&declared, &at) {
                 pointer_calls.push((*at, function.clone()));
             }
@@ -443,12 +457,26 @@ pub(super) fn set_up_arguments(
             if args.is_none()
                 && let Some(count) = at.as_ref().and_then(|at| untouched.get(at))
             {
-                *undecided = true;
                 // How many are in place was counted in the registers of this function.
                 let in_place = if *convention == own { *count } else { 0 };
-                *args = registers[..in_place]
+                let last = registers[..in_place]
                     .iter()
-                    .rposition(|register| parameters.contains(register))
+                    .rposition(|register| parameters.contains(register));
+                // The last parameter is read as where the call goes, not passed to it,
+                // unless the code put it back in its register.
+                let entered = at.as_ref().and_then(|at| consumed.untouched.get(at));
+                let called = last.filter(|last| {
+                    holder == Some(registers[*last])
+                        && entered.is_some_and(|entered| last < entered)
+                });
+                let last = match called {
+                    Some(called) => registers[..called]
+                        .iter()
+                        .rposition(|register| parameters.contains(register)),
+                    None => last,
+                };
+                *undecided = called.is_none();
+                *args = last
                     .map(|last| {
                         registers[..=last]
                             .iter()
@@ -457,7 +485,8 @@ pub(super) fn set_up_arguments(
                                 Expr::reg(*register, width)
                             })
                             .collect()
-                    });
+                    })
+                    .or_else(|| called.map(|_| Vec::new()));
             }
             // Where every argument goes on the stack, the registers say
             // nothing of them.

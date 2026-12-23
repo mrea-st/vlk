@@ -276,7 +276,12 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     let nodes = crate::render::structure::best_structure(&stepped, None)
         .unwrap()
         .0;
-    name_parameters(&mut stepped, &Symbols::default(), &nodes);
+    name_parameters(
+        &mut stepped,
+        &Symbols::default(),
+        &nodes,
+        &mut Default::default(),
+    );
     assert_eq!(stepped.params[0].name, "i");
 
     // Written twice, by nothing that reads it.
@@ -288,7 +293,12 @@ fn a_parameter_is_named_from_a_loop_only_where_a_statement_steps_it() {
     let nodes = crate::render::structure::best_structure(&reset, None)
         .unwrap()
         .0;
-    name_parameters(&mut reset, &Symbols::default(), &nodes);
+    name_parameters(
+        &mut reset,
+        &Symbols::default(),
+        &nodes,
+        &mut Default::default(),
+    );
     assert_eq!(reset.params[0].name, "a0");
 }
 

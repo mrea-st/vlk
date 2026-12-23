@@ -1,7 +1,7 @@
 //! Constant frame values kept across calls that cannot write the caller's memory.
 
 use crate::passes::frame_slots::{apart, frame_slot};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_program::program::Program;
 
 struct StoredConstant {
@@ -235,17 +235,8 @@ impl Default for FrameUses {
 
 impl FrameUses {
     fn of(&mut self, expr: &Expr, sp: u16) {
-        // An address kept to its 32 bits.
-        if let Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } = expr
-            && **rhs == Expr::number(0xffff_ffff)
-        {
-            return self.of(lhs, sp);
-        }
+        // An address may be kept to its 32 bits.
+        let expr = vlk_ir::ir::visit::low_word(expr);
         if let Expr::Load { addr, width, .. } = expr
             && let Some(offset) = frame_slot(addr, 0, sp)
         {
@@ -344,10 +335,9 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     if !plain || !closed_control_flow(blocks) {
         return false;
     }
-    let mut ir = FunctionIr::single_block(image.isa, Vec::new());
-    ir.convention = crate::lift::convention_of(program, address);
+    let convention = crate::lift::convention_of(program, address);
+    let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
     ir.entry_alignment = super::lifted::entry_alignment(program, address);
-    ir.blocks = blocks.to_vec();
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);
     if !closed_control_flow(&ir.blocks) {
@@ -417,6 +407,7 @@ fn closed_control_flow(blocks: &[Block]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vlk_ir::ir::BinOp;
 
     /// A caller that keeps 5 at a slot of its frame, passes the slot's
     /// address to the function at 0x100 and returns the slot.

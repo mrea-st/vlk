@@ -599,6 +599,40 @@ impl Operation {
         }
     }
 
+    /// Whether it computes with floats.
+    #[must_use]
+    pub fn on_floats(self) -> bool {
+        self.result_precision().is_some()
+            || self.argument_precision().is_some()
+            || matches!(
+                self,
+                Operation::Extended(_) | Operation::HalfToFloat(_) | Operation::FloatToHalf(_)
+            )
+    }
+
+    /// Whether it works on the lanes of vectors.
+    #[must_use]
+    pub fn on_lanes(self) -> bool {
+        matches!(
+            self,
+            Operation::Lanes(..)
+                | Operation::InterleaveLow(_)
+                | Operation::InterleaveHigh(_)
+                | Operation::Widen { .. }
+                | Operation::Narrow(_)
+                | Operation::SignBits(_)
+                | Operation::LaneMask(_)
+                | Operation::SumLanes(_)
+                | Operation::Pack { .. }
+                | Operation::MultiplyAddPairs
+                | Operation::SumAbsoluteDifferences
+                | Operation::SumLanesLong { .. }
+                | Operation::Permute { .. }
+                | Operation::Lookup { .. }
+                | Operation::Compress { .. }
+        )
+    }
+
     /// How many operands the operation takes; none for one that takes any
     /// number.
     #[must_use]
@@ -819,6 +853,13 @@ pub struct RegRef {
     pub width: u8,
 }
 
+impl RegRef {
+    #[must_use]
+    pub const fn new(index: u16, width: u8) -> Self {
+        Self { index, width }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct CallOutput {
     pub register: u16,
@@ -1013,6 +1054,10 @@ pub enum MachineInstruction {
     VaStart(va_list::Start),
     /// `va_arg`, as [`va_list::Arg`] describes its input and output.
     VaArg(va_list::Arg),
+    /// No instruction of the code: so many bytes at the address that is its input stay as
+    /// they are, but count as read and as written. What was stored there before is needed,
+    /// and what is loaded there after is not known, though the same.
+    Kept { bytes: u8 },
 }
 
 /// The memory a machine instruction accesses.
@@ -1064,6 +1109,12 @@ impl MachineInstruction {
                     writes: matches!(self, Self::StoreLanes { .. }),
                 })
             }
+            Self::Kept { bytes } => MachineAccess::Known(Accessed {
+                bytes: *bytes,
+                element: *bytes,
+                reads: true,
+                writes: true,
+            }),
             Self::ArmCacheZero | Self::VaStart(_) | Self::VaArg(_) => MachineAccess::Unknown,
             Self::ArmSystem { .. }
             | Self::RiscvCsr { .. }
@@ -1123,7 +1174,8 @@ impl MachineInstruction {
             | Self::ReadFlags
             | Self::WriteFlags
             | Self::VaStart(_)
-            | Self::VaArg(_) => false,
+            | Self::VaArg(_)
+            | Self::Kept { .. } => false,
         }
     }
 }
@@ -1146,60 +1198,6 @@ pub enum AtomicOp {
     /// The same, as unsigned values.
     MinUnsigned,
     MaxUnsigned,
-}
-
-impl AtomicOp {
-    /// What a minimum or maximum stores, given the value in memory and the
-    /// operand, both of `bits`; None for the other operations.
-    #[must_use]
-    pub fn extreme(self, old: u64, operand: u64, bits: u32) -> Option<u64> {
-        let (old, operand) = (old & semantics::mask(bits), operand & semantics::mask(bits));
-        let signed = |value| semantics::sign_extend(value, bits);
-        let first = match self {
-            AtomicOp::Min => signed(old) <= signed(operand),
-            AtomicOp::Max => signed(old) >= signed(operand),
-            AtomicOp::MinUnsigned => old <= operand,
-            AtomicOp::MaxUnsigned => old >= operand,
-            _ => return None,
-        };
-        Some(if first { old } else { operand })
-    }
-
-    /// Whether the operation writes memory holding `old`, of `bits`: a load
-    /// never does, and a compare and exchange only where `old` is `expected`.
-    #[must_use]
-    pub fn writes(self, old: u64, expected: Option<u64>, bits: u32) -> bool {
-        let mask = semantics::mask(bits);
-        match self {
-            AtomicOp::Load => false,
-            AtomicOp::CompareExchange => {
-                expected.is_some_and(|expected| old & mask == expected & mask)
-            }
-            _ => true,
-        }
-    }
-
-    /// What memory holds after the operation, given the value in it and
-    /// the operand, both of `bits`; a compare and exchange stores the
-    /// operand where the value in memory is `expected`.
-    #[must_use]
-    pub fn stored(self, old: u64, operand: u64, expected: Option<u64>, bits: u32) -> u64 {
-        let mask = semantics::mask(bits);
-        let value = match self {
-            AtomicOp::Add => old.wrapping_add(operand),
-            AtomicOp::Sub => old.wrapping_sub(operand),
-            AtomicOp::And => old & operand,
-            AtomicOp::Or => old | operand,
-            AtomicOp::Xor => old ^ operand,
-            AtomicOp::Exchange | AtomicOp::Store => operand,
-            AtomicOp::CompareExchange if self.writes(old, expected, bits) => operand,
-            AtomicOp::CompareExchange | AtomicOp::Load => old,
-            AtomicOp::Min | AtomicOp::Max | AtomicOp::MinUnsigned | AtomicOp::MaxUnsigned => {
-                self.extreme(old, operand, bits).unwrap_or(old)
-            }
-        };
-        value & mask
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1625,9 +1623,6 @@ pub struct FunctionIr {
     pub constant_tables: Vec<ConstantTable>,
     /// The debug info declares further, variadic, parameters.
     pub variadic: bool,
-    /// The code keeps arguments past the named ones for a list. What it stores for the list
-    /// is evidence of them, also where nothing reads it.
-    pub keeps_further_arguments: bool,
     pub ret_type: CType,
     pub accesses: Vec<Access>,
     pub members: Vec<Member>,
@@ -1730,9 +1725,15 @@ impl FunctionIr {
     }
 
     pub fn single_block(isa: Isa, stmts: Vec<Stmt>) -> Self {
+        let convention = Convention::of(isa, vlk_base::target::Format::Elf, false);
+        Self::new(isa, convention, vec![Block { start: 0, stmts }])
+    }
+
+    /// A function of which only the code is known.
+    pub fn new(isa: Isa, convention: Convention, blocks: Vec<Block>) -> Self {
         Self {
             isa,
-            convention: Convention::of(isa, vlk_base::target::Format::Elf, false),
+            convention,
             stack_removed: None,
             params: Vec::new(),
             declared_signature: None,
@@ -1759,7 +1760,6 @@ impl FunctionIr {
             saved_slots: Vec::new(),
             slot_types: Default::default(),
             frame_bottom: 0,
-            keeps_further_arguments: false,
             pointed_ranges: Vec::new(),
             entry_alignment: None,
             entry_extensions: Default::default(),
@@ -1774,7 +1774,7 @@ impl FunctionIr {
             addr: 0,
             name: None,
             size: 0,
-            blocks: vec![Block { start: 0, stmts }],
+            blocks,
         }
     }
 }

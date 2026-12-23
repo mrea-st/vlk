@@ -182,7 +182,7 @@ impl<'a> Collector<'a> {
                 };
                 let mut types = (self.callees)(stmt)
                     .into_iter()
-                    .flat_map(|prototype| prototype.integer_params());
+                    .flat_map(|prototype| prototype.passed_params());
                 for handed in handed {
                     let ty = types.next();
                     if let Some(param) = handed

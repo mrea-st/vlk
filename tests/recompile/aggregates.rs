@@ -53,11 +53,7 @@ fn generic_comparisons_keep_declared_objects_on_the_focused_path() {
     let pointer = CType::pointer_to(CType::U64);
     let mut memory = synthetic_ir(
         "declared_pointer_store",
-        vec![Param {
-            index: 7,
-            name: "output".into(),
-            ty: pointer.clone(),
-        }],
+        vec![Param::new(7, "output", pointer.clone())],
         CType::Void,
         vec![
             Stmt::store(Expr::reg(7, 64), Expr::number(1), 8),
@@ -144,19 +140,10 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
         ir.name = Some(format!("aggregate_narrow_write_{written:x}"));
         ir.blocks[0].stmts = vec![
             Stmt::assign(
-                vlk::ir::RegRef {
-                    index: vlk::ir::VARIABLE_BASE,
-                    width: 64,
-                },
+                vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                 Expr::reg(7, 64),
             ),
-            Stmt::assign(
-                vlk::ir::RegRef {
-                    index: 7,
-                    width: 32,
-                },
-                Expr::number(written),
-            ),
+            Stmt::assign(vlk::ir::RegRef::new(7, 32), Expr::number(written)),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
                 Expr::reg(vlk::ir::VARIABLE_BASE, 64),
@@ -173,19 +160,10 @@ fn printed_aggregate_capture_tracks_narrow_register_writes() {
     let written = 0xfedc_ba98_8123_4567;
     ir.blocks[0].stmts = vec![
         Stmt::assign(
-            vlk::ir::RegRef {
-                index: vlk::ir::VARIABLE_BASE,
-                width: 64,
-            },
+            vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
             Expr::reg(7, 32),
         ),
-        Stmt::assign(
-            vlk::ir::RegRef {
-                index: 7,
-                width: 64,
-            },
-            Expr::number(written),
-        ),
+        Stmt::assign(vlk::ir::RegRef::new(7, 64), Expr::number(written)),
         Stmt::ret(Expr::bin(
             BinOp::Xor,
             Expr::reg(vlk::ir::VARIABLE_BASE, 64),
@@ -275,11 +253,7 @@ fn printed_scalar_stack_parameter_views_preserve_loaded_values() {
 #[test]
 fn printed_scalar_stack_parameter_stores_preserve_surrounding_bytes() {
     let address = |offset| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset));
-    let load = |offset, width| Expr::Load {
-        addr: Box::new(address(offset)),
-        width,
-        signed: false,
-    };
+    let load = |offset, width| Expr::load(address(offset), width);
     let mut candidates = Vec::new();
     for width in [1u8, 2, 4] {
         let mut stmts = vec![Stmt::store(address(25), load(24, width), width)];
@@ -356,11 +330,7 @@ pub(super) fn scalar_stack_ir(name: &str, count: usize, stmts: Vec<Stmt>) -> Fun
         registers
             .into_iter()
             .enumerate()
-            .map(|(position, index)| Param {
-                index,
-                name: format!("physical{position}"),
-                ty: CType::U64,
-            })
+            .map(|(position, index)| Param::new(index, format!("physical{position}"), CType::U64))
             .collect(),
         CType::U64,
         stmts,
@@ -530,16 +500,8 @@ fn indirect_byte_object_ir(name: &str, stmts: Vec<Stmt>) -> FunctionIr {
     let mut ir = synthetic_ir(
         name,
         vec![
-            Param {
-                index: 0,
-                name: "address".into(),
-                ty: CType::pointer_to(CType::int(1, false)),
-            },
-            Param {
-                index: 1,
-                name: "tail".into(),
-                ty: CType::U64,
-            },
+            Param::new(0, "address", CType::pointer_to(CType::int(1, false))),
+            Param::new(1, "tail", CType::U64),
         ],
         CType::U64,
         stmts,
@@ -695,23 +657,16 @@ fn printed_aggregate_parameter_names_preserve_execution() {
         }
         match case {
             "stack" => {
-                let address = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
+                let address = slot(-8);
                 ir.blocks[0].stmts = vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Store {
-                            addr: address.clone(),
-                            width: 8,
-                            value: Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
-                        },
-                    },
+                    Stmt::store(
+                        address.clone(),
+                        Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
+                        8,
+                    ),
                     Stmt::ret(Expr::bin(
                         BinOp::Xor,
-                        Expr::Load {
-                            addr: Box::new(address),
-                            width: 8,
-                            signed: false,
-                        },
+                        Expr::load(address, 8),
                         Expr::reg(6, 64),
                     )),
                 ];
@@ -719,10 +674,7 @@ fn printed_aggregate_parameter_names_preserve_execution() {
             "typedef" => {
                 ir.blocks[0].stmts = vec![
                     Stmt::assign(
-                        vlk::ir::RegRef {
-                            index: 7,
-                            width: 32,
-                        },
+                        vlk::ir::RegRef::new(7, 32),
                         Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
                     ),
                     Stmt::ret(Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64))),
@@ -773,25 +725,13 @@ fn printed_aggregate_parameter_names_preserve_execution() {
 fn printed_indirect_aggregate_copy_keeps_external_stores_observable() {
     let pointer = CType::pointer_to(CType::int(1, false));
     let address = |index, offset| Expr::bin(BinOp::Add, Expr::reg(index, 64), Expr::number(offset));
-    let load = |offset| Expr::Load {
-        addr: Box::new(address(0, offset)),
-        width: 8,
-        signed: false,
-    };
+    let load = |offset| Expr::load(address(0, offset), 8);
     let written = 0xdead_beef_8123_4567;
     let mut ir = synthetic_ir(
         "aggregate_private_copy",
         vec![
-            Param {
-                index: 0,
-                name: "copy".into(),
-                ty: pointer.clone(),
-            },
-            Param {
-                index: 1,
-                name: "output".into(),
-                ty: pointer.clone(),
-            },
+            Param::new(0, "copy", pointer.clone()),
+            Param::new(1, "output", pointer.clone()),
         ],
         CType::U64,
         vec![
@@ -1436,20 +1376,18 @@ pub(super) fn integer_object_ir(size: u64, aggregate_return: bool) -> FunctionIr
     let mut params: Vec<_> = pieces
         .iter()
         .enumerate()
-        .map(|(part, piece)| Param {
-            index: match piece.location {
-                AbiLocation::Register(index) => index,
-                _ => unreachable!(),
-            },
-            name: format!("piece{part}"),
-            ty: CType::U64,
+        .map(|(part, piece)| {
+            Param::new(
+                match piece.location {
+                    AbiLocation::Register(index) => index,
+                    _ => unreachable!(),
+                },
+                format!("piece{part}"),
+                CType::U64,
+            )
         })
         .collect();
-    params.push(Param {
-        index: tail,
-        name: "tail".into(),
-        ty: CType::U64,
-    });
+    params.push(Param::new(tail, "tail", CType::U64));
     let values: Vec<_> = pieces
         .iter()
         .map(|piece| {
@@ -1644,11 +1582,7 @@ fn aggregate_result_projection_observes_each_piece() {
 
 #[test]
 fn aggregate_result_projection_keeps_unknown_loads_and_faults() {
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 8);
     let source = |second| {
         synthetic_ir(
             "aggregate_projection_load",
@@ -1750,6 +1684,58 @@ fn aggregate_result_projection_validates_returns_and_tail_width() {
     assert!(project_result(&ir, 1, 0, 8).is_err());
 }
 
+fn point(ir: &mut FunctionIr) -> &mut Definition {
+    let mut definitions = ir.definitions.iter_mut();
+    definitions
+        .find(|d| d.name == "struct point")
+        .expect("the structure is defined")
+}
+
+fn point_members(ir: &mut FunctionIr) -> impl Iterator<Item = &mut Member> {
+    ir.members.iter_mut().filter(|m| m.structure == "point")
+}
+
+fn signature(ir: &mut FunctionIr) -> &mut DeclaredSignature {
+    ir.declared_signature
+        .as_mut()
+        .expect("the function is declared")
+}
+
+fn abi(ir: &mut FunctionIr) -> &mut SignatureAbi {
+    signature(ir)
+        .abi
+        .as_mut()
+        .expect("its arguments are placed")
+}
+
+fn store(ir: &mut FunctionIr, index: usize) -> (&mut Expr, &mut Expr, &mut u8) {
+    let StmtKind::Store { addr, value, width } = &mut ir.blocks[0].stmts[index].kind else {
+        panic!("expected a copy of an aggregate");
+    };
+    (addr, value, width)
+}
+
+fn store_address(ir: &mut FunctionIr, index: usize) -> &mut Expr {
+    store(ir, index).0
+}
+
+fn store_value(ir: &mut FunctionIr, index: usize) -> &mut Expr {
+    store(ir, index).1
+}
+
+fn store_width(ir: &mut FunctionIr, index: usize) -> &mut u8 {
+    store(ir, index).2
+}
+
+/// The first copy of a parameter, moved to `offset` from the register it is addressed by.
+fn move_first_copy(ir: &mut FunctionIr, offset: i64) {
+    let address = store_address(ir, 0);
+    let Expr::Bin { lhs: base, .. } = address else {
+        panic!("expected a frame address");
+    };
+    *address = Expr::bin(BinOp::Add, *base.clone(), Expr::number(offset as u64));
+}
+
 #[test]
 fn aggregate_field_projection_rejects_unverified_objects() {
     let path = common::fixtures_dir().join("metrics/structs.x86_64.O0.debug.elf");
@@ -1758,182 +1744,95 @@ fn aggregate_field_projection_rejects_unverified_objects() {
     let original = binary.analysis(address, None).unwrap().ir.clone();
     let code = vlk::render::render(&original, &[], &Default::default(), &[]);
     assert!(code.contains("uint32_t a_x = a.x;"), "{code}");
-    for case in 0..23 {
+    let mut both_to_one_place = original.clone();
+    let first = store_address(&mut both_to_one_place, 0).clone();
+    *store_address(&mut both_to_one_place, 1) = first;
+    let code = vlk::render::render(&both_to_one_place, &[], &Default::default(), &[]);
+    // The place then holds the second word.
+    assert!(code.contains("= b_x + "), "{code}");
+    assert_eq!(code.matches("a_x").count(), 1, "{code}");
+
+    let mut narrow_sum = original.clone();
+    *store_width(&mut narrow_sum, 2) = 2;
+    let code = vlk::render::render(&narrow_sum, &[], &Default::default(), &[]);
+    // Only the sum is not written member by member.
+    for line in ["&sum) = a_x + b_x;", "result.y = a_y + b_y;"] {
+        assert!(code.contains(line), "{code}");
+    }
+    assert!(!code.contains("result.x = a_x"), "{code}");
+
+    type Change = fn(&mut FunctionIr);
+    let changes: [(&str, Change); 21] = [
+        ("narrow members", |ir| {
+            point_members(ir).for_each(|m| m.width = 2)
+        }),
+        ("members at one offset", |ir| {
+            point_members(ir).for_each(|m| m.offset = 0)
+        }),
+        ("low alignment", |ir| point(ir).alignment = Some(1)),
+        ("high alignment", |ir| point(ir).alignment = Some(16)),
+        ("size beyond any object", |ir| point(ir).size = u64::MAX),
+        ("parameters of two types", |ir| {
+            let mut other = point(ir).clone();
+            other.name = "struct other".into();
+            ir.definitions.push(other);
+            signature(ir).params[0].1 = CType::Named("struct other".into());
+        }),
+        ("union", |ir| {
+            point(ir).name = "union point".into();
+            let union = CType::Named("union point".into());
+            let signature = signature(ir);
+            signature
+                .params
+                .iter_mut()
+                .for_each(|(_, ty)| *ty = union.clone());
+            signature.ret = union;
+        }),
+        ("argument defined in part", |ir| {
+            abi(ir).arguments[0].defined_bits = vec![(0, 32)]
+        }),
+        ("argument of unbounded size", |ir| {
+            abi(ir).arguments[0].size = u64::MAX
+        }),
+        ("argument of no size", |ir| abi(ir).arguments[0].size = 0),
+        ("argument in a vector register", |ir| {
+            if let Passing::Direct(pieces) = &mut abi(ir).arguments[0].passing {
+                pieces[0].class = Some(RegisterClass::Simd);
+            }
+        }),
+        ("result defined in part", |ir| {
+            abi(ir).result.as_mut().unwrap().defined_bits = vec![(0, 32)];
+        }),
+        ("narrow first copy", |ir| *store_width(ir, 0) = 4),
+        ("third and fourth copy to one place", |ir| {
+            *store_address(ir, 3) = store_address(ir, 2).clone();
+        }),
+        ("copy above the frame", |ir| move_first_copy(ir, 8)),
+        ("copy at the highest offset", |ir| {
+            move_first_copy(ir, i64::MAX)
+        }),
+        ("copy at the lowest offset", |ir| {
+            move_first_copy(ir, i64::MIN)
+        }),
+        ("address of the copy kept", |ir| {
+            *store_value(ir, 2) = store_address(ir, 0).clone();
+        }),
+        ("copy made twice", |ir| {
+            let first = ir.blocks[0].stmts[0].clone();
+            ir.blocks[0].stmts.insert(2, first);
+        }),
+        ("value read through a parameter", |ir| {
+            *store_value(ir, 2) = Expr::load(Expr::reg(7, 64), 2);
+        }),
+        ("copy through a parameter", |ir| {
+            *store_address(ir, 3) = Expr::reg(7, 64)
+        }),
+    ];
+    for (change, apply) in changes {
         let mut ir = original.clone();
-        match case {
-            0 => ir
-                .members
-                .iter_mut()
-                .filter(|m| m.structure == "point")
-                .for_each(|m| m.width = 2),
-            1 => ir
-                .members
-                .iter_mut()
-                .filter(|m| m.structure == "point")
-                .for_each(|m| m.offset = 0),
-            2 | 3 => ir
-                .definitions
-                .iter_mut()
-                .filter(|d| d.name == "struct point")
-                .for_each(|d| d.alignment = Some(if case == 2 { 1 } else { 16 })),
-            4 => {
-                ir.declared_signature.as_mut().unwrap().params[0].1 =
-                    CType::Named("struct other".into());
-                let mut other = ir
-                    .definitions
-                    .iter()
-                    .find(|d| d.name == "struct point")
-                    .unwrap()
-                    .clone();
-                other.name = "struct other".into();
-                ir.definitions.push(other);
-            }
-            5 => {
-                if let StmtKind::Store { width, .. } = &mut ir.blocks[0].stmts[0].kind {
-                    *width = 4;
-                }
-            }
-            6 => {
-                let addr = match &ir.blocks[0].stmts[0].kind {
-                    StmtKind::Store { addr, .. } => addr.clone(),
-                    _ => panic!(),
-                };
-                if let StmtKind::Store { addr: target, .. } = &mut ir.blocks[0].stmts[1].kind {
-                    *target = addr;
-                }
-            }
-            7..=9 => {
-                let abi = ir
-                    .declared_signature
-                    .as_mut()
-                    .unwrap()
-                    .abi
-                    .as_mut()
-                    .unwrap();
-                if case == 7 {
-                    abi.arguments[0].defined_bits = vec![(0, 32)];
-                }
-                if case == 8 {
-                    abi.arguments[0].size = u64::MAX;
-                }
-                if case == 9 {
-                    abi.arguments[0].size = 0;
-                }
-            }
-            10 => {
-                let signature = ir.declared_signature.as_mut().unwrap();
-                signature.ret = CType::Named("union point".into());
-                for (_, ty) in &mut signature.params {
-                    *ty = CType::Named("union point".into());
-                }
-                for definition in &mut ir.definitions {
-                    if definition.name == "struct point" {
-                        definition.name = "union point".into();
-                    }
-                }
-            }
-            11 => {
-                if let StmtKind::Store { width, .. } = &mut ir.blocks[0].stmts[2].kind {
-                    *width = 2;
-                }
-            }
-            12 => {
-                let addr = match &ir.blocks[0].stmts[2].kind {
-                    StmtKind::Store { addr, .. } => addr.clone(),
-                    _ => panic!(),
-                };
-                if let StmtKind::Store { addr: target, .. } = &mut ir.blocks[0].stmts[3].kind {
-                    *target = addr;
-                }
-            }
-            13 => {
-                let abi = ir
-                    .declared_signature
-                    .as_mut()
-                    .unwrap()
-                    .abi
-                    .as_mut()
-                    .unwrap();
-                if let Passing::Direct(pieces) = &mut abi.arguments[0].passing {
-                    pieces[0].class = Some(RegisterClass::Simd);
-                }
-            }
-            14 | 15 | 19 => {
-                let sp = if let StmtKind::Store { addr, .. } = &ir.blocks[0].stmts[0].kind {
-                    match addr {
-                        Expr::Bin { lhs, .. } => lhs.as_ref().clone(),
-                        _ => panic!("expected frame address"),
-                    }
-                } else {
-                    panic!("expected aggregate copy");
-                };
-                if let StmtKind::Store { addr, .. } = &mut ir.blocks[0].stmts[0].kind {
-                    *addr = Expr::bin(
-                        BinOp::Add,
-                        sp,
-                        Expr::number(match case {
-                            14 => 8,
-                            15 => i64::MAX as u64,
-                            _ => i64::MIN as u64,
-                        }),
-                    );
-                }
-            }
-            16 => {
-                let address = match &ir.blocks[0].stmts[0].kind {
-                    StmtKind::Store { addr, .. } => addr.clone(),
-                    _ => panic!("expected aggregate copy"),
-                };
-                if let StmtKind::Store { value, .. } = &mut ir.blocks[0].stmts[2].kind {
-                    *value = address;
-                }
-            }
-            17 => {
-                let extra = ir.blocks[0].stmts[0].clone();
-                ir.blocks[0].stmts.insert(2, extra);
-            }
-            18 => {
-                for definition in &mut ir.definitions {
-                    if definition.name == "struct point" {
-                        definition.size = u64::MAX;
-                    }
-                }
-            }
-            20 => {
-                if let StmtKind::Store { value, .. } = &mut ir.blocks[0].stmts[2].kind {
-                    *value = Expr::Load {
-                        addr: Box::new(Expr::reg(7, 64)),
-                        width: 2,
-                        signed: false,
-                    };
-                }
-            }
-            21 => {
-                if let StmtKind::Store { addr, .. } = &mut ir.blocks[0].stmts[3].kind {
-                    *addr = Expr::reg(7, 64);
-                }
-            }
-            22 => {
-                let signature = ir.declared_signature.as_mut().unwrap();
-                signature
-                    .abi
-                    .as_mut()
-                    .unwrap()
-                    .result
-                    .as_mut()
-                    .unwrap()
-                    .defined_bits = vec![(0, 32)];
-            }
-            _ => unreachable!(),
-        }
+        apply(&mut ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-        if case == 6 {
-            // Both words go to one place, which then holds the second.
-            assert!(code.contains("= b_x + "), "{code}");
-            assert_eq!(code.matches("a_x").count(), 1, "{code}");
-            continue;
-        }
-        assert!(!code.contains("uint32_t a_x = a.x;"), "case {case}: {code}");
+        assert!(!code.contains("uint32_t a_x = a.x;"), "{change}: {code}");
     }
 }
 

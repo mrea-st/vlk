@@ -336,7 +336,7 @@ impl Binary {
                 };
             }
         }
-        let (rendered, api_hashes) = self.decompile_with_hashes(addr, deadline)?;
+        let (unit, api_hashes) = self.decompile_with_hashes(addr, deadline)?;
         self.navigation(deadline)?;
         let (index, names) = self.built_navigation();
         let outgoing = index.from(addr);
@@ -354,7 +354,7 @@ impl Binary {
                 .filter_map(|target| self.imported_name(*target))
                 .collect(),
             incoming_xrefs: index.to(addr).len(),
-            inline_functions: rendered.inline_functions,
+            inline_functions: unit.inline_functions,
             name: self.function_name(addr).map(str::to_owned),
             outgoing_xrefs: outgoing.len(),
             signature,

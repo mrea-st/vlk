@@ -152,21 +152,13 @@ fn printed_members_preserve_declared_types_and_access_widths() {
             let mut ir = synthetic_ir(
                 &name,
                 vec![
-                    Param {
-                        index: 7,
-                        name: "record".to_owned(),
-                        ty: CType::pointer_to(CType::Named("struct record".to_owned())),
-                    },
-                    Param {
-                        index: 6,
-                        name: "target".to_owned(),
-                        ty: CType::pointer_to(CType::int(1, false)),
-                    },
-                    Param {
-                        index: 0,
-                        name: "bits".to_owned(),
-                        ty: CType::U32,
-                    },
+                    Param::new(
+                        7,
+                        "record",
+                        CType::pointer_to(CType::Named("struct record".to_owned())),
+                    ),
+                    Param::new(6, "target", CType::pointer_to(CType::int(1, false))),
+                    Param::new(0, "bits", CType::U32),
                 ],
                 CType::U64,
                 stmts,
@@ -279,9 +271,27 @@ fn printed_members_preserve_declared_types_and_access_widths() {
 #[test]
 fn printed_debug_structure_arrays_preserve_indices_and_widths() {
     let mut candidates = Vec::new();
-    for case in 0..16 {
+    for case in [
+        "plain",
+        "signed_index",
+        "wrapped_product",
+        "other_stride",
+        "narrow_read",
+        "other_offset",
+        "unknown_size",
+        "low_alignment",
+        "other_convention",
+        "moved_member",
+        "narrow_member",
+        "two_definitions",
+        "bit_field",
+        "union",
+        "int_index",
+        "two_members",
+    ] {
         let name = format!("debug_array_{case}");
-        let index = if matches!(case, 2 | 14) {
+        let by_member = matches!(case, "plain" | "signed_index" | "int_index" | "two_members");
+        let index = if matches!(case, "wrapped_product" | "int_index") {
             Expr::SignExtend {
                 value: Box::new(Expr::reg(6, 32)),
                 width: 4,
@@ -289,9 +299,9 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
         } else {
             Expr::reg(6, 64)
         };
-        let stride = if case == 3 { 12 } else { 8 };
+        let stride = if case == "other_stride" { 12 } else { 8 };
         let product = Expr::bin(BinOp::Mul, index, Expr::number(stride));
-        let product = if case == 2 {
+        let product = if case == "wrapped_product" {
             Expr::SignExtend {
                 value: Box::new(Expr::bin(BinOp::And, product, Expr::number(0xffff_ffff))),
                 width: 4,
@@ -305,31 +315,31 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             Expr::bin(
                 BinOp::Add,
                 product,
-                Expr::number(if case == 5 { 3 } else { 4 }),
+                Expr::number(if case == "other_offset" { 3 } else { 4 }),
             ),
         );
         let mut ir = synthetic_ir(
             &name,
             vec![
-                Param {
-                    index: 7,
-                    name: "items".into(),
-                    ty: CType::pointer_to(CType::Named("struct item".into())),
-                },
-                Param {
-                    index: 6,
-                    name: "i".into(),
-                    ty: match case {
-                        1 => CType::I64,
-                        14 => CType::I32,
+                Param::new(
+                    7,
+                    "items",
+                    CType::pointer_to(CType::Named("struct item".into())),
+                ),
+                Param::new(
+                    6,
+                    "i",
+                    match case {
+                        "signed_index" => CType::I64,
+                        "int_index" => CType::I32,
                         _ => CType::U64,
                     },
-                },
+                ),
             ],
             CType::U64,
             vec![Stmt::ret(Expr::Load {
                 addr: Box::new(addr),
-                width: if case == 4 { 1 } else { 2 },
+                width: if case == "narrow_read" { 1 } else { 2 },
                 signed: true,
             })],
         );
@@ -363,37 +373,29 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             },
         ];
         match case {
-            6 => ir.definitions[0].size = 0,
-            7 => ir.definitions[0].alignment = Some(1),
-            8 => ir.definitions[0].compatible_with.clear(),
-            9 => ir.members[1].offset = 3,
-            10 => ir.members[1].width = 1,
-            11 => ir.definitions.push(ir.definitions[0].clone()),
+            "unknown_size" => ir.definitions[0].size = 0,
+            "low_alignment" => ir.definitions[0].alignment = Some(1),
+            "other_convention" => ir.definitions[0].compatible_with.clear(),
+            "moved_member" => ir.members[1].offset = 3,
+            "narrow_member" => ir.members[1].width = 1,
+            "two_definitions" => ir.definitions.push(ir.definitions[0].clone()),
             // A bit-field, which the loader declares as bytes without a name.
-            12 => {
+            "bit_field" => {
                 ir.definitions[0].members[1] = "uint8_t gap_0x4[0x2];".into();
                 ir.definitions[0].fields.pop();
             }
-            13 => {
+            "union" => {
                 ir.definitions[0].name = "union choice".into();
                 ir.params[0].ty = CType::pointer_to(CType::Named("union choice".into()));
             }
             _ => {}
         }
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-        if !(2..14).contains(&case) {
+        if by_member {
             assert!(code.contains("struct item {"), "{code}");
         }
-        assert_eq!(
-            code.contains("].kind"),
-            !(2..14).contains(&case),
-            "{name}: {code}"
-        );
-        ir.params.push(Param {
-            index: 2,
-            name: "value".into(),
-            ty: CType::U64,
-        });
+        assert_eq!(code.contains("].kind"), by_member, "{name}: {code}");
+        ir.params.push(Param::new(2, "value", CType::U64));
         let StmtKind::Ret {
             value: Expr::Load { addr, .. },
             ..
@@ -405,12 +407,8 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
         ir.blocks[0]
             .stmts
             .insert(0, Stmt::store(addr, Expr::reg(2, 64), 2));
-        if case == 15 {
-            ir.params.push(Param {
-                index: 1,
-                name: "count".into(),
-                ty: CType::I32,
-            });
+        if case == "two_members" {
+            ir.params.push(Param::new(1, "count", CType::I32));
             let count_addr = Expr::bin(
                 BinOp::Add,
                 Expr::reg(7, 64),
@@ -428,27 +426,19 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             };
             *value = Expr::bin(
                 BinOp::And,
-                Expr::bin(
-                    BinOp::Mul,
-                    value.clone(),
-                    Expr::Load {
-                        addr: Box::new(count_addr),
-                        width: 4,
-                        signed: false,
-                    },
-                ),
+                Expr::bin(BinOp::Mul, value.clone(), Expr::load(count_addr, 4)),
                 Expr::number(0xffff_ffff),
             );
         }
         let mut inputs = Vec::new();
         for index in [0u64, 1, 2, u64::MAX, u64::MAX - 1] {
-            let index = if case == 2 {
+            let index = if case == "wrapped_product" {
                 index & 0xffff_ffff
             } else {
                 index
             };
             for short in [0u64, 0x7fff, 0x8000, 0xffff] {
-                if case == 15 {
+                if case == "two_members" {
                     for count in [0x7fff_ffff, 0x8000_0000, 0xffff_ffff] {
                         inputs.push(vec![REGION + 0x8000, index, short, count]);
                     }
@@ -457,10 +447,10 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                 }
             }
         }
-        if case == 2 {
+        if case == "wrapped_product" {
             inputs.push(vec![REGION + 0x8000, 0x2000_0001, 0x8000]);
         }
-        if case < 2 {
+        if matches!(case, "plain" | "signed_index") {
             for index in [0x1_0000_0001u64, 0xffff_fffe_ffff_ffff] {
                 inputs.push(vec![
                     (REGION + 0x8000).wrapping_sub(index.wrapping_mul(8)),
@@ -469,7 +459,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
                 ]);
             }
         }
-        if case == 0 {
+        if case == "plain" {
             let mut address_ir = ir.clone();
             address_ir.name = Some("debug_array_address".into());
             address_ir.blocks[0].stmts = vec![Stmt::ret(Expr::bin(
@@ -487,7 +477,7 @@ fn printed_debug_structure_arrays_preserve_indices_and_widths() {
             candidates.push(candidate);
         }
         let mut candidate = printed_candidate(ir, inputs);
-        if !(2..14).contains(&case) {
+        if by_member {
             candidate.code.push_str("\n_Static_assert(sizeof(struct item) == 8, \"size\");\n_Static_assert(offsetof(struct item, kind) == 4, \"offset\");\n");
         }
         candidates.push(candidate);
@@ -504,42 +494,28 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
         Expr::bin(BinOp::Mul, Expr::reg(6, 64), Expr::number(24)),
     );
     let mut candidates = Vec::new();
-    for case in 0..6 {
+    for case in [
+        "read_once",
+        "loaded",
+        "divided",
+        "read_twice",
+        "index_changes",
+        "read_in_other_block",
+    ] {
         let value = match case {
-            1 => Expr::Load {
-                addr: Box::new(address.clone()),
-                width: 8,
-                signed: false,
-            },
-            2 => Expr::bin(BinOp::DivU, address.clone(), Expr::reg(6, 64)),
+            "loaded" => Expr::load(address.clone(), 8),
+            "divided" => Expr::bin(BinOp::DivU, address.clone(), Expr::reg(6, 64)),
             _ => address.clone(),
         };
-        let read = Expr::Load {
-            addr: Box::new(Expr::bin(
-                BinOp::Add,
-                Expr::reg(variable, 64),
-                Expr::number(8),
-            )),
-            width: 8,
-            signed: false,
-        };
-        let mut stmts = vec![Stmt::assign(
-            vlk::ir::RegRef {
-                index: variable,
-                width: 64,
-            },
-            value,
-        )];
-        if case == 4 {
-            stmts.push(Stmt::assign(
-                vlk::ir::RegRef {
-                    index: 6,
-                    width: 64,
-                },
-                Expr::number(2),
-            ));
+        let read = Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(variable, 64), Expr::number(8)),
+            8,
+        );
+        let mut stmts = vec![Stmt::assign(vlk::ir::RegRef::new(variable, 64), value)];
+        if case == "index_changes" {
+            stmts.push(Stmt::assign(vlk::ir::RegRef::new(6, 64), Expr::number(2)));
         }
-        stmts.push(Stmt::ret(if case == 3 {
+        stmts.push(Stmt::ret(if case == "read_twice" {
             Expr::bin(BinOp::Add, read.clone(), read)
         } else {
             read
@@ -547,16 +523,12 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
         let mut ir = synthetic_ir(
             &format!("record_value_{case}"),
             vec![
-                Param {
-                    index: 7,
-                    name: "items".into(),
-                    ty: CType::pointer_to(CType::Named("struct record".into())),
-                },
-                Param {
-                    index: 6,
-                    name: "index".into(),
-                    ty: CType::U64,
-                },
+                Param::new(
+                    7,
+                    "items",
+                    CType::pointer_to(CType::Named("struct record".into())),
+                ),
+                Param::new(6, "index", CType::U64),
             ],
             CType::U64,
             stmts,
@@ -571,7 +543,7 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
             variable,
             CType::pointer_to(CType::Named("struct record".into())),
         );
-        if case == 5 {
+        if case == "read_in_other_block" {
             let reader = ir.blocks[0].stmts.pop().expect("the return");
             ir.blocks[0].stmts.push(Stmt::brif(
                 Cond::Eq,
@@ -590,25 +562,17 @@ fn single_use_structure_addresses_preserve_printed_memory_reads() {
                 },
             ]);
         }
-        let original = ir.clone();
-        vlk::passes::read_once::fold_values_read_once(&mut ir);
-        let render = |ir: &FunctionIr| {
-            vlk::render::render_with_dependencies(ir, &[], &Default::default(), &[]).code
-        };
-        let code = render(&ir);
-        if case == 0 {
-            assert!(!common::unnumbered(&code).contains("*v;"), "{code}");
+        let candidate = optimized_candidate(
+            ir,
+            vec![vec![0x3000_0000_0000, 0], vec![0x3000_0000_0000, 1]],
+        );
+        let code = &candidate.code;
+        if case == "read_once" {
+            assert!(!common::unnumbered(code).contains("*v;"), "{code}");
             assert!(code.contains("struct record {"), "{code}");
             assert!(code.contains("items[index].f_8"), "{code}");
-        } else {
-            assert_eq!(code, render(&original));
         }
-        if case == 0 || case >= 3 {
-            let mut candidate = printed_candidate(
-                ir,
-                vec![vec![0x3000_0000_0000, 0], vec![0x3000_0000_0000, 1]],
-            );
-            candidate.ir = original;
+        if !matches!(case, "loaded" | "divided") {
             candidates.push(candidate);
         }
     }

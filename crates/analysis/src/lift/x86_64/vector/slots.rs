@@ -226,7 +226,12 @@ fn shift(mnemonic: Mnemonic) -> Option<(LaneOp, u32)> {
 pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let mnemonic = form.ins.mnemonic();
     if let Some((op, bits)) = shift(mnemonic) {
-        let values = form.read(form.first)?;
+        // A shift of words by an immediate reads all of its operand whatever the opmask.
+        let values = if bits == 16 {
+            form.read(form.first)?
+        } else {
+            form.read_each(lifter, form.first, bits)?
+        };
         // An immediate, or the low 64 bits of a register, shifts every lane.
         let index = form.first + 1;
         let count = match form.ins.op_kind(index) {
@@ -242,10 +247,12 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
     let (op, bits) = operation(mnemonic)?;
     let (a, b) = match op {
         Slot::Magnitude | Slot::PopCount => {
-            let source = form.read(1)?;
+            let source = form.read_each(lifter, 1, bits)?;
             (source.clone(), source)
         }
-        _ => form.sources()?,
+        // These read all of an operand in memory whatever the opmask.
+        Slot::Sums(_) | Slot::MixedProducts => form.sources()?,
+        _ => form.lane_sources(lifter, bits)?,
     };
     let values = a
         .into_iter()

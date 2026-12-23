@@ -357,6 +357,7 @@ pub(super) fn render(
             input(0),
             output(0)
         ),
+        MachineInstruction::Kept { .. } => String::new(),
         MachineInstruction::VaStart(start) => return super::variadic::restart(start, ctx),
         MachineInstruction::VaArg(arg) => {
             return assign(0, super::variadic::read(arg, outputs[0], ctx));

@@ -11,16 +11,8 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
         let mut ir = synthetic_ir(
             "terminal_error_guards",
             vec![
-                Param {
-                    index: arguments[0],
-                    name: "pointer".into(),
-                    ty: CType::pointer_to(CType::U64),
-                },
-                Param {
-                    index: arguments[1],
-                    name: "input".into(),
-                    ty: CType::U64,
-                },
+                Param::new(arguments[0], "pointer", CType::pointer_to(CType::U64)),
+                Param::new(arguments[1], "input", CType::U64),
             ],
             CType::U64,
             Vec::new(),
@@ -41,11 +33,7 @@ fn printed_terminal_guards_keep_error_payloads_and_short_circuit_reads() {
                 start: 10,
                 stmts: vec![Stmt::brif(
                     Cond::Eq,
-                    Expr::Load {
-                        addr: Box::new(pointer.clone()),
-                        width: 8,
-                        signed: false,
-                    },
+                    Expr::load(pointer.clone(), 8),
                     Expr::number(0),
                     40,
                 )],
@@ -95,20 +83,8 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
     let variable = vlk::ir::VARIABLE_BASE;
     let pointer = Expr::reg(arguments[0], 64);
     let input = Expr::reg(arguments[1], 64);
-    let load = Expr::Load {
-        addr: Box::new(pointer.clone()),
-        width: 8,
-        signed: false,
-    };
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: variable,
-                width: 64,
-            },
-            Expr::number(value),
-        )
-    };
+    let load = Expr::load(pointer.clone(), 8);
+    let assign = |value| Stmt::assign(RegRef::new(variable, 64), Expr::number(value));
     for memory in [false, true] {
         let mut ir = synthetic_ir(
             if memory {
@@ -117,61 +93,48 @@ fn printed_identical_exits_preserve_constants_and_store_order() {
                 "identical_error_exits"
             },
             vec![
-                Param {
-                    index: arguments[0],
-                    name: "pointer".into(),
-                    ty: if memory {
+                Param::new(
+                    arguments[0],
+                    "pointer",
+                    if memory {
                         CType::pointer_to(CType::U64)
                     } else {
                         CType::U64
                     },
-                },
-                Param {
-                    index: arguments[1],
-                    name: "input".into(),
-                    ty: CType::U64,
-                },
+                ),
+                Param::new(arguments[1], "input", CType::U64),
             ],
             CType::U64,
             Vec::new(),
         );
         ir.blocks.push(Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: input.clone(),
-                    cases: vec![(0, 10), (1, 20), (2, 30)],
-                    default: Some(40),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: input.clone(),
+                cases: vec![(0, 10), (1, 20), (2, 30)],
+                default: Some(40),
+                open: false,
+            })],
         });
         for (start, code) in [(10, 19), (20, 19), (30, 19), (40, 20)] {
             let mut stmts = Vec::new();
             if memory {
-                stmts.push(Stmt {
-                    at: None,
-                    kind: StmtKind::Store {
-                        addr: pointer.clone(),
-                        width: 8,
-                        value: Expr::bin(BinOp::Add, load.clone(), Expr::number(start)),
-                    },
-                });
+                stmts.push(Stmt::store(
+                    pointer.clone(),
+                    Expr::bin(BinOp::Add, load.clone(), Expr::number(start)),
+                    8,
+                ));
             }
             stmts.push(assign(code));
             if memory {
                 // Two dependent writes must happen once, in this order.
                 for (op, constant) in [(BinOp::Add, 1), (BinOp::Mul, 3)] {
-                    stmts.push(Stmt {
-                        at: None,
-                        kind: StmtKind::Store {
-                            addr: pointer.clone(),
-                            width: 8,
-                            value: Expr::bin(op, load.clone(), Expr::number(constant)),
-                        },
-                    });
+                    stmts.push(Stmt::store(
+                        pointer.clone(),
+                        Expr::bin(op, load.clone(), Expr::number(constant)),
+                        8,
+                    ));
                 }
             }
             stmts.push(Stmt::branch(100));
@@ -238,25 +201,13 @@ fn shared_width_errors_preserve_cursor_and_truncation() {
     let pointer = Expr::reg(arguments[0], 64);
     let width = Expr::reg(arguments[1], 64);
     let length = Expr::reg(arguments[2], 64);
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let mut ir = synthetic_ir(
         "width_errors",
         vec![
-            Param {
-                index: arguments[0],
-                name: "cursor".into(),
-                ty: CType::pointer_to(CType::U64),
-            },
-            Param {
-                index: arguments[1],
-                name: "width".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: arguments[2],
-                name: "length".into(),
-                ty: CType::U64,
-            },
+            Param::new(arguments[0], "cursor", CType::pointer_to(CType::U64)),
+            Param::new(arguments[1], "width", CType::U64),
+            Param::new(arguments[2], "length", CType::U64),
         ],
         CType::U64,
         Vec::new(),
@@ -264,16 +215,13 @@ fn shared_width_errors_preserve_cursor_and_truncation() {
     ir.blocks.clear();
     ir.blocks.push(Block {
         start: 0,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: width,
-                cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
-                default: Some(50),
-                open: false,
-            },
-        }],
+        stmts: vec![Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: width,
+            cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
+            default: Some(50),
+            open: false,
+        })],
     });
     for (start, bytes) in [(10, 1), (20, 2), (30, 4), (40, 8), (50, 255)] {
         ir.blocks.push(Block {
@@ -333,11 +281,7 @@ fn shared_prefix_preserves_branch_input() {
     for destination in [variable, argument] {
         let mut ir = synthetic_ir(
             "shared_prefix",
-            vec![Param {
-                index: argument,
-                name: "input".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(argument, "input", CType::U64)],
             CType::U64,
             Vec::new(),
         );
@@ -355,13 +299,7 @@ fn shared_prefix_preserves_branch_input() {
             ir.blocks.push(Block {
                 start,
                 stmts: vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: destination,
-                            width: 64,
-                        },
-                        Expr::number(19),
-                    ),
+                    Stmt::assign(RegRef::new(destination, 64), Expr::number(19)),
                     Stmt::ret(Expr::bin(
                         BinOp::Add,
                         Expr::reg(destination, 64),
@@ -396,38 +334,23 @@ fn shared_decoder_errors_preserve_all_switch_exits_and_cursor() {
     let mut ir = synthetic_ir(
         "shared_decoder_error",
         vec![
-            Param {
-                index: arguments[0],
-                name: "cursor".into(),
-                ty: CType::pointer_to(CType::U64),
-            },
-            Param {
-                index: arguments[1],
-                name: "width".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: arguments[2],
-                name: "length".into(),
-                ty: CType::U64,
-            },
+            Param::new(arguments[0], "cursor", CType::pointer_to(CType::U64)),
+            Param::new(arguments[1], "width", CType::U64),
+            Param::new(arguments[2], "length", CType::U64),
         ],
         CType::U64,
         Vec::new(),
     );
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, Expr::number(value));
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), Expr::number(value));
     ir.blocks = vec![Block {
         start: 0,
-        stmts: vec![Stmt {
-            at: None,
-            kind: StmtKind::Switch {
-                width: 64,
-                index: Expr::reg(arguments[1], 64),
-                cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
-                default: Some(50),
-                open: false,
-            },
-        }],
+        stmts: vec![Stmt::from(StmtKind::Switch {
+            width: 64,
+            index: Expr::reg(arguments[1], 64),
+            cases: vec![(1, 10), (2, 20), (4, 30), (8, 40)],
+            default: Some(50),
+            open: false,
+        })],
     }];
     for (start, bytes) in [(10, 1), (20, 2), (30, 4), (40, 8)] {
         ir.blocks.push(Block {

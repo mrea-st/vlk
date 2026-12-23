@@ -5,15 +5,7 @@ use vlk::ir::RegRef;
 fn printed_switch_shared_targets_fallthrough_and_exit() {
     let argument = Convention::SysV.arguments()[0];
     let result = vlk::ir::VARIABLE_BASE;
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: result,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(result, 64), value);
     let jump = |target| Stmt::branch(target);
     let mut candidates = Vec::new();
     for sparse in [false, true] {
@@ -28,11 +20,7 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
             } else {
                 "dense_switch_fallthrough"
             },
-            vec![Param {
-                index: argument,
-                name: "input".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(argument, "input", CType::U64)],
             CType::U64,
             Vec::new(),
         );
@@ -41,21 +29,18 @@ fn printed_switch_shared_targets_fallthrough_and_exit() {
                 start: 0,
                 stmts: vec![
                     assign(Expr::number(5)),
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(argument, 64),
-                            cases: vec![
-                                (values[1], 20),
-                                (values[0], 10),
-                                (values[2], 10),
-                                (values[3], 30),
-                            ],
-                            default: Some(40),
-                            open: false,
-                        },
-                    },
+                    Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(argument, 64),
+                        cases: vec![
+                            (values[1], 20),
+                            (values[0], 10),
+                            (values[2], 10),
+                            (values[3], 30),
+                        ],
+                        default: Some(40),
+                        open: false,
+                    }),
                 ],
             },
             Block {
@@ -141,27 +126,20 @@ fn printed_switch_default_traps() {
     let argument = Convention::SysV.arguments()[0];
     let mut ir = synthetic_ir(
         "switch_default_trap",
-        vec![Param {
-            index: argument,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(argument, "input", CType::U64)],
         CType::U64,
         Vec::new(),
     );
     ir.blocks = vec![
         Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(argument, 64),
-                    cases: vec![(0, 10), (1, 20), (3, 10)],
-                    default: Some(30),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(argument, 64),
+                cases: vec![(0, 10), (1, 20), (3, 10)],
+                default: Some(30),
+                open: false,
+            })],
         },
         Block {
             start: 10,
@@ -174,16 +152,11 @@ fn printed_switch_default_traps() {
         Block {
             start: 30,
             stmts: vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x200),
-                        args: Some(Vec::new()),
-                        floats_named: true,
-                        clobbers: Some(Default::default()),
-                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                    }),
-                },
+                Stmt::from(Call {
+                    floats_named: true,
+                    clobbers: Some(Default::default()),
+                    ..Call::to(0x200, Convention::SysV).with_args(Vec::new())
+                }),
                 Stmt::trap(),
             ],
         },
@@ -208,7 +181,7 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
     let argument = Convention::SysV.arguments()[0];
     let counter = vlk::ir::VARIABLE_BASE;
     let result = counter + 1;
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let jump = || Stmt::branch(10);
     let add = |value| {
         assign(
@@ -218,11 +191,7 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
     };
     let mut ir = synthetic_ir(
         "nested_switch_loop",
-        vec![Param {
-            index: argument,
-            name: "limit".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(argument, "limit", CType::U64)],
         CType::U64,
         Vec::new(),
     );
@@ -250,30 +219,24 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
                     counter,
                     Expr::bin(BinOp::Add, Expr::reg(counter, 64), Expr::number(1)),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(3)),
-                        cases: vec![(0, 10), (1, 40), (2, 60)],
-                        default: Some(70),
-                        open: false,
-                    },
-                },
+                Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(3)),
+                    cases: vec![(0, 10), (1, 40), (2, 60)],
+                    default: Some(70),
+                    open: false,
+                }),
             ],
         },
         Block {
             start: 40,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(4)),
-                    cases: vec![(0, 50)],
-                    default: Some(60),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::bin(BinOp::And, Expr::reg(counter, 64), Expr::number(4)),
+                cases: vec![(0, 50)],
+                default: Some(60),
+                open: false,
+            })],
         },
         Block {
             start: 50,
@@ -306,23 +269,11 @@ fn printed_nested_switch_in_loop_continues_the_loop() {
 fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
     let argument = Convention::SysV.arguments()[0];
     let result = vlk::ir::VARIABLE_BASE;
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: result,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(result, 64), value);
     let jump = |target| Stmt::branch(target);
     let mut ir = synthetic_ir(
         "switch_shared_exit",
-        vec![Param {
-            index: argument,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(argument, "input", CType::U64)],
         CType::U64,
         Vec::new(),
     );
@@ -331,16 +282,13 @@ fn printed_switch_cases_skip_a_tiny_continuation_to_the_shared_exit() {
             start: 0,
             stmts: vec![
                 assign(Expr::number(5)),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::reg(argument, 64),
-                        cases: vec![(0, 10), (1, 20)],
-                        default: Some(90),
-                        open: false,
-                    },
-                },
+                Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::reg(argument, 64),
+                    cases: vec![(0, 10), (1, 20)],
+                    default: Some(90),
+                    open: false,
+                }),
             ],
         },
         Block {
@@ -398,11 +346,7 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                 let argument = convention.arguments()[0];
                 let mut ir = synthetic_ir(
                     &format!("shared_cases_{isa:?}_{chained}_{width}"),
-                    vec![Param {
-                        index: argument,
-                        name: "input".into(),
-                        ty: CType::U64,
-                    }],
+                    vec![Param::new(argument, "input", CType::U64)],
                     CType::U64,
                     Vec::new(),
                 );
@@ -427,16 +371,13 @@ fn printed_switch_identical_bodies_at_distinct_targets() {
                 } else {
                     vec![Block {
                         start: 0,
-                        stmts: vec![Stmt {
-                            at: None,
-                            kind: StmtKind::Switch {
-                                width: 64,
-                                index,
-                                cases: cases.to_vec(),
-                                default: Some(40),
-                                open: false,
-                            },
-                        }],
+                        stmts: vec![Stmt::from(StmtKind::Switch {
+                            width: 64,
+                            index,
+                            cases: cases.to_vec(),
+                            default: Some(40),
+                            open: false,
+                        })],
                     }]
                 };
                 for (start, value) in [(40, 89), (100, 77), (110, 77), (120, 83), (130, 77)] {
@@ -475,32 +416,19 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
         for shared_default in [false, true] {
             let arguments = convention.arguments();
             let pointer = Expr::reg(arguments[0], 64);
-            let load = Expr::Load {
-                addr: Box::new(pointer.clone()),
-                width: 8,
-                signed: false,
-            };
-            let store = |op, value| Stmt {
-                at: None,
-                kind: StmtKind::Store {
-                    addr: pointer.clone(),
-                    width: 8,
-                    value: Expr::bin(op, load.clone(), Expr::number(value)),
-                },
+            let load = Expr::load(pointer.clone(), 8);
+            let store = |op, value| {
+                Stmt::store(
+                    pointer.clone(),
+                    Expr::bin(op, load.clone(), Expr::number(value)),
+                    8,
+                )
             };
             let mut ir = synthetic_ir(
                 &format!("shared_tail_{isa:?}_{shared_default}"),
                 vec![
-                    Param {
-                        index: arguments[0],
-                        name: "pointer".into(),
-                        ty: CType::pointer_to(CType::U64),
-                    },
-                    Param {
-                        index: arguments[1],
-                        name: "input".into(),
-                        ty: CType::U64,
-                    },
+                    Param::new(arguments[0], "pointer", CType::pointer_to(CType::U64)),
+                    Param::new(arguments[1], "input", CType::U64),
                 ],
                 CType::U64,
                 Vec::new(),
@@ -509,16 +437,13 @@ fn printed_switch_shared_tails_preserve_store_order_and_default() {
             ir.convention = convention;
             ir.blocks = vec![Block {
                 start: 0,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::reg(arguments[1], 64),
-                        cases: vec![(0, 100), (1, 110), (2, 120)],
-                        default: Some(130),
-                        open: false,
-                    },
-                }],
+                stmts: vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::reg(arguments[1], 64),
+                    cases: vec![(0, 100), (1, 110), (2, 120)],
+                    default: Some(130),
+                    open: false,
+                })],
             }];
             for (start, prefix) in [(100, 2), (110, 1), (120, 0), (130, 0)] {
                 let mut stmts = Vec::new();
@@ -574,24 +499,12 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                 let write_index = variant == 1;
                 let arguments = convention.arguments();
                 let pointer = Expr::reg(arguments[0], 64);
-                let load = Expr::Load {
-                    addr: Box::new(pointer.clone()),
-                    width: 8,
-                    signed: false,
-                };
+                let load = Expr::load(pointer.clone(), 8);
                 let mut ir = synthetic_ir(
                     &format!("shared_prefix_{isa:?}_{width}_{variant}"),
                     vec![
-                        Param {
-                            index: arguments[0],
-                            name: "pointer".into(),
-                            ty: CType::pointer_to(CType::U64),
-                        },
-                        Param {
-                            index: arguments[1],
-                            name: "input".into(),
-                            ty: CType::U64,
-                        },
+                        Param::new(arguments[0], "pointer", CType::pointer_to(CType::U64)),
+                        Param::new(arguments[1], "input", CType::U64),
                     ],
                     CType::U64,
                     Vec::new(),
@@ -600,32 +513,27 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                 ir.convention = convention;
                 ir.blocks = vec![Block {
                     start: 0,
-                    stmts: vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(arguments[1], width),
-                            cases: (0..10)
-                                .map(|value| {
-                                    (
-                                        value + i64::from(variant == 2 && value >= 5),
-                                        100 + value as u64 * 10,
-                                    )
-                                })
-                                .collect(),
-                            default: Some(if variant == 3 { 250 } else { 300 }),
-                            open: false,
-                        },
-                    }],
+                    stmts: vec![Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(arguments[1], width),
+                        cases: (0..10)
+                            .map(|value| {
+                                (
+                                    value + i64::from(variant == 2 && value >= 5),
+                                    100 + value as u64 * 10,
+                                )
+                            })
+                            .collect(),
+                        default: Some(if variant == 3 { 250 } else { 300 }),
+                        open: false,
+                    })],
                 }];
                 for value in 0..10 {
                     let mut stmts: Vec<_> = (0..=value)
-                        .map(|step| Stmt {
-                            at: None,
-                            kind: StmtKind::Store {
-                                addr: pointer.clone(),
-                                width: 8,
-                                value: Expr::bin(
+                        .map(|step| {
+                            Stmt::store(
+                                pointer.clone(),
+                                Expr::bin(
                                     if step % 2 == 0 {
                                         BinOp::Add
                                     } else {
@@ -634,17 +542,15 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                                     load.clone(),
                                     Expr::number(step + 3),
                                 ),
-                            },
+                                8,
+                            )
                         })
                         .collect();
                     if write_index {
                         stmts.insert(
                             0,
                             Stmt::assign(
-                                RegRef {
-                                    index: arguments[1],
-                                    width: 64,
-                                },
+                                RegRef::new(arguments[1], 64),
                                 Expr::bin(BinOp::Add, Expr::reg(arguments[1], 64), Expr::number(3)),
                             ),
                         );
@@ -659,14 +565,11 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                     ir.blocks.push(Block {
                         start: 250,
                         stmts: vec![
-                            Stmt {
-                                at: None,
-                                kind: StmtKind::Store {
-                                    addr: pointer.clone(),
-                                    width: 8,
-                                    value: Expr::bin(BinOp::Xor, load.clone(), Expr::number(47)),
-                                },
-                            },
+                            Stmt::store(
+                                pointer.clone(),
+                                Expr::bin(BinOp::Xor, load.clone(), Expr::number(47)),
+                                8,
+                            ),
                             Stmt::branch(300),
                         ],
                     });
@@ -674,13 +577,12 @@ fn printed_switch_prefixes_preserve_bounds_width_and_store_order() {
                 ir.blocks.push(Block {
                     start: 300,
                     stmts: (100..108)
-                        .map(|value| Stmt {
-                            at: None,
-                            kind: StmtKind::Store {
-                                addr: pointer.clone(),
-                                width: 8,
-                                value: Expr::bin(BinOp::Xor, load.clone(), Expr::number(value)),
-                            },
+                        .map(|value| {
+                            Stmt::store(
+                                pointer.clone(),
+                                Expr::bin(BinOp::Xor, load.clone(), Expr::number(value)),
+                                8,
+                            )
                         })
                         .chain([Stmt::ret(Expr::bin(
                             BinOp::Add,
@@ -741,46 +643,32 @@ fn printed_identical_nested_switch_cases_share_their_bodies() {
         let mut ir = synthetic_ir(
             "nested_switch_cases",
             vec![
-                Param {
-                    index: 7,
-                    name: "outer".into(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 6,
-                    name: "inner".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "outer", CType::U64),
+                Param::new(6, "inner", CType::U64),
             ],
             CType::U64,
             Vec::new(),
         );
         ir.blocks.push(Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(7, 64),
-                    cases: vec![(1, 10), (2, 50)],
-                    default: Some(90),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(7, 64),
+                cases: vec![(1, 10), (2, 50)],
+                default: Some(90),
+                open: false,
+            })],
         });
         for start in [10, 50] {
             ir.blocks.push(Block {
                 start,
-                stmts: vec![Stmt {
-                    at: None,
-                    kind: StmtKind::Switch {
-                        width: 64,
-                        index: Expr::reg(6, 64),
-                        cases: vec![(3, start + 10), (4, start + 20)],
-                        default: Some(start + 30),
-                        open: false,
-                    },
-                }],
+                stmts: vec![Stmt::from(StmtKind::Switch {
+                    width: 64,
+                    index: Expr::reg(6, 64),
+                    cases: vec![(3, start + 10), (4, start + 20)],
+                    default: Some(start + 30),
+                    open: false,
+                })],
             });
             for (offset, value) in [(10, 17), (20, 23), (30, 31)] {
                 ir.blocks.push(Block {
@@ -824,26 +712,19 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
     for (different, exceptions) in [(false, false), (true, false), (false, true)] {
         let mut ir = synthetic_ir(
             "nested_case_calls",
-            vec![Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "input", CType::U64)],
             CType::U64,
             Vec::new(),
         );
         ir.blocks = vec![Block {
             start: 0,
-            stmts: vec![Stmt {
-                at: None,
-                kind: StmtKind::Switch {
-                    width: 64,
-                    index: Expr::reg(7, 64),
-                    cases: vec![(1, 10), (2, 40)],
-                    default: Some(70),
-                    open: false,
-                },
-            }],
+            stmts: vec![Stmt::from(StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(7, 64),
+                cases: vec![(1, 10), (2, 40)],
+                default: Some(70),
+                open: false,
+            })],
         }];
         for start in [10, 40] {
             ir.blocks.push(Block {
@@ -862,18 +743,12 @@ fn printed_nested_cases_preserve_call_arguments_and_effects() {
             ir.blocks.push(Block {
                 start: start + 20,
                 stmts: vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Call(Call {
-                            target: Some(0x1000),
-                            args: Some(vec![Expr::number(
-                                17 + u64::from(different && start == 40),
-                            )]),
-                            floats_named: true,
-                            clobbers: Some(Default::default()),
-                            ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                        }),
-                    },
+                    Stmt::from(Call {
+                        floats_named: true,
+                        clobbers: Some(Default::default()),
+                        ..Call::to(0x1000, Convention::SysV)
+                            .with_args(vec![Expr::number(17 + u64::from(different && start == 40))])
+                    }),
                     Stmt::ret(Expr::number(23)),
                 ],
             });
@@ -960,16 +835,13 @@ fn printed_switch_ranges_preserve_cases_across_negative_one_and_zero() {
             } else {
                 blocks.push(Block {
                     start: 0,
-                    stmts: vec![Stmt {
-                        at: None,
-                        kind: StmtKind::Switch {
-                            width: 64,
-                            index: Expr::reg(7, 64),
-                            cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
-                            default: Some(0x40),
-                            open: false,
-                        },
-                    }],
+                    stmts: vec![Stmt::from(StmtKind::Switch {
+                        width: 64,
+                        index: Expr::reg(7, 64),
+                        cases: vec![(-1, 0x100), (0, 0x100), (1, 0x100), (17, 0x120)],
+                        default: Some(0x40),
+                        open: false,
+                    })],
                 });
             }
             blocks.extend([

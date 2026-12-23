@@ -156,7 +156,10 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         .iter()
         .map(|(_, name)| name.trim_start_matches('_'))
         .zip(printed)
-        .map(|(name, code)| (name, code.unwrap_or_else(|error| panic!("{name}: {error}"))))
+        .map(|(name, unit)| {
+            let unit = unit.unwrap_or_else(|error| panic!("{name}: {error}"));
+            (name, unit.code())
+        })
         .collect();
     let mut wrong = Vec::new();
     let mut checks = String::new();

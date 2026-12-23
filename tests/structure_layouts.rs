@@ -60,13 +60,13 @@ fn recovered_members(definition: &str) -> Vec<(&str, u64)> {
 fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
     let mut binary = Binary::open(path).unwrap_or_else(|error| panic!("{error}"));
     let addresses: Vec<u64> = binary.image().functions.keys().copied().collect();
-    let code: String = binary
+    let units: Vec<_> = binary
         .decompile_program(&addresses, None)
         .expect("the program is printed")
         .into_iter()
         .flatten()
         .collect();
-    let code = vlk::render::combine(&code);
+    let code = vlk::render::join(&units);
     let definitions = definitions(&code);
     let mut checks = String::new();
     let mut check = |name: &str, what: &str, value: u64| {

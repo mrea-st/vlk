@@ -1166,42 +1166,62 @@ pub(crate) fn arguments(
     Some(args)
 }
 
-/// The arguments a call of a function that takes `taken` passes, and at least `words` words
-/// on the stack.
+/// The arguments a call of a function that takes `taken` passes, in the order of its
+/// values, and at least `words` words on the stack.
 fn passed(
     kind: CallKind,
+    image: &Image,
     convention: Convention,
-    isa: Isa,
     taken: &Arguments,
     words: usize,
 ) -> Option<Vec<Expr>> {
+    let isa = image.isa;
     kind.push_bytes(isa, convention)?;
     let word = vlk_arch::arch::pointer_bytes(isa);
     // The callee may read only the low bytes of a slot. Go's assembly ABI packs its
     // arguments; elsewhere a caller passes at least an `int`.
     let least = if convention.go_assembly() { 1 } else { 4 };
-    let mut stack: Vec<(i64, u8)> = taken.stack(convention).collect();
-    stack.extend((stack.len()..words).map(|slot| (slot as i64 * i64::from(word), word)));
-    let (integers, others): (Vec<u16>, Vec<u16>) = taken
-        .registers()
-        .partition(|register| convention.arguments().contains(register));
-    let mut args: Vec<Expr> = integers
-        .into_iter()
-        .map(|register| Expr::reg(register, word * 8))
-        .collect();
-    if convention.stack_arguments().is_some() {
-        for (offset, bytes) in stack {
-            let mut argument = stack_argument(kind, convention, isa, offset)?;
-            if let Expr::Load { width, .. } = &mut argument {
-                *width = bytes.max(least);
+    let begin = convention.stack_arguments();
+    let mut args = Vec::new();
+    // Where the registers past those for integers begin.
+    let mut others = None;
+    for value in &taken.values {
+        if taken.source == Source::Declared && !value.aggregate && value.size > 8 {
+            args.push(passed_value(isa, kind, image.abi(convention), value)?);
+            continue;
+        }
+        let Passing::Direct(pieces) = &value.passing else {
+            return None;
+        };
+        for piece in pieces {
+            match (piece.location, begin) {
+                (AbiLocation::Register(register), _) => {
+                    let integer = convention.arguments().contains(&register);
+                    let float = convention.float_arguments().contains(&register);
+                    if !integer {
+                        others.get_or_insert(args.len());
+                    }
+                    args.push(Expr::reg(register, if float { 64 } else { word * 8 }));
+                }
+                (AbiLocation::Stack(offset), Some(begin)) => {
+                    let mut argument = stack_argument(kind, convention, isa, offset - begin)?;
+                    if let Expr::Load { width, .. } = &mut argument {
+                        *width = (piece.bytes as u8).max(least);
+                    }
+                    args.push(argument);
+                }
+                (AbiLocation::Stack(_), None) => {}
             }
-            args.push(argument);
         }
     }
-    args.extend(others.into_iter().map(|register| {
-        let float = convention.float_arguments().contains(&register);
-        Expr::reg(register, if float { 64 } else { word * 8 })
-    }));
+    if begin.is_some() {
+        let known = taken.stack(convention).count();
+        let further = (known..words)
+            .map(|slot| stack_argument(kind, convention, isa, slot as i64 * i64::from(word)))
+            .collect::<Option<Vec<_>>>()?;
+        let at = others.unwrap_or(args.len());
+        args.splice(at..at, further);
+    }
     Some(args)
 }
 
@@ -1435,7 +1455,7 @@ fn placed_call(
         None
     };
     let mut args = match (taken, cleanup_slots) {
-        (Some(taken), slots) => passed(kind, convention, image.isa, taken, slots.unwrap_or(0)),
+        (Some(taken), slots) => passed(kind, image, convention, taken, slots.unwrap_or(0)),
         (None, slots) => arguments(kind, convention, image.isa, slots, 0),
     };
     let floats_named = args.is_some() && taken.is_some();
@@ -1542,7 +1562,7 @@ pub(crate) fn call_through_as(
     let taken = summary
         .as_ref()
         .and_then(|summary| summary.arguments.as_deref());
-    let args = taken.and_then(|taken| passed(kind, convention, image.isa, taken, 0));
+    let args = taken.and_then(|taken| passed(kind, image, convention, taken, 0));
     let floats_named = args.is_some()
         && taken.is_some_and(|taken| taken.count_in(convention.float_arguments()) != 0);
     let mut outputs = vlk_ir::ir::fallback_call_outputs(convention, image.isa, None);

@@ -384,7 +384,13 @@ fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
         .iter()
         .find(|(index, _)| call.call_outputs()[*index] == *output)
         .map(|(_, register)| ctx.register(*register, 64));
-    if source.is_none() && scalar_output(call, ctx) == Some(output) {
+    let returned = || {
+        scalar_output(call, ctx) == Some(output)
+            || members(call, ctx)
+                .zip(system::position(call, output))
+                .is_some_and(|(count, position)| position < count)
+    };
+    if source.is_none() && returned() {
         return false;
     }
     let source = source

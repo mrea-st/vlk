@@ -355,14 +355,8 @@ impl Walk<'_> {
     }
 
     fn loaded(&self, expr: &Expr) -> Option<i64> {
-        match expr {
+        match vlk_ir::ir::visit::low_word(expr) {
             Expr::Load { addr, .. } => self.local(addr),
-            Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => self.loaded(lhs),
             Expr::SignExtend { value, .. } => self.loaded(value),
             _ => None,
         }

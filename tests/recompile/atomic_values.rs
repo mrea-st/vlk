@@ -9,25 +9,14 @@ fn atomic_add(ordering: Ordering) -> Stmt {
             ordering,
         },
         vec![Expr::reg(7, 64), Expr::number(1)],
-        vec![RegRef {
-            index: VARIABLE_BASE + 1,
-            width: 64,
-        }],
+        vec![RegRef::new(VARIABLE_BASE + 1, 64)],
     )
 }
 
 fn atomic_parameters() -> Vec<Param> {
     vec![
-        Param {
-            index: 7,
-            name: "p".into(),
-            ty: CType::pointer_to(CType::U64),
-        },
-        Param {
-            index: 6,
-            name: "a".into(),
-            ty: CType::U64,
-        },
+        Param::new(7, "p", CType::pointer_to(CType::U64)),
+        Param::new(6, "a", CType::U64),
     ]
 }
 
@@ -50,58 +39,38 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
     {
         let sp = vlk::arch::stack_pointer(Isa::X86_64);
         let slot = Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number((-8i64) as u64));
-        let load = |addr: Expr| Expr::Load {
-            addr: Box::new(addr),
-            width: 8,
-            signed: false,
-        };
-        for promotion in [false, true] {
-            let name = format!("private_atomic_{i}_{promotion}");
-            let mut ir = synthetic_ir(
-                &name,
-                atomic_parameters(),
-                CType::U64,
-                vec![
-                    Stmt::store(slot.clone(), Expr::reg(6, 64), 8),
-                    atomic_add(ordering),
-                    Stmt::ret(load(slot.clone())),
-                ],
-            );
-            if promotion {
-                vlk::passes::memory::promote_frame_slots(&mut ir);
-            } else {
-                vlk::passes::memory::forward_stored_values(&mut ir);
-            }
-            vlk::passes::copies::copy_propagate(&mut ir);
-            vlk::passes::dce::dce(&mut ir);
-            let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-            assert!(!code.contains("/* [sp"), "{code}");
-            assert!(code.contains("__atomic_fetch_add(p,"), "{code}");
-            assert!(code.contains("return a;"), "{code}");
-            text.push_str(&code);
-            checks.push_str(&format!(
-                "x = 41; if ({name}(&x, 73) != 73 || x != 42) return 1;\n"
-            ));
-        }
+        let load = |addr: Expr| Expr::load(addr, 8);
+        let name = format!("private_atomic_{i}");
+        let ir = common::optimized(synthetic_ir(
+            &name,
+            atomic_parameters(),
+            CType::U64,
+            vec![
+                Stmt::store(slot.clone(), Expr::reg(6, 64), 8),
+                atomic_add(ordering),
+                Stmt::ret(load(slot.clone())),
+            ],
+        ));
+        let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
+        assert!(!code.contains("/* [sp"), "{code}");
+        assert!(code.contains("__atomic_fetch_add(p,"), "{code}");
+        assert!(code.contains("return a;"), "{code}");
+        text.push_str(&code);
+        checks.push_str(&format!(
+            "x = 41; if ({name}(&x, 73) != 73 || x != 42) return 1;\n"
+        ));
         let name = format!("shared_atomic_{i}");
         let mut ir = synthetic_ir(
             &name,
             atomic_parameters(),
             CType::U64,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    load(Expr::reg(7, 64)),
-                ),
+                Stmt::assign(RegRef::new(VARIABLE_BASE, 64), load(Expr::reg(7, 64))),
                 atomic_add(ordering),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         );
-        vlk::passes::copies::inline_local_copies(&mut ir);
-        vlk::passes::copies::copy_propagate(&mut ir);
+        ir = common::optimized(ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         let read = code.find("*p").expect("shared read");
         let barrier = code.find("__atomic_fetch_add").expect("atomic");
@@ -117,18 +86,14 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     load(Expr::number(0x3000_0000_0000)),
                 ),
                 atomic_add(ordering),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         );
-        vlk::passes::copies::inline_local_copies(&mut ir);
-        vlk::passes::copies::copy_propagate(&mut ir);
+        ir = common::optimized(ir);
         let symbols = vlk::render::Symbols {
             data: [(0x3000_0000_0000, "shared".into())].into_iter().collect(),
             ..Default::default()
@@ -144,7 +109,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
             "*g = 41; if ({name}(g, 0) != 41 || *g != 42) return 4;\n"
         ));
     }
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
+    let slot = slot(-8);
     let mut barrier = atomic_add(Ordering::SeqCst);
     let StmtKind::Machine { outputs, .. } = &mut barrier.kind else {
         unreachable!()
@@ -157,15 +122,10 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
         vec![
             Stmt::store(slot.clone(), Expr::reg(6, 64), 8),
             barrier,
-            Stmt::ret(Expr::Load {
-                addr: Box::new(slot),
-                width: 8,
-                signed: false,
-            }),
+            Stmt::ret(Expr::load(slot, 8)),
         ],
     );
-    vlk::passes::memory::forward_stored_values(&mut saved);
-    vlk::passes::memory::forward_stored_values(&mut saved);
+    saved = common::optimized(saved);
     let code = vlk::render::render(&saved, &[], &Default::default(), &[]);
     assert!(!code.contains("return a;"), "{code}");
     text.push_str(&code);
@@ -185,10 +145,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
                     ordering: Ordering::SeqCst,
                 },
                 vec![Expr::reg(7, 64), Expr::reg(6, 64)],
-                vec![RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                }],
+                vec![RegRef::new(VARIABLE_BASE, 64)],
             ),
             Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
         ],
@@ -219,7 +176,7 @@ fn printed_private_values_cross_atomics_without_moving_shared_loads() {
 #[test]
 fn incoming_and_atomic_frame_slots_are_not_forwarded() {
     for offset in [-8i64, 8] {
-        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
+        let slot = slot(offset);
         let mut barrier = atomic_add(Ordering::SeqCst);
         if offset < 0 {
             let StmtKind::Machine { inputs, .. } = &mut barrier.kind else {
@@ -234,16 +191,10 @@ fn incoming_and_atomic_frame_slots_are_not_forwarded() {
             vec![
                 Stmt::store(slot.clone(), Expr::reg(6, 64), 8),
                 barrier,
-                Stmt::ret(Expr::Load {
-                    addr: Box::new(slot),
-                    width: 8,
-                    signed: false,
-                }),
+                Stmt::ret(Expr::load(slot, 8)),
             ],
         );
-        vlk::passes::memory::forward_stored_values(&mut ir);
-        vlk::passes::memory::forward_stored_values(&mut ir);
-        vlk::passes::memory::promote_frame_slots(&mut ir);
+        ir = common::optimized(ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
         assert!(!code.contains("return a;"), "{}\n{code}", ir.render());
         assert!(code.contains("__atomic_fetch_add"), "{code}");
@@ -271,21 +222,9 @@ fn printed_compare_exchange_uses_implicit_integer_conversions() {
             let ir = synthetic_ir(
                 &name,
                 vec![
-                    Param {
-                        index: 7,
-                        name: "p".into(),
-                        ty: CType::pointer_to(CType::int(width, false)),
-                    },
-                    Param {
-                        index: 6,
-                        name: "desired".into(),
-                        ty: operand_type.clone(),
-                    },
-                    Param {
-                        index: 2,
-                        name: "expected".into(),
-                        ty: operand_type,
-                    },
+                    Param::new(7, "p", CType::pointer_to(CType::int(width, false))),
+                    Param::new(6, "desired", operand_type.clone()),
+                    Param::new(2, "expected", operand_type),
                 ],
                 CType::U64,
                 vec![
@@ -296,10 +235,7 @@ fn printed_compare_exchange_uses_implicit_integer_conversions() {
                             ordering: Ordering::SeqCst,
                         },
                         vec![Expr::reg(7, 64), Expr::reg(6, 64), Expr::reg(2, 64)],
-                        vec![RegRef {
-                            index: VARIABLE_BASE,
-                            width: width * 8,
-                        }],
+                        vec![RegRef::new(VARIABLE_BASE, width * 8)],
                     ),
                     Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
                 ],

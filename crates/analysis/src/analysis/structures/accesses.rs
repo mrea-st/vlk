@@ -29,15 +29,7 @@ pub(super) fn address_terms<'e>(
     pointer: u8,
     out: &mut Vec<(&'e Expr, bool)>,
 ) {
-    match expr {
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if pointer == 4 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-            address_terms(lhs, negative, pointer, out);
-        }
+    match visit::unmasked(expr, u32::from(pointer) * 8) {
         Expr::Bin {
             op: BinOp::Add,
             lhs,
@@ -84,28 +76,12 @@ fn terms_mut(expr: &mut Expr, pointer: u8) -> Vec<&mut Expr> {
         .collect()
 }
 
-/// `expr` as an index and the constant it is scaled by.
-fn scaled(expr: &Expr) -> Option<(&Expr, u64)> {
-    let Expr::Bin { op, lhs, rhs, .. } = expr else {
-        return None;
-    };
-    match (op, lhs.as_ref(), rhs.as_ref()) {
-        (BinOp::Mul, index, Expr::Const(scale, _)) | (BinOp::Mul, Expr::Const(scale, _), index) => {
-            Some((index, *scale))
-        }
-        (BinOp::Shl, index, Expr::Const(shift, _)) if *shift < 32 => Some((index, 1 << shift)),
-        _ => None,
-    }
-}
-
-/// As [`scaled`], also for `i + i * k`.
+/// `value` as an index and its scale, also for `i + i * k`, where there is one.
 fn index_scale(value: &Expr) -> Option<(&Expr, u64)> {
-    match scaled(value) {
-        Some((inner, scale)) => Some(match repeated(inner) {
-            Some((index, times)) => (index, times.wrapping_mul(scale)),
-            None => (inner, scale),
-        }),
-        None => repeated(value),
+    let (inner, scale) = visit::scaled(value);
+    match repeated(inner) {
+        Some((index, times)) => Some((index, times.wrapping_mul(scale))),
+        None => (scale != 1).then_some((inner, scale)),
     }
 }
 
@@ -122,7 +98,7 @@ fn repeated(value: &Expr) -> Option<(&Expr, u64)> {
     [(lhs, rhs), (rhs, lhs)]
         .into_iter()
         .find_map(|(one, other)| {
-            let (index, times) = scaled(other)?;
+            let (index, times) = visit::scaled(other);
             (index == one.as_ref()).then_some((one.as_ref(), times.wrapping_add(1)))
         })
 }
@@ -250,7 +226,7 @@ impl Holders<'_> {
             if self.used_in(term) {
                 return None;
             }
-            let (index, factor) = scaled(term).unwrap_or((term, 1));
+            let (index, factor) = visit::scaled(term);
             if let Some(scale) = whole(index).and_then(&scale) {
                 scales.push(scale.wrapping_mul(factor));
             } else if index == term {
@@ -598,7 +574,7 @@ fn put_back<'i>(
     };
     let mut changed = false;
     for part in parts {
-        let found = match scaled(part).unwrap_or((part, 1)) {
+        let found = match visit::scaled(part) {
             (Expr::Reg { index, width }, factor) if sum && *width == holders.pointer * 8 => {
                 index_of(*index).map(|(index, scale)| (index, scale.wrapping_mul(factor)))
             }

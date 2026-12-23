@@ -7,16 +7,8 @@ fn branch_local_initializers_preserve_loads_and_stores() {
     let mut ir = synthetic_ir(
         "branch_initial_values",
         vec![
-            Param {
-                index: 7,
-                name: "p".into(),
-                ty: CType::pointer_to(CType::U32),
-            },
-            Param {
-                index: 6,
-                name: "path".into(),
-                ty: CType::U64,
-            },
+            Param::new(7, "p", CType::pointer_to(CType::U32)),
+            Param::new(6, "path", CType::U64),
         ],
         CType::U64,
         vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 20)],
@@ -25,17 +17,7 @@ fn branch_local_initializers_preserve_loads_and_stores() {
         ir.blocks.push(Block {
             start,
             stmts: vec![
-                Stmt::assign(
-                    RegRef {
-                        index: register,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(pointer.clone()),
-                        width: 4,
-                        signed: false,
-                    },
-                ),
+                Stmt::assign(RegRef::new(register, 64), Expr::load(pointer.clone(), 4)),
                 Stmt::store(
                     pointer.clone(),
                     Expr::bin(BinOp::Add, Expr::reg(register, 64), Expr::number(increment)),
@@ -62,11 +44,7 @@ fn branch_local_initializers_preserve_loads_and_stores() {
 fn initializers_after_guards_preserve_control_and_memory_order() {
     let mut ir = synthetic_ir(
         "guarded_initial_value",
-        vec![Param {
-            index: 7,
-            name: "p".into(),
-            ty: CType::pointer_to(CType::U32),
-        }],
+        vec![Param::new(7, "p", CType::pointer_to(CType::U32))],
         CType::U64,
         Vec::new(),
     );
@@ -79,24 +57,10 @@ fn initializers_after_guards_preserve_control_and_memory_order() {
             start: 10,
             stmts: vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(7, 64)),
-                        width: 4,
-                        signed: false,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
+                    Expr::load(Expr::reg(7, 64), 4),
                 ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Store {
-                        addr: Expr::reg(7, 64),
-                        width: 4,
-                        value: Expr::number(7),
-                    },
-                },
+                Stmt::store(Expr::reg(7, 64), Expr::number(7), 4),
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         },
@@ -124,25 +88,15 @@ fn initial_assignments_declare_locals_in_execution_order() {
     let second = Expr::reg(VARIABLE_BASE + 1, 64);
     let ir = synthetic_ir(
         "initial_values",
-        vec![Param {
-            index: 7,
-            name: "x".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(7, "x", CType::U64)],
         CType::U64,
         vec![
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
+                RegRef::new(VARIABLE_BASE, 64),
                 Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)),
             ),
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE + 1,
-                    width: 64,
-                },
+                RegRef::new(VARIABLE_BASE + 1, 64),
                 Expr::bin(BinOp::Mul, first.clone(), Expr::number(2)),
             ),
             Stmt::ret(Expr::bin(
@@ -175,39 +129,19 @@ fn initial_assignments_declare_locals_in_execution_order() {
 fn local_initializers_keep_loads_on_each_side_of_a_store() {
     let first = Expr::reg(VARIABLE_BASE, 64);
     let second = Expr::reg(VARIABLE_BASE + 1, 64);
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 4,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(7, 64), 4);
     let ir = synthetic_ir(
         "memory_initial_values",
-        vec![Param {
-            index: 7,
-            name: "p".into(),
-            ty: CType::pointer_to(CType::U32),
-        }],
+        vec![Param::new(7, "p", CType::pointer_to(CType::U32))],
         CType::U64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                load.clone(),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), load.clone()),
             Stmt::store(
                 Expr::reg(7, 64),
                 Expr::bin(BinOp::Add, first.clone(), Expr::number(1)),
                 4,
             ),
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE + 1,
-                    width: 64,
-                },
-                load,
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE + 1, 64), load),
             Stmt::ret(Expr::bin(BinOp::Add, first, second)),
         ],
     );
@@ -229,27 +163,13 @@ fn a_reused_parameter_keeps_its_debug_name_on_the_incoming_value() {
     let mut ir = synthetic_ir(
         "reused_parameter",
         vec![
-            Param {
-                index: 6,
-                name: "dst".into(),
-                ty: CType::pointer_to(CType::I64),
-            },
-            Param {
-                index: 7,
-                name: "out".into(),
-                ty: CType::pointer_to(CType::U64),
-            },
+            Param::new(6, "dst", CType::pointer_to(CType::I64)),
+            Param::new(7, "out", CType::pointer_to(CType::U64)),
         ],
         CType::U64,
         vec![
             Stmt::store(Expr::reg(7, 64), Expr::reg(6, 64), 8),
-            Stmt::assign(
-                RegRef {
-                    index: 6,
-                    width: 64,
-                },
-                Expr::number(7),
-            ),
+            Stmt::assign(RegRef::new(6, 64), Expr::number(7)),
             Stmt::ret(Expr::reg(6, 64)),
         ],
     );

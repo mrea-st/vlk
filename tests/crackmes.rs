@@ -146,15 +146,14 @@ fn table_loads_preserve_width_sign_and_memory_bounds() {
             (base, 256, 1), // A large address span keeps the enumeration bound.
             (section.vaddr + section.size - 1, 1, 8), // A load must fit the section.
         ] {
-            let expression = Expr::Load {
-                addr: Box::new(Expr::bin(
+            let expression = Expr::load(
+                Expr::bin(
                     BinOp::Add,
                     Expr::number(base),
                     Expr::bin(BinOp::Mul, Expr::reg(register, 64), Expr::number(stride)),
-                )),
+                ),
                 width,
-                signed: false,
-            };
+            );
             let error = state
                 .expression(&binary, &expression)
                 .err()

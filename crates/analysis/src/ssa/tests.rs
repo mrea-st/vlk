@@ -1,4 +1,5 @@
 use super::{build, entry_demands, lower, unobserved_on_entry, verify};
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
@@ -19,10 +20,6 @@ fn setup<'a>(seed: u64, registers: &'a [(u16, u64)]) -> Setup<'a> {
 
 fn run(ir: &FunctionIr, seed: u64, registers: &[(u16, u64)]) -> Outcome {
     eval::run(ir, &setup(seed, registers))
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn output_call(output_registers: &[u16], changed: &[u16]) -> Stmt {
@@ -1517,16 +1514,31 @@ fn scratch_call_reads_name_vector_data_in_a_float_argument_register() {
             vec![assign(18, value), call(), Stmt::ret(Expr::number(0))],
         )
     };
-    let lanes = block(Expr::Apply {
-        op: Operation::Lanes(vlk_ir::ir::LaneOp::Equal, 8),
-        args: vec![load(0), load(8)],
-    });
-    assert_eq!(
-        super::split::scratch_call_reads(&lanes).get(&(lanes.blocks[0].start, 1)),
-        Some(&[18].into_iter().collect())
-    );
+    for (op, args) in [
+        (Operation::Lanes(vlk_ir::ir::LaneOp::Equal, 8), 2),
+        (
+            Operation::Widen {
+                bits: 8,
+                signed: false,
+                high: false,
+            },
+            1,
+        ),
+        (Operation::Narrow(16), 2),
+        (Operation::Permute { bits: 8, tables: 2 }, 3),
+    ] {
+        let lanes = block(Expr::apply(op, (0..args).map(|at| load(8 * at)).collect()));
+        assert_eq!(
+            super::split::scratch_call_reads(&lanes).get(&(lanes.blocks[0].start, 1)),
+            Some(&[18].into_iter().collect()),
+            "{op:?}"
+        );
+    }
     // A scalar there may be a float argument.
-    assert!(super::split::scratch_call_reads(&block(load(0))).is_empty());
+    let widened = Operation::HalfToFloat(Precision::Single);
+    for scalar in [load(0), Expr::apply(widened, vec![load(0)])] {
+        assert!(super::split::scratch_call_reads(&block(scalar)).is_empty());
+    }
 }
 
 #[test]

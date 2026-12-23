@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 
+use super::remembered::Remembered;
 use crate::analysis::variadic::RegisterSaves;
 use vlk_base::target::{Format, Isa};
 use vlk_ir::ir::va_list::{Arg, Start};
@@ -12,9 +13,11 @@ use vlk_types::types::variadic::{ListLayout, Variadic};
 use vlk_types::types::{CType, Convention};
 
 mod addressed;
+mod kept;
 mod passed;
 mod region;
 
+pub(crate) use kept::{is_kept, keep, release};
 pub(crate) use passed::with_frame_addresses;
 
 const TOP: u16 = u16::MAX;
@@ -1676,10 +1679,10 @@ fn propagate_frame_addresses(candidate: &mut FunctionIr, layout: Variadic, sp: u
 
 /// Reads each register of `held` as its value, where the read takes at least
 /// the `address` bits of an address.
-fn replace_whole(expr: &mut Expr, held: &[(u16, Expr)], address: u8) {
+fn replace_whole(expr: &mut Expr, held: &Remembered<u16, Expr>, address: u8) {
     if let Expr::Reg { index, width } = expr {
         if *width >= address
-            && let Some((_, value)) = held.iter().find(|(register, _)| register == index)
+            && let Some(value) = held.get(*index)
         {
             *expr = value.clone();
         }
@@ -1694,7 +1697,7 @@ fn replace_whole(expr: &mut Expr, held: &[(u16, Expr)], address: u8) {
 /// of `arguments` that nothing wrote before, as what they are set to, up to
 /// the next write of either. `address` is the bits of an address.
 fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
-    let mut held: Vec<(u16, Expr)> = Vec::new();
+    let mut held = Remembered::default();
     let mut written: FxHashSet<u16> = FxHashSet::default();
     for stmt in stmts {
         for expr in stmt.operands_mut() {
@@ -1703,12 +1706,8 @@ fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
                 *expr = self::address(sp, offset);
             }
         }
-        let writes = vlk_ir::ir::visit::statement_writes(stmt);
-        held.retain(|(register, value)| {
-            !writes.contains(register)
-                && !matches!(value, Expr::Reg { index, .. } if writes.contains(index))
-        });
-        written.extend(writes);
+        held.step(stmt);
+        written.extend(vlk_ir::ir::visit::statement_writes(stmt));
         if let StmtKind::Assign { dest, value, .. } = &mut stmt.kind
             && dest.width >= address
             && (slot(value, sp).is_some()
@@ -1717,7 +1716,7 @@ fn forward(stmts: &mut [Stmt], arguments: &[u16], (sp, address): (u16, u8)) {
                         && arguments.contains(index)
                         && !written.contains(index)))
         {
-            held.push((dest.index, value.clone()));
+            held.insert(dest.index, value.clone(), dest.index, &[value]);
         }
     }
 }

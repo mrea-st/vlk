@@ -826,6 +826,79 @@ fn reservation_loops_become_atomic_operations_between_their_fences() {
             ],
             (5, 9, 9),
         ),
+        // mr 6, 3; ldarx 3, 0, 3; cmpd 3, 5; bne- 2f; sync; 1: stdcx. 4, 0, 6; beq+ 2f;
+        // ldarx 3, 0, 6; cmpd 3, 5; beq+ 1b; 2: lwsync; blr
+        (
+            "powerpc_rotated",
+            POWERPC,
+            vec![
+                0x7c66_1b78,
+                0x7c60_18a8,
+                0x7c23_2840,
+                0x40c2_001c,
+                0x7c00_04ac,
+                0x7c80_31ad,
+                0x41e2_0010,
+                0x7c60_30a8,
+                0x7c23_2840,
+                0x41e2_fff0,
+                0x7c20_04ac,
+                0x4e80_0020,
+            ],
+            vec![
+                "__atomic_load_n",
+                "__atomic_compare_exchange_n",
+                "__atomic_thread_fence(__ATOMIC_SEQ_CST)",
+            ],
+            (5, 9, 9),
+        ),
+        // mr 6, 3; ldarx 3, 0, 3; cmpd 3, 5; bne- 1f; sync; stdcx. 4, 0, 6; 1: lwsync; blr
+        (
+            "powerpc_without_loop",
+            POWERPC,
+            vec![
+                0x7c66_1b78,
+                0x7c60_18a8,
+                0x7c23_2840,
+                0x40c2_000c,
+                0x7c00_04ac,
+                0x7c80_31ad,
+                0x7c20_04ac,
+                0x4e80_0020,
+            ],
+            vec!["__atomic_compare_exchange_n"],
+            (5, 9, 9),
+        ),
+        // 1: lbarx 6, 0, 3; add 7, 6, 4; stbcx. 7, 0, 3; bne- 1b; clrldi 3, 6, 56; blr
+        (
+            "powerpc_add_byte",
+            POWERPC,
+            vec![
+                0x7cc0_1868,
+                0x7ce6_2214,
+                0x7ce0_1d6d,
+                0x40c2_fff4,
+                0x78c3_0620,
+                0x4e80_0020,
+            ],
+            vec!["__atomic_fetch_add"],
+            (5, 3, 8),
+        ),
+        // 1: lharx 6, 0, 3; add 7, 6, 4; sthcx. 7, 0, 3; bne- 1b; clrldi 3, 6, 48; blr
+        (
+            "powerpc_add_halfword",
+            POWERPC,
+            vec![
+                0x7cc0_18e8,
+                0x7ce6_2214,
+                0x7ce0_1dad,
+                0x40c2_fff4,
+                0x78c3_0420,
+                0x4e80_0020,
+            ],
+            vec!["__atomic_fetch_add"],
+            (5, 3, 8),
+        ),
         // 1: ldarx 6, 0, 3; nand 7, 6, 4; stdcx. 7, 0, 3; bne- 1b; mr 3, 6; blr
         (
             "powerpc_nand",

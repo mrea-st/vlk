@@ -1,6 +1,6 @@
+use super::helpers::Helpers;
 use super::support::guarded;
-use std::collections::BTreeMap;
-use vlk_ir::ir::{Expr, FunctionIr, LaneOp, Operation};
+use vlk_ir::ir::{LaneOp, Operation};
 mod aes;
 mod float_bits;
 
@@ -8,37 +8,17 @@ pub(super) const VALUE_DEFINITION: &str = "struct vlk_vector { union { uint64_t 
 
 /// The name of the function the output defines for `op`, in the `vlk_`
 /// namespace the program's own names do not use.
-pub(super) fn name(op: Operation) -> String {
+fn name(op: Operation) -> String {
     format!("vlk_{}", vlk_ir::ir::operation_name(op))
 }
 
-/// The definitions of the functions `code` calls for the operations in `ir`.
-pub(super) fn definitions(ir: &FunctionIr, code: &str) -> Vec<super::unit::Definition> {
-    fn collect(expr: &Expr, found: &mut BTreeMap<String, String>) {
-        if let Expr::Apply { op, .. } = expr
-            && let Some(body) = definition(*op)
-        {
-            found.insert(name(*op), body);
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            collect(child, found);
-        }
+/// The name of the function for `op`, for a call of it.
+pub(super) fn called(op: Operation, helpers: &Helpers) -> String {
+    let name = name(op);
+    if let Some(body) = definition(op) {
+        helpers.called(&name, || body);
     }
-    let mut found = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for value in stmt.operands() {
-            collect(value, &mut found);
-        }
-    }
-    for (name, body) in super::expr::extended::HELPERS {
-        found.insert(name.to_owned(), guarded(name, body));
-    }
-    let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
-    found
-        .into_iter()
-        .filter(|(name, _)| called.contains(name.as_str()))
-        .map(|(_, body)| super::unit::Definition::helper(body.trim_end()))
-        .collect()
+    name
 }
 
 fn definition(op: Operation) -> Option<String> {
@@ -229,27 +209,28 @@ fn lane_expression(lane: LaneOp, bits: u8) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use crate::render::helpers::Helpers;
     use vlk_ir::ir::{LaneOp, Operation};
 
     #[test]
     fn a_checksum_step_is_defined_where_it_is_called() {
-        use vlk_ir::ir::{Expr, FunctionIr, Stmt};
         let op = Operation::Crc32 {
             castagnoli: true,
             bits: 32,
         };
-        let value = Expr::apply(op, vec![Expr::reg(7, 64), Expr::reg(6, 64)]);
-        let ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, vec![Stmt::ret(value)]);
-        let name = super::name(op);
-        let definitions: super::super::unit::Definitions =
-            super::definitions(&ir, &format!("return {name}(a0, a1);"))
-                .into_iter()
-                .collect();
+        let helpers = Helpers::default();
+        let name = super::called(op, &helpers);
+        let dropped = super::called(Operation::GatherBits, &helpers);
+        let definitions: super::super::unit::Definitions = helpers
+            .definitions(&[name.as_str()].into_iter().collect())
+            .into_iter()
+            .collect();
         let definitions = definitions.texts();
         assert!(
             definitions.contains(&format!("static inline uint32_t {name}(")),
             "{definitions}"
         );
+        assert!(!definitions.contains(&dropped), "{definitions}");
     }
 
     #[test]

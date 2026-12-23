@@ -1,14 +1,27 @@
 use super::*;
+use crate::render::Symbols;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Expr, Operation, Stmt};
+use vlk_ir::ir::{Expr, Operation, Stmt, StmtKind};
 use vlk_types::types::{
     AbiLocation, Convention, DeclaredSignature, Definition, Passing, RegisterClass, SignatureAbi,
     ValueAbi,
 };
 
-fn prepare(ir: &mut FunctionIr, symbols: &Symbols) -> Option<Plan> {
-    let plan = abi_plan::prepare(ir)?;
-    Some(Plan::named(plan, ir, symbols))
+fn prepare(ir: &mut FunctionIr) -> Option<Plan> {
+    prepare_beside(ir, &[])
+}
+
+/// The plan of a function whose frame has `locals`.
+fn prepare_beside(ir: &mut FunctionIr, locals: &[&str]) -> Option<Plan> {
+    let mut plan = abi_plan::prepare(ir)?;
+    let mut taken = Names::default();
+    taken.extend(locals.iter().map(|local| (*local).to_owned()));
+    taken.add_types(plan.params.iter().map(|(_, ty)| ty));
+    name_parameters(&mut plan, ir, &mut taken);
+    let symbols = Symbols::default();
+    let mut names = crate::render::naming::roles::reserved(ir, &symbols);
+    names.extend(plan.params.iter().map(|(name, _)| name.clone()));
+    Some(Plan::named(plan, ir, &mut names))
 }
 
 fn value(size: u64, register: u16, aggregate: bool) -> ValueAbi {
@@ -63,7 +76,7 @@ fn an_entry_capture_copies_only_the_bytes_of_its_object() {
         1,
         Expr::bin(vlk_ir::ir::BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
     );
-    let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+    let plan = prepare(&mut ir).unwrap();
     assert_eq!(ir.params[0].ty, CType::U64);
     assert_eq!(plan.declarations()[0], "uint64_t object_bits = 0;");
     assert!(plan.declarations()[1].contains("__builtin_memcpy(&object_bits, &object, 1)"));
@@ -73,7 +86,7 @@ fn an_entry_capture_copies_only_the_bytes_of_its_object() {
     );
     // The bits above the object are undefined, so a body may read them.
     let mut ir = function(1, Expr::reg(7, 64));
-    let read = prepare(&mut ir, &Symbols::default()).unwrap();
+    let read = prepare(&mut ir).unwrap();
     assert_eq!(read.declarations(), plan.declarations());
 }
 
@@ -88,7 +101,7 @@ fn a_word_read_with_the_padding_of_its_object_is_copied_whole() {
         .unwrap()
         .arguments[0]
         .defined_bits = vec![(0, 8), (32, 32)];
-    let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+    let plan = prepare(&mut ir).unwrap();
     assert!(plan.declarations()[1].contains("__builtin_memcpy(&object_bits, &object, 8)"));
 }
 
@@ -96,7 +109,7 @@ fn a_word_read_with_the_padding_of_its_object_is_copied_whole() {
 fn incompatible_definition_keeps_the_physical_signature() {
     let mut ir = function(8, Expr::reg(7, 64));
     ir.definitions[0].compatible_with.clear();
-    assert!(prepare(&mut ir, &Symbols::default()).is_none());
+    assert!(prepare(&mut ir).is_none());
     assert_eq!(ir.params[0].ty, CType::U64);
 }
 
@@ -217,11 +230,7 @@ fn logical_parameter_names_avoid_keywords_locals_and_each_other() {
             signature.params.push((name.to_owned(), ty));
             abi.arguments.push(value(8, 7 - position as u16, aggregate));
         }
-        let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-        plan.resolve_names(
-            locals.iter().map(|local| (*local).to_owned()).collect(),
-            Vec::new(),
-        );
+        let plan = prepare_beside(&mut ir, locals).unwrap();
         let params: Vec<_> = plan.params.iter().map(|(name, _)| name.as_str()).collect();
         let captures: Vec<_> = plan
             .captures
@@ -390,7 +399,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
     ] {
         // The upper half alone is one member.
         let mut ir = halves(big_endian, Shr);
-        let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+        let plan = prepare(&mut ir).unwrap();
         let read = plan
             .captures
             .iter()
@@ -403,7 +412,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
             .and_then(|capture| capture.field.as_ref());
         assert_eq!(read.map(|member| member.name.as_str()), Some(upper));
         let mut ir = halves(big_endian, Add);
-        let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+        let plan = prepare(&mut ir).unwrap();
         let declarations = plan.declarations();
         assert!(
             declarations.iter().any(|line| line.contains(word)),
@@ -413,8 +422,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
     // A word named as a parameter would hide it, so the parameter is renamed.
     let mut ir = halves(false, Add);
     ir.params[0].name = "h".to_owned();
-    let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
-    plan.resolve_names(FxHashSet::default(), Vec::new());
+    let plan = prepare(&mut ir).unwrap();
     assert_eq!(plan.captures[0].name, "h");
     assert_eq!(plan.params[0].0, "h_2");
 }

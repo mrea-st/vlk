@@ -291,9 +291,12 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
     }
 }
 
-/// Whether code reads the second result word of a call of `target`.
-pub(super) fn reads_high_result(program: &Program, target: u64) -> bool {
+/// Whether code reads the second result word of a call of `target`, which
+/// `caller` calls: the callers of an address that is no function are not
+/// listed.
+pub(super) fn reads_high_result(program: &Program, caller: u64, target: u64) -> bool {
     collect(program, target).is_some_and(|observed| observed.high_result)
+        || caller_reads_high(program, caller, target, &mut FxHashSet::default())
 }
 
 /// The singles s0 to s7 that the function at `address` takes its
@@ -647,11 +650,18 @@ fn high_result(program: &Program, target: u64, seen: &mut FxHashSet<u64>) -> boo
     }
     crate::analysis::results::callers(program, target)
         .iter()
-        .any(|&caller| {
-            let calls = calls(program, caller);
-            calls.high_results.contains(&target)
-                || calls.returned.contains(&target) && high_result(program, caller, seen)
-        })
+        .any(|&caller| caller_reads_high(program, caller, target, seen))
+}
+
+fn caller_reads_high(
+    program: &Program,
+    caller: u64,
+    target: u64,
+    seen: &mut FxHashSet<u64>,
+) -> bool {
+    let calls = calls(program, caller);
+    calls.high_results.contains(&target)
+        || calls.returned.contains(&target) && high_result(program, caller, seen)
 }
 
 /// What the calls in the function at `address` show of their targets.
@@ -661,6 +671,20 @@ fn calls(program: &Program, address: u64) -> Arc<Calls> {
         .word_pairs
         .calls
         .get_or(address, || Arc::new(lifted_calls(program, address)))
+}
+
+/// Whether the store at `position` writes half of a vector, which may as well hold four
+/// words: its instruction stores 8 bytes more than once.
+fn half_of_vector(stmts: &[Stmt], position: usize) -> bool {
+    let Some(at) = stmts[position].at else {
+        return false;
+    };
+    let same = |stmt: &&Stmt| stmt.at == Some(at);
+    let (before, from) = stmts.split_at(position);
+    let instruction = before.iter().rev().take_while(same);
+    let wide = |stmt: &&Stmt| matches!(stmt.kind, StmtKind::Store { width: 8, .. });
+    let stores = instruction.chain(from.iter().take_while(same)).filter(wide);
+    stores.count() > 1
 }
 
 fn lifted_calls(program: &Program, address: u64) -> Calls {
@@ -750,6 +774,12 @@ fn lifted_calls(program: &Program, address: u64) -> Calls {
                     let address = state.eval(addr, &mut out.high_results);
                     let value = state.eval(value, &mut out.high_results);
                     use_result(value, state.high_first, &mut out.high_results);
+                    let value = if image.isa == Isa::I386 && half_of_vector(&block.stmts, position)
+                    {
+                        Value::Unknown
+                    } else {
+                        value
+                    };
                     state.store(address, value, *width);
                 }
                 Stmt {
@@ -911,6 +941,27 @@ mod tests {
         assert_eq!(pair(low, Value::Word(Object::Load(2), true)), None);
         state.store(Value::Frame(-13), Value::Constant(3), 1);
         assert_eq!(pair(state.load(Value::Frame(-16), 4), high), None);
+    }
+
+    #[test]
+    fn an_instruction_that_stores_eight_bytes_twice_stores_a_vector() {
+        let store = |at, offset| {
+            let mut stmt = Stmt::store(Expr::number(offset), Expr::number(0), 8);
+            stmt.set_origin(at);
+            stmt
+        };
+        let stmts = [
+            store(Some(1), 0),
+            store(Some(2), 8),
+            store(Some(2), 16),
+            store(Some(3), 24),
+            store(None, 32),
+            store(None, 40),
+        ];
+        let halves: Vec<bool> = (0..stmts.len())
+            .map(|position| half_of_vector(&stmts, position))
+            .collect();
+        assert_eq!(halves, [false, true, true, false, false, false]);
     }
 
     #[test]

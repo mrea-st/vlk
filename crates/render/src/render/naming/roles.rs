@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use rustc_hash::FxHashMap;
 
 use crate::render::Symbols;
+use crate::render::names::Names;
 use crate::render::places::{Key, key};
 use crate::render::structure::Node;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
@@ -418,12 +419,14 @@ fn usable_parameter_name(name: &str) -> Option<&str> {
     Some(name)
 }
 
+/// The names the variables of `ir` may not have before any is chosen: those of the
+/// program, of the parameters, of the function and its callees, and of its types.
 pub(in crate::render) fn reserved<'symbols>(
     ir: &FunctionIr,
     symbols: &'symbols Symbols,
-) -> crate::render::names::Names<'symbols> {
+) -> Names<'symbols> {
     let shared = symbols.shared();
-    let mut names = crate::render::names::Names::over(
+    let mut names = Names::over(
         [
             &shared.functions,
             &shared.import_slots,
@@ -435,43 +438,47 @@ pub(in crate::render) fn reserved<'symbols>(
             .map(|param| param.name.clone())
             .chain(ir.stack_params.iter().map(|param| param.name.clone())),
     );
-    if let Some(name) = &ir.name {
-        names.insert(vlk_types::types::sanitize(name));
-    }
-    names.extend(
-        vlk_ir::ir::visit::statements_registers(ir.blocks.iter().flat_map(|block| &block.stmts))
-            .into_iter()
-            .map(|index| vlk_ir::ir::reg_name(ir.isa, index, 64)),
+    names.insert(match &ir.name {
+        Some(name) => vlk_types::types::sanitize(name),
+        None => format!("sub_{:x}", ir.addr),
+    });
+    names.extend(ir.blocks.iter().flat_map(|block| &block.stmts).filter_map(
+        |stmt| match &stmt.kind {
+            StmtKind::Call(Call {
+                target: Some(target),
+                through: None,
+                ..
+            }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
+            _ => None,
+        },
+    ));
+    names.add_types(
+        ir.value_types
+            .values()
+            .chain(ir.params.iter().map(|param| &param.ty))
+            .chain(ir.stack_params.iter().map(|param| &param.ty))
+            .chain(ir.members.iter().map(|member| &member.ty))
+            .chain(
+                ir.structures
+                    .iter()
+                    .flat_map(|structure| structure.fields.iter().map(|(_, ty)| ty)),
+            )
+            .chain(std::iter::once(&ir.ret_type)),
     );
-    for ty in ir
-        .value_types
-        .values()
-        .chain(ir.params.iter().map(|param| &param.ty))
-        .chain(ir.stack_params.iter().map(|param| &param.ty))
-        .chain(ir.members.iter().map(|member| &member.ty))
-        .chain(
-            ir.structures
-                .iter()
-                .flat_map(|structure| structure.fields.iter().map(|(_, ty)| ty)),
-        )
-        .chain(std::iter::once(&ir.ret_type))
-    {
-        names.extend(
-            ty.to_string()
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned),
-        );
-    }
     for definition in &ir.definitions {
-        names.extend(definition.name.split_whitespace().map(str::to_owned));
+        names.add_type(&definition.name);
     }
     names
 }
 
 /// Names the parameters that still have the name of their position after what `nodes`,
 /// the function's code, uses them for.
-pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols, nodes: &[Node]) {
+pub(in crate::render) fn name_parameters(
+    ir: &mut FunctionIr,
+    symbols: &Symbols,
+    nodes: &[Node],
+    names: &mut Names<'_>,
+) {
     // A source declaration owns its parameter names, including names like a0.
     if ir.declared_signature.is_some()
         || !ir
@@ -483,7 +490,6 @@ pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols,
         return;
     }
     let roles = infer_with_nodes(ir, symbols, nodes);
-    let mut reserved = reserved(ir, symbols);
     // A parameter's variable plays the parameter's role.
     let variables = vlk_analysis::passes::parameters::parameter_variables(ir);
     for (position, param) in ir.params.iter_mut().enumerate() {
@@ -495,7 +501,7 @@ pub(in crate::render) fn name_parameters(ir: &mut FunctionIr, symbols: &Symbols,
                     .and_then(|(variable, _)| roles.register(*variable))
             })
         {
-            param.name = crate::render::vacant_name(role, &mut reserved);
+            param.name = crate::render::vacant_name(role, names);
         }
     }
 }

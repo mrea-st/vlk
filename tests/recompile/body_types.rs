@@ -278,21 +278,11 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    Expr::Load {
-                        addr: Box::new(Expr::reg(0, 64)),
-                        width: 8,
-                        signed: false,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
+                    Expr::load(Expr::reg(0, 64), 8),
                 ),
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE + 1,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE + 1, 64),
                     Expr::reg(VARIABLE_BASE, 64),
                 ),
                 call(0x1000, VARIABLE_BASE),
@@ -303,11 +293,11 @@ fn matching_pointer_arguments_type_the_local_and_convert_void_pointers_implicitl
         );
         ir.isa = isa;
         ir.name = Some("forward_pointer".into());
-        ir.params.push(vlk::types::Param {
-            index: 0,
-            name: "input".into(),
-            ty: CType::pointer_to(pointer.clone()),
-        });
+        ir.params.push(vlk::types::Param::new(
+            0,
+            "input",
+            CType::pointer_to(pointer.clone()),
+        ));
         let mut symbols = vlk::render::Symbols::default();
         symbols.functions.insert(0x1000, "observe_pointer".into());
         ir.callee_mut(0x1000).signature = Some(DeclaredSignature {
@@ -358,11 +348,7 @@ fn void_pointer_conversions_preserve_required_qualifier_casts() {
     ] {
         let ir = synthetic_ir(
             "object_address",
-            vec![Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::pointer_to(target),
-            }],
+            vec![Param::new(7, "input", CType::pointer_to(target))],
             CType::pointer_to(CType::Void),
             vec![Stmt::ret(Expr::reg(7, 64))],
         );
@@ -390,11 +376,7 @@ fn pointer_qualification_is_implicit_only_at_the_first_level() {
     ] {
         let ir = synthetic_ir(
             "object_address",
-            vec![Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::pointer_to(source),
-            }],
+            vec![Param::new(7, "input", CType::pointer_to(source))],
             CType::pointer_to(target),
             vec![Stmt::ret(Expr::reg(7, 64))],
         );
@@ -416,11 +398,7 @@ fn pointer_register_arguments_preserve_whole_addresses_and_partial_bits() {
             let pointer = CType::pointer_to(CType::Named("char".into()));
             let mut ir = synthetic_ir(
                 "forward_word",
-                vec![Param {
-                    index: 7,
-                    name: "input".into(),
-                    ty: pointer.clone(),
-                }],
+                vec![Param::new(7, "input", pointer.clone())],
                 CType::U64,
                 vec![
                     call(
@@ -479,11 +457,7 @@ fn selected_function_addresses_keep_the_explicit_void_pointer_conversion() {
     for isa in [Isa::I386, Isa::Arm32, Isa::X86_64, Isa::AArch64] {
         let mut ir = synthetic_ir(
             "select_function",
-            vec![Param {
-                index: 7,
-                name: "choose".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "choose", CType::U64)],
             CType::pointer_to(CType::Void),
             vec![Stmt::ret(Expr::choice(
                 Cond::Ne,

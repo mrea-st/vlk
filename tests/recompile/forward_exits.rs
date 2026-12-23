@@ -6,15 +6,7 @@ fn printed_forward_exits_preserve_loop_tests_and_shared_stores() {
     let counter = vlk::ir::VARIABLE_BASE;
     let value = Expr::reg(counter, 64);
     let branch = |target| Stmt::branch(target);
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: counter,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(counter, 64), value);
     let test = |cond, lhs, rhs, target| Stmt::brif(cond, lhs, rhs, target);
     let mut candidates = Vec::new();
     for bottom_test in [false, true] {
@@ -114,15 +106,7 @@ fn printed_forward_exits_preserve_loop_tests_and_shared_stores() {
 fn printed_forward_exit_preserves_values_from_another_entry() {
     let arguments = Convention::SysV.arguments();
     let variable = vlk::ir::VARIABLE_BASE;
-    let assign = |value| {
-        Stmt::assign(
-            RegRef {
-                index: variable,
-                width: 64,
-            },
-            value,
-        )
-    };
+    let assign = |value| Stmt::assign(RegRef::new(variable, 64), value);
     let test = |constant, target| {
         Stmt::brif(
             Cond::Eq,
@@ -135,16 +119,8 @@ fn printed_forward_exit_preserves_values_from_another_entry() {
     let mut ir = synthetic_ir(
         "forward_exit_external_entry",
         vec![
-            Param {
-                index: arguments[0],
-                name: "path".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: arguments[1],
-                name: "value".into(),
-                ty: CType::U64,
-            },
+            Param::new(arguments[0], "path", CType::U64),
+            Param::new(arguments[1], "value", CType::U64),
         ],
         CType::U64,
         Vec::new(),
@@ -187,34 +163,21 @@ fn printed_shared_return_tail_preserves_stores() {
     let arguments = Convention::SysV.arguments();
     let pointer = Expr::reg(arguments[0], 64);
     let input = Expr::reg(arguments[1], 64);
-    let load = Expr::Load {
-        addr: Box::new(pointer.clone()),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(pointer.clone(), 8);
     let test =
         |constant, target| Stmt::brif(Cond::Eq, input.clone(), Expr::number(constant), target);
-    let store = |increment| Stmt {
-        at: None,
-        kind: StmtKind::Store {
-            addr: pointer.clone(),
-            width: 8,
-            value: Expr::bin(BinOp::Add, load.clone(), Expr::number(increment)),
-        },
+    let store = |increment| {
+        Stmt::store(
+            pointer.clone(),
+            Expr::bin(BinOp::Add, load.clone(), Expr::number(increment)),
+            8,
+        )
     };
     let mut ir = synthetic_ir(
         "shared_return_stores",
         vec![
-            Param {
-                index: arguments[0],
-                name: "pointer".into(),
-                ty: CType::pointer_to(CType::U64),
-            },
-            Param {
-                index: arguments[1],
-                name: "input".into(),
-                ty: CType::U64,
-            },
+            Param::new(arguments[0], "pointer", CType::pointer_to(CType::U64)),
+            Param::new(arguments[1], "input", CType::U64),
         ],
         CType::U64,
         Vec::new(),
@@ -265,23 +228,11 @@ fn printed_forward_exits_and_shared_conditional_returns() {
             } else {
                 "forward_exit"
             },
-            vec![Param {
-                index: argument,
-                name: "input".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(argument, "input", CType::U64)],
             CType::U64,
             Vec::new(),
         );
-        let set = |constant| {
-            Stmt::assign(
-                RegRef {
-                    index: 0,
-                    width: 64,
-                },
-                Expr::number(constant),
-            )
-        };
+        let set = |constant| Stmt::assign(RegRef::new(0, 64), Expr::number(constant));
         ir.blocks = vec![
             Block {
                 start: 0,

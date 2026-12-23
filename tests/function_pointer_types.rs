@@ -57,6 +57,26 @@ fn calls_through_declared_pointers_pass_their_parameters() {
     }
 }
 
+/// A pointer still in its register where it is called is passed to the function it points
+/// to only where its type declares a parameter.
+#[test]
+fn a_called_parameter_is_passed_where_its_type_declares_a_parameter() {
+    let source = "void itself(void (*f)(void *)) { f((void *)f); }\n\
+                  void nothing(void (*f)(void)) { f(); }\n";
+    for target in ["x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-g"];
+        let Some(mut binary) = common::compiler::object("called-parameter", &flags, source) else {
+            continue;
+        };
+        for (name, call) in [("itself", "    f((void *)f);"), ("nothing", "    f();")] {
+            let code = decompiled(&mut binary, name);
+            assert!(code.contains(call), "{target}\n{code}");
+            assert!(!code.contains("unknown call arguments"), "{target}\n{code}");
+        }
+    }
+}
+
 /// A function returned as the pointer its own type declares converts
 /// without a cast. Skipped without a compiler for the target.
 #[test]

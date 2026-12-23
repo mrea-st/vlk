@@ -103,7 +103,7 @@ fn go_functions_keep_the_go_convention() {
                 GO_SCALE,
                 &[
                     "int64_t main_scale(int32_t a0, int64_t a1, double a2) {",
-                    "(a0 & 0xffffffff, a1, v9);",
+                    "((uint32_t)a0, a1, v9);",
                 ][..],
             ),
             (

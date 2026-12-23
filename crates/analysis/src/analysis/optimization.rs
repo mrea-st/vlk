@@ -28,9 +28,12 @@ pub(super) fn optimize(
         return Err(error);
     }
     let Lifted { mut ir, declared } = lifted;
-    ir.keeps_further_arguments = summary::summary(program, ir.addr)
+    if summary::summary(program, ir.addr)
         .arguments
-        .is_some_and(|arguments| arguments.further.is_some());
+        .is_some_and(|arguments| arguments.further.is_some())
+    {
+        passes::va_list::keep(&mut ir);
+    }
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         passes::checked("x87::drop_unread", &mut ir, |ir| {
@@ -62,7 +65,7 @@ pub(super) fn optimize(
     ) {
         return Err(error);
     }
-    if let Err(error) = recover_structures(&mut ir, image, declared_return, deadline) {
+    if let Err(error) = recover_structures(&mut ir, program, declared_return, deadline) {
         return Err(error);
     }
     let mut references = match settle_frame(&mut ir, program, deadline) {
@@ -473,7 +476,7 @@ fn apply_types(
 
 fn recover_structures(
     ir: &mut FunctionIr,
-    image: &vlk_loader::loader::Image,
+    program: &Program,
     declared_return: bool,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -491,15 +494,16 @@ fn recover_structures(
         return Err(error);
     }
     passes::checked("passes::widths::read_words", ir, passes::widths::read_words);
+    let prefix = structures::prefix(program, ir.name.as_deref(), ir.addr);
     passes::checked("analysis::structures::recover", ir, |ir| {
-        structures::recover(ir)
+        structures::recover(ir, &prefix)
     });
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
     if !declared_return {
         passes::checked("analysis::typing::apply_pointer_return_with", ir, |ir| {
-            typing::apply_pointer_return_with(ir, &|stmt| prototypes::called(image, stmt))
+            typing::apply_pointer_return_with(ir, &|stmt| prototypes::called(program.image(), stmt))
         });
     }
     // It returns the pointer it wrote the result through.

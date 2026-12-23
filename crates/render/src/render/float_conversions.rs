@@ -2,12 +2,12 @@
 //! round outside the integer type, where a C cast is undefined: each gives
 //! the result the conversion defines for those inputs.
 
-use std::collections::BTreeMap;
+use super::helpers::Helpers;
 use vlk_ir::ir::semantics::fold;
-use vlk_ir::ir::{Expr, FunctionIr, Limit, Operation, Rounding, Unrepresentable};
+use vlk_ir::ir::{Limit, Operation, Rounding, Unrepresentable};
 use vlk_types::types::Precision;
 
-pub(super) fn name(op: Operation) -> Option<String> {
+fn name(op: Operation) -> Option<String> {
     let Operation::FloatToInt {
         signed,
         bits,
@@ -48,33 +48,11 @@ pub(super) fn name(op: Operation) -> Option<String> {
     ))
 }
 
-/// The definitions of the helpers `code` calls for the conversions in `ir`.
-pub(super) fn definitions(ir: &FunctionIr, code: &str) -> Vec<super::unit::Definition> {
-    fn collect(expr: &Expr, found: &mut BTreeMap<String, Operation>) {
-        if let Expr::Apply { op, .. } = expr
-            && let Some(name) = name(*op)
-        {
-            found.insert(name, *op);
-        }
-        for child in vlk_ir::ir::visit::children(expr) {
-            collect(child, found);
-        }
-    }
-    let mut found = BTreeMap::new();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        for value in stmt.operands() {
-            collect(value, &mut found);
-        }
-    }
-    if found.is_empty() {
-        return Vec::new();
-    }
-    let called: rustc_hash::FxHashSet<&str> = super::function::code_names(code).collect();
-    found
-        .into_iter()
-        .filter(|(name, _)| called.contains(name.as_str()))
-        .map(|(name, op)| super::unit::Definition::helper(definition(&name, op).trim_end()))
-        .collect()
+/// The name of the helper for the conversion `op`, for a call of it.
+pub(super) fn called(op: Operation, helpers: &Helpers) -> String {
+    let name = name(op).expect("a conversion helper");
+    helpers.called(&name, || definition(&name, op));
+    name
 }
 
 fn definition(name: &str, op: Operation) -> String {

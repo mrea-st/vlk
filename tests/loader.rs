@@ -539,9 +539,12 @@ fn macho_library_calls_compile_with_c_headers() {
 #[test]
 fn void_stub_clobbered_register_is_undefined() {
     let mut bytes = macho_executable("_memset_pattern16");
-    let offset = (MACHO_TEXT + MACHO_F + 0x1c) as usize;
-    // str x0, [sp], #0x20: consume x0 and restore the stack pointer.
-    bytes[offset..offset + 4].copy_from_slice(&0xf802_07e0u32.to_le_bytes());
+    let at = |offset: u64| (MACHO_TEXT + MACHO_F + offset) as usize;
+    // The frame pointer is not set, so the call moves up and leaves room behind it.
+    bytes.copy_within(at(0x8)..at(0x1c), at(0x4));
+    bytes[at(0x14)] += 1;
+    // str x0, [x19]
+    bytes[at(0x18)..at(0x1c)].copy_from_slice(&0xf900_0260u32.to_le_bytes());
     let directory = common::scratch("macho-void-read");
     let path = directory.join("program");
     std::fs::write(&path, bytes).expect("a scratch file");

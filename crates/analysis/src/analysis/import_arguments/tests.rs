@@ -2,6 +2,7 @@ use super::{
     Register, Site, count, count_floats, leading_floats, parameters_read, positions, results_of,
     sites_of, undecided, unshown,
 };
+use crate::testing::assign;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, RegRef, Stmt, StmtKind};
 use vlk_program::program::Arguments;
 use vlk_types::types::{CallKind, Convention, Precision};
@@ -16,10 +17,6 @@ fn arguments(sites: &[Site], convention: Convention) -> Arguments {
 
 fn at(position: u64) -> Option<u64> {
     Some(0x1000 + 4 * position)
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn load(base: u16) -> Expr {

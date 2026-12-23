@@ -4,7 +4,7 @@
 use vlk_arch::arch::RETURN;
 use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
-use vlk_loader::loader::Function;
+use vlk_loader::loader::{Function, Image};
 use vlk_program::program::{Program, Returned, Summary};
 use vlk_types::types::{CType, Param};
 
@@ -170,6 +170,16 @@ fn may_be_pointer(value: &Expr, frame: [u16; 2]) -> bool {
     }
 }
 
+/// Whether `value` is a constant below 2³¹ that names no place in `image`, or a choice of
+/// such ones.
+fn small_number(image: &Image, value: &Expr) -> bool {
+    match value {
+        Expr::Const(number @ 0..=0x7fff_ffff, _) => image.section_at(*number).is_none(),
+        Expr::Select { then, els, .. } => small_number(image, then) && small_number(image, els),
+        _ => false,
+    }
+}
+
 /// Whether the function returns one of its pointer parameters or what a library function
 /// declared to return a pointer gave it.
 fn returns_pointer(
@@ -179,12 +189,11 @@ fn returns_pointer(
     params: &[Param],
 ) -> bool {
     let image = program.image();
-    let mut ir = FunctionIr::single_block(image.isa, Vec::new());
-    ir.convention = crate::lift::convention_of(program, function.addr);
+    let convention = crate::lift::convention_of(program, function.addr);
+    let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
     ir.ret_type = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
     ir.params = params.to_vec();
-    ir.blocks = blocks.to_vec();
     crate::passes::memory::promote_frame_slots(&mut ir);
     crate::analysis::typing::apply_pointer_return_with(&mut ir, &|stmt| {
         vlk_prototypes::prototypes::called(image, stmt)
@@ -302,6 +311,10 @@ pub(crate) fn left(
         && returns_pointer(program, function, blocks, &params)
     {
         Returned::Pointer
+    } else if values().count() == sources.len() && values().all(|value| small_number(image, value))
+    {
+        // Declared as a word, as no return needs more.
+        Returned::Integer(4)
     } else {
         Returned::Unknown
     };

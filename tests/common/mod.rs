@@ -526,3 +526,23 @@ pub fn unnumbered(code: &str) -> String {
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// What the passes make of a function written by hand, in a program of its
+/// architecture that has nothing to do with it. The passes read the functions of
+/// that program by address, so one taken from a file goes with its own program.
+pub fn optimized(ir: vlk::ir::FunctionIr) -> vlk::ir::FunctionIr {
+    use vlk::target::Isa;
+
+    assert_eq!(ir.addr, 0, "a function of another program");
+    let fixture = match ir.isa {
+        Isa::X86_64 => "l0_arith_x64.o",
+        Isa::I386 => "i386/l0_arith.O2.elf",
+        Isa::AArch64 => "l0_arith_a64.o",
+        Isa::Arm32 => "arm32/l0_arith.arm.O2.elf",
+        isa => panic!("no program for {isa:?}"),
+    };
+    let binary = vlk::service::Binary::open(&fixtures_dir().join(fixture)).expect("a fixture");
+    vlk::analysis::optimized_ir(binary.program(), ir)
+        .expect("the passes finish")
+        .ir
+}

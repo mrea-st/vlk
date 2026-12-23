@@ -39,7 +39,7 @@ pub(super) fn drop_dead_constant_reads(ir: &mut FunctionIr, image: &Image) {
     };
     drop_dead(ir, &mut |_, value| {
         loads(value)
-            .into_iter()
+            .iter()
             .all(|(addr, _)| in_frame(addr, sp) || based_at(addr).is_some_and(fixed))
     });
     let mut unknown = Vec::new();
@@ -138,7 +138,9 @@ fn based_at(addr: &Expr) -> Option<u64> {
             lhs,
             rhs,
             ..
-        } if **rhs == Expr::number(0xffff_ffff) => Some(based_at(lhs)? & 0xffff_ffff),
+        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
+            Some(based_at(lhs)? & 0xffff_ffff)
+        }
         _ => None,
     }
 }

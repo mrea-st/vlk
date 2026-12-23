@@ -1,45 +1,24 @@
 use super::{
-    CType, Call, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, StmtKind, abi,
-    declared, expr, naming, sanitize, stack_bytes,
+    CType, FunctionIr, FunctionSymbols, FxHashMap, Locals, SegmentBase, abi, declared, expr,
+    naming, stack_bytes,
 };
 use crate::render::interface::Interface;
-use crate::render::names::{vacant_name, variable_name};
+use crate::render::names::{Names, vacant_name, variable_name};
 
-/// Gives the logical parameters names that no local, machine register or
-/// type of the function already uses.
-pub(super) fn resolve_logical_names(
-    logical: &mut abi::Plan,
-    ir: &FunctionIr,
-    locals: &Locals,
+/// Adds the names in the types the function is printed with.
+pub(super) fn add_types(
+    taken: &mut Names<'_>,
+    interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
+    locals: &Locals,
 ) {
-    let params: rustc_hash::FxHashSet<_> = logical
-        .entry_params()
-        .iter()
-        .map(|param| param.index)
-        .collect();
-    let mut reserved: rustc_hash::FxHashSet<String> = locals
-        .declarations
-        .iter()
-        .flat_map(|local| local.named())
-        .map(|local| local.name.clone())
-        .collect();
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        for register in writes
-            .into_iter()
-            .chain(reads)
-            .filter(|register| !params.contains(register))
-        {
-            reserved.insert(vlk_ir::ir::reg_name(ir.isa, register, 64));
-            reserved.insert(vlk_ir::ir::reg_name(ir.isa, register, 32));
-        }
-    }
-    let ret = logical.ret_type().clone();
-    logical.resolve_names(
-        reserved,
-        variable_types
-            .values()
+    taken.add_types(
+        interface
+            .params
+            .iter()
+            .map(|param| &param.ty)
+            .chain(interface.stack_params.iter().map(|param| &param.ty))
+            .chain(variable_types.values())
             .chain(
                 locals
                     .declarations
@@ -47,115 +26,8 @@ pub(super) fn resolve_logical_names(
                     .flat_map(|local| local.named())
                     .filter_map(|local| local.ty.as_ref()),
             )
-            .chain(ir.members.iter().map(|member| &member.ty))
-            .chain(std::iter::once(&ret))
-            .map(ToString::to_string),
+            .chain(std::iter::once(&interface.ret_type)),
     );
-}
-
-/// Names the pointer to the incoming stack bytes so that it collides with
-/// no symbol, parameter, local, register or type name.
-pub(super) fn name_incoming_bytes(
-    incoming: &mut stack_bytes::Plan,
-    ir: &FunctionIr,
-    interface: &Interface,
-    symbols: &FunctionSymbols<'_>,
-    locals: &Locals,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-) {
-    let mut reserved = super::super::names::Names::over(
-        [
-            &symbols.shared().functions,
-            &symbols.shared().import_slots,
-            &symbols.shared().data,
-            &symbols.reserved_names,
-        ],
-        interface
-            .params
-            .iter()
-            .map(|param| param.name.clone())
-            .chain(
-                interface
-                    .stack_params
-                    .iter()
-                    .map(|param| param.name.clone()),
-            )
-            .chain(
-                locals
-                    .declarations
-                    .iter()
-                    .flat_map(|local| local.named())
-                    .map(|local| local.name.clone()),
-            ),
-    );
-    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        reserved.extend(
-            writes
-                .into_iter()
-                .chain(reads)
-                .map(|index| vlk_ir::ir::reg_name(ir.isa, index, 64)),
-        );
-    }
-    reserved.insert("__builtin_memcpy".to_owned());
-    if let Some(name) = &ir.name {
-        reserved.insert(sanitize(name));
-    }
-    for ty in interface
-        .params
-        .iter()
-        .map(|param| &param.ty)
-        .chain(interface.stack_params.iter().map(|param| &param.ty))
-        .chain(variable_types.values())
-        .chain(
-            locals
-                .declarations
-                .iter()
-                .flat_map(|local| local.named())
-                .filter_map(|local| local.ty.as_ref()),
-        )
-        .chain(ir.members.iter().map(|member| &member.ty))
-        .chain(std::iter::once(&interface.ret_type))
-    {
-        reserved.extend(
-            ty.to_string()
-                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                .filter(|part| !part.is_empty())
-                .map(str::to_owned),
-        );
-    }
-    incoming.name = vacant_name("incoming_bytes", &mut reserved);
-}
-
-pub(super) fn type_reservations(
-    interface: &Interface,
-    variable_types: &std::collections::BTreeMap<u16, CType>,
-    locals: &Locals,
-) -> Vec<String> {
-    let mut reserved = Vec::new();
-    for ty in interface
-        .params
-        .iter()
-        .map(|param| &param.ty)
-        .chain(interface.stack_params.iter().map(|param| &param.ty))
-        .chain(variable_types.values())
-        .chain(
-            locals
-                .declarations
-                .iter()
-                .flat_map(|local| local.named())
-                .filter_map(|local| local.ty.as_ref()),
-        )
-        .chain(std::iter::once(&interface.ret_type))
-    {
-        reserved.extend(
-            ty.to_string()
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned),
-        );
-    }
-    reserved
 }
 
 pub(super) fn project_names(
@@ -195,10 +67,7 @@ pub(super) fn role_names(
 
 /// Names the external function that stands for the frame's return-address
 /// slot, under the conventions whose bodies may address that slot.
-pub(super) fn return_slot_provider(
-    ir: &FunctionIr,
-    reserved: &mut super::super::names::Names<'_>,
-) -> Option<String> {
+pub(super) fn return_slot_provider(ir: &FunctionIr, reserved: &mut Names<'_>) -> Option<String> {
     if ir.isa != vlk_base::target::Isa::X86_64
         || !matches!(
             ir.convention,
@@ -256,83 +125,33 @@ pub(super) fn entry_names<'a>(
     names
 }
 
-/// The names nothing new in the function may take: those of its parameters, locals and
-/// registers, its own and its callees' names and the words of its types. With them,
-/// a name for each variable whose usual one is among the others.
-pub(super) fn variable_reservations<'a>(
+/// Adds the usual names of the variables to `taken`, and gives a name to each variable
+/// whose usual one is there already. With them, the name of the stack pointer.
+pub(super) fn variable_reservations(
     ir: &FunctionIr,
-    interface: &Interface,
-    symbols: &'a FunctionSymbols<'_>,
-    names: &FxHashMap<u16, &str>,
-    locals: &Locals,
     variable_types: &std::collections::BTreeMap<u16, CType>,
-    logical: Option<&abi::Plan>,
-) -> (super::super::names::Names<'a>, Vec<(u16, String)>) {
-    let mut reserved = super::super::names::Names::over(
-        [
-            &symbols.reserved_names,
-            &symbols.shared().functions,
-            &symbols.shared().import_slots,
-            &symbols.shared().data,
-        ],
-        names
-            .values()
-            .map(|name| (*name).to_owned())
-            .chain(interface.params.iter().map(|param| param.name.clone()))
-            .chain(
-                locals
-                    .declarations
-                    .iter()
-                    .flat_map(|local| local.named())
-                    .map(|local| local.name.clone()),
-            )
-            .chain(
-                interface
-                    .stack_params
-                    .iter()
-                    .map(|param| param.name.clone()),
-            ),
-    );
-    if let Some(logical) = logical {
-        reserved.extend(logical.reserved_names());
-    }
-    reserved.insert(sanitize(
-        &symbols
-            .functions
-            .get(&ir.addr)
-            .cloned()
-            .or_else(|| ir.name.clone())
-            .unwrap_or_else(|| format!("sub_{:x}", ir.addr)),
-    ));
-    reserved.extend(type_reservations(interface, variable_types, locals));
-    let (free, taken): (Vec<_>, Vec<_>) = variable_types
+    taken: &mut Names<'_>,
+) -> (Vec<(u16, String)>, String) {
+    let stack_pointer = vlk_arch::arch::stack_pointer(ir.isa);
+    let usual = |index| vlk_ir::ir::reg_name(ir.isa, index, 64);
+    let (free, used): (Vec<_>, Vec<_>) = variable_types
         .keys()
-        .map(|index| (*index, vlk_ir::ir::reg_name(ir.isa, *index, 64)))
-        .partition(|(_, name)| !reserved.contains(name));
-    reserved.extend(free.into_iter().map(|(_, name)| name));
-    reserved.insert(vlk_ir::ir::reg_name(
-        ir.isa,
-        vlk_arch::arch::stack_pointer(ir.isa),
-        64,
-    ));
-    reserved.extend(
-        ir.blocks
-            .iter()
-            .flat_map(|block| &block.stmts)
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Call(Call {
-                    target: Some(target),
-                    through: None,
-                    ..
-                }) if !symbols.functions.contains_key(target) => Some(format!("sub_{target:x}")),
-                _ => None,
-            }),
-    );
-    let renamed = taken
+        .filter(|index| **index != stack_pointer)
+        .map(|index| (*index, usual(*index)))
+        .partition(|(_, name)| !taken.contains(name));
+    taken.extend(free.into_iter().map(|(_, name)| name));
+    // Data of the program that have its name get another.
+    let mut stack_name = usual(stack_pointer);
+    if taken.own().any(|name| *name == stack_name) {
+        stack_name = vacant_name(&stack_name, taken);
+    } else {
+        taken.extend([stack_name.clone()]);
+    }
+    let renamed = used
         .into_iter()
-        .map(|(index, name)| (index, vacant_name(&name, &mut reserved)))
+        .map(|(index, name)| (index, vacant_name(&name, taken)))
         .collect();
-    (reserved, renamed)
+    (renamed, stack_name)
 }
 
 /// The source names of the variables that are the only one held in a
@@ -342,7 +161,7 @@ pub(super) fn debug_register_names(
     interface: &Interface,
     variable_types: &std::collections::BTreeMap<u16, CType>,
     names: &FxHashMap<u16, &str>,
-    reserved: &mut super::super::names::Names<'_>,
+    reserved: &mut Names<'_>,
 ) -> Vec<(u16, String)> {
     let mut debug_names = Vec::new();
     for (register, source_name) in &ir.debug_registers {
@@ -387,7 +206,7 @@ pub(super) fn machine_names(
     roles: &naming::roles::Roles,
     used_registers: std::collections::BTreeSet<u16>,
     names: &FxHashMap<u16, &str>,
-    reserved: &mut super::super::names::Names<'_>,
+    reserved: &mut Names<'_>,
 ) -> Vec<(u16, String)> {
     used_registers
         .into_iter()
@@ -414,7 +233,7 @@ pub(super) fn machine_names(
 pub(super) fn name_segment_bases(
     ir: &FunctionIr,
     names: &FxHashMap<u16, &str>,
-    reserved: &mut super::super::names::Names<'_>,
+    reserved: &mut Names<'_>,
     declared_registers: &mut FxHashMap<u16, expr::Declared>,
 ) -> Vec<(SegmentBase, u16, String, String)> {
     let mut reads = rustc_hash::FxHashSet::default();

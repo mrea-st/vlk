@@ -191,11 +191,12 @@ fn float_cases(case: &mut impl FnMut(&str)) {
         "friz",
         "frip",
         "frim",
-        "xscvdpspn",
         "xscvspdpn",
     ] {
         float(&format!("{DOUBLES}{name} 4, 1\n{RESULT}"));
     }
+    // Defined only for a double that is the value of a single.
+    float(&format!("{SINGLES}xscvdpspn 4, 1\n{RESULT}"));
     float(&format!("{DOUBLES}xscpsgndp 4, 1, 2\nstfd 4, 48(1)\n"));
     for compare in ["xscmpudp", "xscmpodp"] {
         float(&format!(

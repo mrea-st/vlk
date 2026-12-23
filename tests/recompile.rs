@@ -91,7 +91,7 @@ use vlk::types::{
 };
 
 use aggregates::{aggregate_inputs, integer_object_ir, scalar_stack_ir};
-use build::{byte_mask, call, printed_candidate, synthetic_ir};
+use build::{assign, byte_mask, call, optimized_candidate, printed_candidate, slot, synthetic_ir};
 use execution::*;
 
 /// The fewest functions each comparison must run, a little under what it runs

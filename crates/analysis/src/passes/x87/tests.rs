@@ -1,13 +1,10 @@
 use super::{float, read_floats};
+use crate::testing::assign;
 use vlk_arch::arch::x86::{X87_RESULT, st};
 use vlk_base::target::Isa;
 use vlk_ir::ir::temporaries::X86_HELD;
-use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::Precision::{self, Double, Single};
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 fn pair(position: u16, significand: Expr, top: Expr) -> [Stmt; 2] {
     [

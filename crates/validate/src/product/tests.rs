@@ -1,6 +1,6 @@
+use super::frame::stack_offsets;
 use super::*;
 use crate::Replies as _;
-use vlk_ir::ir::memory::stack_offsets;
 use vlk_ir::ir::{BinOp, Call, Cond, RegRef, Stmt, StmtKind};
 use vlk_smt::smt::constant;
 use vlk_smt::smt::raw_bin;
@@ -78,7 +78,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         separated: None,
         narrow_stack: None,
         big_endian: false,
-        stack_entries: Default::default(),
+        stack_entries: (4, Default::default()),
         private_frame: None,
         frame_addresses: Default::default(),
         frames: None,
@@ -134,7 +134,7 @@ fn assuming(
             separated: None,
             narrow_stack: None,
             big_endian: false,
-            stack_entries: Default::default(),
+            stack_entries: (4, Default::default()),
             private_frame: None,
             frame_addresses: Default::default(),
             frames: None,
@@ -184,7 +184,7 @@ fn aligned(
             separated: None,
             narrow_stack: None,
             big_endian: false,
-            stack_entries: Default::default(),
+            stack_entries: (4, Default::default()),
             private_frame: None,
             frame_addresses: Default::default(),
             frames: None,
@@ -676,7 +676,6 @@ fn functions_are_compared_across_blocks_and_loops() {
             )
         };
         application.private_frame = Some(4);
-        application.stack_entries.0 = 4;
         check(&application, 50_000_000, 1_000_000_000)
     };
     assert_eq!(below(32, false), Verdict::Proved);
@@ -1077,7 +1076,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 separated: None,
                 narrow_stack: None,
                 big_endian: false,
-                stack_entries: Default::default(),
+                stack_entries: (4, Default::default()),
                 private_frame: None,
                 frame_addresses: Default::default(),
                 frames: None,
@@ -1137,7 +1136,7 @@ fn functions_are_compared_across_blocks_and_loops() {
                 separated: None,
                 narrow_stack: narrow.then_some(13),
                 big_endian: false,
-                stack_entries: Default::default(),
+                stack_entries: (if narrow { 13 } else { 4 }, Default::default()),
                 private_frame: None,
                 frame_addresses: Default::default(),
                 frames: None,
@@ -1833,7 +1832,7 @@ fn functions_are_compared_across_blocks_and_loops() {
             separated: None,
             narrow_stack: None,
             big_endian: false,
-            stack_entries: Default::default(),
+            stack_entries: (4, Default::default()),
             private_frame: None,
             frame_addresses: Default::default(),
             frames: None,
@@ -2846,8 +2845,7 @@ fn followed(before: Vec<Block>, after: Vec<Block>) -> Application {
     };
     Application {
         stack_entries: (4, [entries(&before), entries(&after)]),
-        frame_addresses: [&before, &after]
-            .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
+        frame_addresses: [&before, &after].map(|blocks| frame::frame_addresses(blocks, 4, false)),
         ..application(before, after)
     }
 }
@@ -3068,7 +3066,7 @@ fn a_frame_address_computed_in_32_bits_is_a_frame_base_with_32_bit_addresses() {
     let checked = |narrow: bool| {
         let (before, after) = (function(Expr::reg(1, 32)), function(plus(4, 16)));
         let frame_addresses =
-            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, narrow));
+            [&before, &after].map(|blocks| frame::frame_addresses(blocks, 4, narrow));
         check(
             &Application {
                 narrow_stack: narrow.then_some(4),
@@ -5401,7 +5399,7 @@ fn a_split_parameter_stored_and_read_back_keeps_the_equations_of_its_halves() {
         ]);
         let before = body(Vec::new());
         let frame_addresses =
-            [&before, &after].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 28, true));
+            [&before, &after].map(|blocks| frame::frame_addresses(blocks, 28, true));
         let entries = vec![Some(0), Some(-512), Some(-512), Some(-512), Some(-512)];
         check(
             &Application {
@@ -6391,8 +6389,10 @@ fn a_landing_pad_finds_the_exception_where_an_argument_was_passed() {
         Verdict::Proved
     );
     let argument = || vec![ret(Expr::number(8))];
-    assert!(not_proved(&unwinding(received(), argument())));
-    assert!(not_proved(&unwinding(vec![ret(r(0))], argument())));
+    let refuted = unwinding(received(), argument());
+    assert!(not_proved(&refuted), "{refuted:?}");
+    let kept = unwinding(vec![ret(r(0))], argument());
+    assert!(not_proved(&kept), "{kept:?}");
 }
 
 #[test]
@@ -7987,7 +7987,7 @@ fn a_run_with_a_pointer_into_an_unfollowed_frame_breaks_what_holds_only_while_it
     // Where the frame addresses are followed, a pointer from elsewhere misses the frame.
     let followed = Application {
         frame_addresses: [&application.before, &application.after]
-            .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 31, false)),
+            .map(|blocks| frame::frame_addresses(blocks, 31, false)),
         ..application.clone()
     };
     assert!(samples::broken(&followed, &candidates)[1].is_empty());
@@ -8005,7 +8005,7 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
         let (before, after) = (in_frame(before), in_frame(after));
         Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
             ..framed_unfollowed(before, after)
         }
     };
@@ -8226,7 +8226,7 @@ fn a_removed_store_is_followed_past_atomic_accesses_elsewhere() {
         let (before, after) = (in_frame(around.concat()), in_frame(kept));
         let application = Application {
             frame_addresses: [&before, &after]
-                .map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, 4, false)),
+                .map(|blocks| frame::frame_addresses(blocks, 4, false)),
             ..framed_unfollowed(before, after)
         };
         super::dead_stores::check(&application)
@@ -9888,4 +9888,122 @@ fn a_variable_read_past_a_branch_without_its_assignment_is_refuted() {
     let unassigned = function(vec![passing(7)], kept);
     assert_eq!(verdict(before.clone(), assigned), Verdict::Proved);
     assert!(not_proved(&verdict(before, unassigned)));
+}
+
+/// Unoptimized code saves a parameter to its slot, sets the register for a call and reads the
+/// parameter back. Nothing reads what the register was set to before that.
+#[test]
+fn a_register_saved_and_set_is_not_what_it_was_set_to_after_its_reload_goes() {
+    const RCX: u16 = 1;
+    let saved = || store(plus(4, 8), r(RCX));
+    let set = || assign(RCX, Expr::number(4));
+    let reload = || assign(RCX, frame_load(8));
+    let read = || assign(0, r(RCX));
+    let before = || vec![saved(), set(), reload(), read()];
+    assert!(refuted(&removing(before(), vec![set(), read()])));
+    assert_eq!(removal(before(), vec![read()]), Verdict::Proved);
+
+    let passing = || call_of(Convention::SysV, Some(vec![Expr::number(4)]));
+    let around = || vec![saved(), set(), passing(), reload(), read()];
+    assert!(not_proved(&removal(
+        around(),
+        vec![set(), passing(), read()]
+    )));
+    // The call may leave anything in the register.
+    assert!(not_proved(&removal(around(), vec![passing(), read()])));
+}
+
+/// A second read of memory outside the frame may give a value that the original never saw,
+/// where another thread writes there.
+#[test]
+fn memory_outside_the_frame_is_not_read_more_often_on_a_path() {
+    let read = || load_of(r(7), 8);
+    let checked =
+        |before, after| check(&framed_unfollowed(before, after), 50_000_000, 1_000_000_000);
+    let branch = |target| Stmt::brif(Cond::Hi, r(5), Expr::number(3), target);
+    // The index of a table is checked and then read again where it is used.
+    let indexed = |used: Expr| {
+        vec![
+            block(0, vec![assign(5, read()), branch(2)]),
+            block(1, vec![ret(used)]),
+            block(2, vec![ret(Expr::number(0))]),
+        ]
+    };
+    assert!(not_proved(&checked(indexed(r(5)), indexed(read()))));
+    assert_eq!(checked(indexed(read()), indexed(r(5))), Verdict::Proved);
+
+    // A read may move to where its value is used, and not to where the original has none.
+    let on_a_side = |entry: Vec<Stmt>, used: Expr| {
+        let on_flag = Stmt::brif(Cond::Eq, r(6), Expr::number(0), 2);
+        vec![
+            block(0, [entry, vec![on_flag]].concat()),
+            block(1, vec![ret(used)]),
+            block(2, vec![ret(Expr::number(0))]),
+        ]
+    };
+    let early = || on_a_side(vec![assign(5, read())], r(5));
+    let late = || on_a_side(Vec::new(), read());
+    assert_eq!(checked(early(), late()), Verdict::Proved);
+    assert!(not_proved(&checked(late(), early())));
+
+    // Once before a loop, and once each time around it.
+    let around = |entry: Vec<Stmt>, limit: Expr| {
+        let again = Stmt::brif(Cond::Cc, r(6), limit, 1);
+        vec![
+            block(0, [entry, vec![br(1)]].concat()),
+            block(1, vec![assign(6, plus(6, 1)), again]),
+            block(2, vec![ret(r(6))]),
+        ]
+    };
+    assert!(not_proved(&checked(
+        around(vec![assign(5, read())], r(5)),
+        around(Vec::new(), read())
+    )));
+
+    // A load split into its halves reads each byte once.
+    let half = |offset| load_of(plus(7, offset), 4);
+    let halves = raw_bin(
+        BinOp::Or,
+        raw_bin(BinOp::Shl, half(4), Expr::number(32)),
+        half(0),
+    );
+    let returned = |value| vec![block(0, vec![ret(value)])];
+    assert_eq!(checked(returned(read()), returned(halves)), Verdict::Proved);
+
+    // Nothing else writes the function's own frame.
+    let slot = || frame_load(8);
+    let kept = |used: Expr| {
+        in_frame(vec![
+            store(plus(4, 8), r(7)),
+            assign(5, slot()),
+            assign(0, raw_bin(BinOp::Add, r(5), used)),
+        ])
+    };
+    assert_eq!(checked(kept(r(5)), kept(slot())), Verdict::Proved);
+}
+
+/// The masks of undefined bits are registers from 0x8000 up. A register of the function there
+/// would be taken for the mask of the one 0x8000 below it, which both sides share.
+#[test]
+fn a_register_with_the_number_of_a_mask_leaves_the_function_unchecked() {
+    let taken = 0x8007;
+    let undefined = || assign(7, Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()));
+    let returned = |stmts: Vec<Stmt>, value| vec![block(0, [stmts, vec![ret(value)]].concat())];
+    let plain = || returned(vec![undefined()], r(1));
+    let reason = Verdict::Unchecked("a register whose number the check gives to a mask");
+    assert_eq!(verdict(plain(), plain()), Verdict::Proved);
+    for (before, after) in [
+        (plain(), returned(vec![undefined()], r(taken))),
+        (returned(vec![undefined()], r(taken)), plain()),
+        (
+            plain(),
+            returned(vec![undefined(), assign(taken, r(2))], r(1)),
+        ),
+        (
+            returned(vec![undefined(), assign(taken, r(2))], r(1)),
+            plain(),
+        ),
+    ] {
+        assert_eq!(verdict(before, after), reason);
+    }
 }

@@ -91,8 +91,9 @@ fn conditional_break_keeps_the_branch_origin() {
     let symbols = Symbols::default();
     let mut view = FunctionSymbols::new(&symbols);
     view.addresses = true;
-    let rendered =
-        crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
+    let rendered = crate::render::function::render_with_symbols(&ir, &[], &view, &[], None)
+        .unwrap()
+        .rendered();
     assert!(
         rendered
             .code
@@ -131,22 +132,22 @@ fn zero_and_maximum_origins_survive_rendering_and_unknown_stays_absent() {
             }],
         );
         view.addresses = false;
-        let plain =
-            crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
+        let plain = crate::render::function::render_with_symbols(&ir, &[], &view, &[], None)
+            .unwrap()
+            .code();
         view.addresses = true;
-        let annotated =
-            crate::render::function::render_with_symbols(&ir, &[], &view, &[], None).unwrap();
+        let annotated = crate::render::function::render_with_symbols(&ir, &[], &view, &[], None)
+            .unwrap()
+            .code();
         match at {
             Some(address) => assert!(
-                annotated
-                    .code
-                    .contains(&format!("return 7; /* 0x{address:x} */")),
+                annotated.contains(&format!("return 7; /* 0x{address:x} */")),
                 "{}",
-                annotated.code
+                annotated
             ),
             None => assert_eq!(annotated, plain),
         }
-        assert!(!plain.code.contains("/* 0x"));
+        assert!(!plain.contains("/* 0x"));
     }
 }
 

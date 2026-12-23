@@ -1,13 +1,12 @@
 //! The `va_list` a function's `va_start` sets up, and each `va_arg` on it,
 //! as the C it prints names them.
 
-use rustc_hash::FxHashSet;
-
 use vlk_ir::ir::va_list::Arg;
 use vlk_ir::ir::{Call, Expr, FunctionIr, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::expr::Ctx;
 use super::lines::Body;
+use super::names::Names;
 use super::{Node, Symbols};
 
 pub(super) struct Plan {
@@ -109,7 +108,7 @@ pub(super) fn address(ctx: &Ctx<'_>) -> String {
 }
 
 /// The names of the list `ir` sets up, when it has `va_start`.
-pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
+pub(super) fn plan(ir: &FunctionIr, names: &mut Names<'_>) -> Option<Plan> {
     let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
     if !stmts().any(|stmt| {
         matches!(
@@ -122,31 +121,9 @@ pub(super) fn plan(ir: &FunctionIr, symbols: &Symbols) -> Option<Plan> {
     }) {
         return None;
     }
-    let mut used = FxHashSet::default();
-    for stmt in stmts() {
-        let (writes, reads) = vlk_ir::ir::visit::statement_registers(stmt);
-        used.extend(writes);
-        used.extend(reads);
-    }
-    let mut reserved = super::names::Names::over(
-        [
-            &symbols.reserved_names,
-            &symbols.written().functions,
-            &symbols.written().data,
-            &symbols.written().import_slots,
-        ],
-        [],
-    );
-    reserved.extend(ir.debug_registers.iter().map(|(_, name)| name.clone()));
-    reserved.extend(ir.params.iter().map(|param| param.name.clone()));
-    reserved.extend(ir.stack_params.iter().map(|param| param.name.clone()));
-    reserved.extend(ir.debug_locals.iter().map(|local| local.name.clone()));
-    for index in used {
-        reserved.insert(vlk_ir::ir::reg_name(ir.isa, index, 64));
-    }
     Some(Plan {
-        name: super::vacant_name("varargs", &mut reserved),
-        result: super::vacant_name("variadic_result", &mut reserved),
+        name: super::vacant_name("varargs", names),
+        result: super::vacant_name("variadic_result", names),
         last: match ir.stack_params.last() {
             Some(param) => param.name.clone(),
             None => ir.params.last()?.name.clone(),

@@ -15,39 +15,24 @@ fn printed_void_calls_keep_existing_values_in_both_output_paths() {
     for (name, dest) in [("void_direct", VARIABLE_BASE), ("void_snapshot", 2)] {
         let ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "value".to_owned(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(7, "value", CType::U64)],
             CType::U64,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        args: Some(vec![]),
-                        floats_named: true,
-                        outputs: vec![
-                            CallOutput {
-                                register: 7,
-                                dest: RegRef {
-                                    index: 7,
-                                    width: 64,
-                                },
-                            },
-                            CallOutput {
-                                register: 0,
-                                dest: RegRef {
-                                    index: dest,
-                                    width: 64,
-                                },
-                            },
-                        ],
-                        clobbers: Some(Registers::from_low((1 << 7) | 1)),
-                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                    }),
-                },
+                Stmt::from(Call {
+                    floats_named: true,
+                    outputs: vec![
+                        CallOutput {
+                            register: 7,
+                            dest: RegRef::new(7, 64),
+                        },
+                        CallOutput {
+                            register: 0,
+                            dest: RegRef::new(dest, 64),
+                        },
+                    ],
+                    clobbers: Some(Registers::from_low((1 << 7) | 1)),
+                    ..Call::to(0x1000, Convention::SysV).with_args(vec![])
+                }),
                 Stmt::ret(Expr::bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(dest, 64))),
             ],
         );
@@ -77,7 +62,7 @@ fn printed_call_outputs_preserve_dependencies_and_run_once() {
     let (first, second) = (VARIABLE_BASE, VARIABLE_BASE + 1);
     let output = |register, index, width| CallOutput {
         register,
-        dest: RegRef { index, width },
+        dest: RegRef::new(index, width),
     };
     let mut text = String::from(HEADER);
     text.push_str(
@@ -129,51 +114,20 @@ static uint64_t output_callee(uint64_t value) {
         let ir = synthetic_ir(
             name,
             vec![
-                Param {
-                    index: 7,
-                    name: "left".to_owned(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 6,
-                    name: "right".to_owned(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "left", CType::U64),
+                Param::new(6, "right", CType::U64),
             ],
             CType::U64,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: first,
-                        width: 64,
-                    },
-                    Expr::reg(7, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: second,
-                        width: 64,
-                    },
-                    Expr::reg(6, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: 2,
-                        width: 64,
-                    },
-                    Expr::reg(6, 64),
-                ),
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        args: Some(vec![argument]),
-                        floats_named: true,
-                        outputs,
-                        clobbers: Some(Registers::from_low(if direct { 5 } else { 1 })),
-                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                    }),
-                },
+                Stmt::assign(RegRef::new(first, 64), Expr::reg(7, 64)),
+                Stmt::assign(RegRef::new(second, 64), Expr::reg(6, 64)),
+                Stmt::assign(RegRef::new(2, 64), Expr::reg(6, 64)),
+                Stmt::from(Call {
+                    floats_named: true,
+                    outputs,
+                    clobbers: Some(Registers::from_low(if direct { 5 } else { 1 })),
+                    ..Call::to(0x1000, Convention::SysV).with_args(vec![argument])
+                }),
                 Stmt::ret(Expr::bin(
                     if name == "swapped_outputs" {
                         BinOp::Sub
@@ -196,7 +150,7 @@ static uint64_t output_callee(uint64_t value) {
             );
             assert!(
                 common::unnumbered(&printed)
-                    .contains("v = (uint32_t)(v); /* also returned by the call */"),
+                    .contains("v = (uint32_t)v; /* also returned by the call */"),
                 "{printed}"
             );
         }
@@ -253,13 +207,10 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
 
     let output = |register, index, width| CallOutput {
         register,
-        dest: RegRef { index, width },
+        dest: RegRef::new(index, width),
     };
-    let call = |target, wide| Stmt {
-        at: None,
-        kind: StmtKind::Call(Call {
-            target: Some(target),
-            args: Some(vec![Expr::reg(7, 64), Expr::reg(6, 64), Expr::reg(2, 64)]),
+    let call = |target, wide| {
+        Stmt::from(Call {
             floats_named: true,
             outputs: if wide {
                 vec![output(7, 6, 64), output(6, 7, 32), output(0, 2, 64)]
@@ -267,8 +218,12 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
                 vec![output(7, 6, 64), output(6, 7, 64)]
             },
             clobbers: Some(Registers::from_low(1)),
-            ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-        }),
+            ..Call::to(target, Convention::SysV).with_args(vec![
+                Expr::reg(7, 64),
+                Expr::reg(6, 64),
+                Expr::reg(2, 64),
+            ])
+        })
     };
     let returned = Stmt::ret(Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::reg(6, 64)));
     let mut text = String::from(HEADER);
@@ -279,11 +234,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             name,
             [(7, "left"), (6, "right"), (2, "depth")]
                 .into_iter()
-                .map(|(index, name)| Param {
-                    index,
-                    name: name.into(),
-                    ty: CType::U64,
-                })
+                .map(|(index, name)| Param::new(index, name, CType::U64))
                 .collect(),
             CType::U64,
             vec![call(0x1000, false), call(0x1000, true), returned.clone()],
@@ -309,13 +260,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
             let counter = vlk::ir::VARIABLE_BASE;
             ir.blocks[0].stmts = vec![
                 call(0x1000, false),
-                Stmt::assign(
-                    RegRef {
-                        index: counter,
-                        width: 64,
-                    },
-                    Expr::number(2),
-                ),
+                Stmt::assign(RegRef::new(counter, 64), Expr::number(2)),
             ];
             ir.blocks.extend([
                 Block {
@@ -323,10 +268,7 @@ fn printed_calls_share_snapshots_across_control_flow_and_recursion() {
                     stmts: vec![
                         call(0x1000, true),
                         Stmt::assign(
-                            RegRef {
-                                index: counter,
-                                width: 64,
-                            },
+                            RegRef::new(counter, 64),
                             Expr::bin(BinOp::Sub, Expr::reg(counter, 64), Expr::number(1)),
                         ),
                         Stmt::brif(Cond::Ne, Expr::reg(counter, 64), Expr::number(0), 0x10),
@@ -475,28 +417,20 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
             let second = if mode == "snapshot" { 2 } else { dest + 1 };
             let mut outputs = vec![CallOutput {
                 register: 0,
-                dest: RegRef { index: dest, width },
+                dest: RegRef::new(dest, width),
             }];
             if mode != "scalar" {
                 outputs.push(CallOutput {
                     register: 2,
-                    dest: RegRef {
-                        index: second,
-                        width: 32,
-                    },
+                    dest: RegRef::new(second, 32),
                 });
             }
-            let mut stmts = vec![Stmt {
-                at: None,
-                kind: StmtKind::Call(Call {
-                    target: Some(target),
-                    args: Some(vec![Expr::reg(7, 64)]),
-                    floats_named: true,
-                    outputs,
-                    clobbers: Some(Registers::from_low(1)),
-                    ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                }),
-            }];
+            let mut stmts = vec![Stmt::from(Call {
+                floats_named: true,
+                outputs,
+                clobbers: Some(Registers::from_low(1)),
+                ..Call::to(target, Convention::SysV).with_args(vec![Expr::reg(7, 64)])
+            })];
             if mode != "scalar" {
                 stmts.push(Stmt::store(Expr::reg(6, 64), Expr::reg(second, 64), 8));
             }
@@ -504,21 +438,9 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
             let mut ir = synthetic_ir(
                 &format!("{name}_{mode}"),
                 vec![
-                    Param {
-                        index: 7,
-                        name: "value".to_owned(),
-                        ty: CType::U64,
-                    },
-                    Param {
-                        index: 2,
-                        name: "saved".to_owned(),
-                        ty: CType::U64,
-                    },
-                    Param {
-                        index: 6,
-                        name: "sink".to_owned(),
-                        ty: pointer.clone(),
-                    },
+                    Param::new(7, "value", CType::U64),
+                    Param::new(2, "saved", CType::U64),
+                    Param::new(6, "sink", pointer.clone()),
                 ],
                 returned.clone(),
                 stmts,
@@ -623,42 +545,30 @@ static __attribute__((noinline)) uint64_t width_callee(uint64_t value) {
     ] {
         let mut ir = synthetic_ir(
             name,
-            vec![Param {
-                index: 7,
-                name: "input".to_owned(),
-                ty,
-            }],
+            vec![Param::new(7, "input", ty)],
             CType::U64,
             vec![
-                Stmt {
-                    at: None,
-                    kind: StmtKind::Call(Call {
-                        target: Some(0x1000),
-                        args: Some(vec![Expr::bin(
-                            BinOp::And,
-                            Expr::reg(7, 64),
-                            Expr::number(0xffff_ffff),
-                        )]),
-                        floats_named: true,
-                        outputs: vlk::ir::fallback_call_outputs(
-                            Convention::SysV,
-                            vlk::target::Isa::X86_64,
-                            None,
-                        ),
-                        ..Call::new(vlk::types::CallKind::Invoke, Convention::SysV)
-                    }),
-                },
+                Stmt::from(Call {
+                    floats_named: true,
+                    outputs: vlk::ir::fallback_call_outputs(
+                        Convention::SysV,
+                        vlk::target::Isa::X86_64,
+                        None,
+                    ),
+                    ..Call::to(0x1000, Convention::SysV).with_args(vec![Expr::bin(
+                        BinOp::And,
+                        Expr::reg(7, 64),
+                        Expr::number(0xffff_ffff),
+                    )])
+                }),
                 Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: vlk::ir::VARIABLE_BASE,
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(vlk::ir::VARIABLE_BASE, 64),
                     Expr::reg(0, 64),
                 ),
                 Stmt::ret(Expr::reg(vlk::ir::VARIABLE_BASE, 64)),
             ],
         );
-        vlk::passes::call_results::take_results_directly(&mut ir);
+        ir = common::optimized(ir);
         text.push_str(&vlk::render::render(&ir, &[], &symbols, &[]));
     }
     text.push_str(

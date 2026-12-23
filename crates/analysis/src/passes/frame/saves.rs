@@ -2,7 +2,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use vlk_arch::arch::{link_register, stack_pointer, vector_half};
+use vlk_arch::arch::{link_register, stack_pointer};
 use vlk_ir::ir::cfg::{Liveness, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, State, Value};
 use vlk_ir::ir::visit::{
@@ -77,20 +77,12 @@ fn elide(ir: &mut FunctionIr) {
             .filter(|touch| touch.used == Use::Restore(register))
             .map(|touch| touch.place)
             .collect();
-        let argument = ir.convention.arguments().contains(&register)
-            || match vector_half(ir.isa, register) {
-                Some(high) => ir
-                    .convention
-                    .float_arguments()
-                    .contains(&(register - u16::from(high))),
-                None => false,
-            };
         // A register that holds no parameter on entry is stored for nothing where nothing
         // loads it, as a push that only aligns the stack does. What one that a call may
         // change holds on entry is nothing a callee could be passed.
         let idle = restores.is_empty()
             && (passed || ir.convention.clobbers_register(None, register))
-            && !argument
+            && !ir.convention.arguments().contains(&register)
             && !ir.params.iter().any(|param| param.index == register);
         let last = |place: &Place| unread.contains(place) || returns_through(ir, *place, register);
         if !idle && !(!restores.is_empty() && restores.iter().all(last)) {
@@ -192,6 +184,9 @@ fn touches(ir: &FunctionIr, unread: &FxHashSet<Place>) -> Vec<Touch> {
             StmtKind::Store { addr, value, .. } if state.value(addr).in_frame().is_some() => {
                 [value].into_iter().for_each(named);
             }
+            StmtKind::Brif { lhs, rhs, .. } => {
+                compared([lhs, rhs], state).for_each(named);
+            }
             _ => stmt.operands().into_iter().for_each(named),
         }
     });
@@ -218,6 +213,15 @@ fn named(expr: &Expr, state: &State, see: &mut impl FnMut(Address)) {
     }
     match expr {
         Expr::Load { addr, .. } if state.value(addr).in_frame().is_some() => {}
+        Expr::Select {
+            lhs,
+            rhs,
+            then,
+            els,
+            ..
+        } => compared([lhs, rhs], state)
+            .chain([then.as_ref(), els.as_ref()])
+            .for_each(|part| named(part, state, see)),
         Expr::Bin {
             op: BinOp::Add | BinOp::Sub,
             ..
@@ -235,6 +239,14 @@ fn named(expr: &Expr, state: &State, see: &mut impl FnMut(Address)) {
             .into_iter()
             .for_each(|child| named(child, state, see)),
     }
+}
+
+/// The operands of a comparison but for addresses in the frame: comparing one, as with the
+/// end of an array, reaches nothing there.
+fn compared<'a>(operands: [&'a Expr; 2], state: &'a State) -> impl Iterator<Item = &'a Expr> {
+    operands
+        .into_iter()
+        .filter(|operand| state.value(operand).in_frame().is_none())
 }
 
 /// A place in the frame, a number and other terms that are added up.

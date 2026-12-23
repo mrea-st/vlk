@@ -98,7 +98,7 @@ impl Runner<'_> {
             return Err(Stop::Error("SEH context allocation failed".to_owned()));
         }
         self.store_bytes(context, &bytes)?;
-        let memory = self.machine.strict_memory.as_mut().expect("strict memory");
+        let memory = &mut self.machine.space;
         memory.restrict_write(context + flags_offset as u64, 4);
         for (&index, fact) in &self.facts {
             if fact.singleton().is_some() {

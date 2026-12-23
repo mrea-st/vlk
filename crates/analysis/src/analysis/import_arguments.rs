@@ -420,16 +420,74 @@ fn unshown(site: &Site, sites: &[Site], convention: Convention) -> Option<Undeci
 
 /// Whether [`hand_on`] has parameters to list in `blocks`.
 pub(super) fn hands_on(program: &Program, blocks: &[Block]) -> bool {
-    blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| may_pass_more(program, stmt).is_some_and(|call| !call.handed.is_empty()))
+    blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
+        calls_absent(program.image(), stmt)
+            || may_pass_more(program, stmt).is_some_and(|call| !call.handed.is_empty())
+    })
+}
+
+/// Whether `stmt` calls code the image does not have, as a weak function no library
+/// defined, and names no argument.
+fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::Call(Call {
+        target: Some(target), through: None, args: None, kind, ..
+    }) if *kind != CallKind::Syscall
+        && !image.functions.contains_key(target)
+        && !image.imports.contains_key(target))
+}
+
+/// The calls in `blocks` of code the image does not have that hand on what the function
+/// was given, each with the parameters its argument registers still hold.
+fn handed_to_absent(program: &Program, blocks: &[Block]) -> Vec<((usize, usize), Vec<u16>)> {
+    let image = program.image();
+    let absent = |stmt: &Stmt| calls_absent(image, stmt);
+    if !blocks.iter().flat_map(|block| &block.stmts).any(absent) {
+        return Vec::new();
+    }
+    let function = blocks[0].start;
+    let registers = crate::lift::convention_of(program, function).arguments();
+    let known = register_parameters(program, function, blocks);
+    let mut found = Vec::new();
+    for (index, entry) in entries(image, blocks, registers).into_iter().enumerate() {
+        let Some(mut sources) = entry else { continue };
+        for (position, stmt) in blocks[index].stmts.iter().enumerate() {
+            if absent(stmt) {
+                let handed: Vec<u16> = registers
+                    .iter()
+                    .zip(&sources)
+                    .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
+                    .map(|(register, _)| *register)
+                    .collect();
+                // An argument the function sets itself shows which it passes.
+                let last = handed
+                    .iter()
+                    .rposition(|register| known.get(register) == Some(&true))
+                    .filter(|_| handed.len() == registers.len());
+                if let Some(last) = last {
+                    found.push(((index, position), handed[..=last].to_vec()));
+                }
+            }
+            pass(image, registers, &mut sources, stmt, (index, position));
+        }
+    }
+    found
 }
 
 /// Lists the parameters each call in `blocks` that may pass more still has in the next
 /// argument registers.
 pub(super) fn hand_on(program: &Program, blocks: &mut [Block]) {
     let image = program.image();
+    for ((block, position), handed) in handed_to_absent(program, blocks) {
+        if let StmtKind::Call(Call { args, .. }) = &mut blocks[block].stmts[position].kind {
+            let width = |register| vlk_arch::arch::register_bits(image.isa, register);
+            let handed = handed.into_iter();
+            *args = Some(
+                handed
+                    .map(|register| Expr::reg(register, width(register)))
+                    .collect(),
+            );
+        }
+    }
     for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         let Some(call) = may_pass_more(program, stmt) else {
             continue;
@@ -1134,16 +1192,7 @@ fn float_result_register(image: &Image) -> Option<u16> {
 }
 
 fn is_register(value: &Expr, slot: u16) -> bool {
-    match value {
-        Expr::Reg { index, .. } => *index == slot,
-        Expr::Bin {
-            op: BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } => matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) && is_register(lhs, slot),
-        _ => false,
-    }
+    matches!(vlk_ir::ir::visit::low_word(value), Expr::Reg { index, .. } if *index == slot)
 }
 
 /// The precision of the operation in `value` that reads `slot`.
@@ -1170,13 +1219,15 @@ pub(super) fn used_as(value: &Expr, slot: u16) -> Option<Precision> {
         .find_map(|child| used_as(child, slot))
 }
 
-/// The calls through pointers in `ir`, by address, whose first argument register is
-/// untouched since the function was entered or holds the result of another call, each
-/// with how many of the leading registers are untouched.
+/// The calls through pointers in `ir`, but not those through the slots of imports, by
+/// address, whose first argument register is untouched since the function was entered or
+/// holds the result of another call, each with how many of the leading registers are
+/// untouched.
 pub(super) fn untouched_at_pointer_calls(image: &Image, ir: &FunctionIr) -> FxHashMap<u64, usize> {
     let through_pointer = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Call(Call { through: Some(_), args: None, kind, .. })
             if *kind != CallKind::Syscall)
+            && crate::lift::called(image, stmt).is_none()
     };
     let mut found = FxHashMap::default();
     if !ir

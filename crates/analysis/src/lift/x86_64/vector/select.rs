@@ -17,14 +17,15 @@ pub(super) fn lift(form: &Form, lifter: &mut Lifter) -> Option<()> {
         // Each bit from the bits of the destination and the two sources
         // at its place, by the table in the immediate.
         Vpternlogd | Vpternlogq => {
-            let (a, b, c) = (form.old()?, form.read(1)?, form.read(2)?);
-            let values = a
+            let bits = if mnemonic == Vpternlogd { 32 } else { 64 };
+            let old = form.old()?;
+            let (b, c) = form.lane_sources(lifter, bits)?;
+            let values = old
                 .iter()
                 .zip(&b)
                 .zip(&c)
                 .map(|((a, b), c)| ternary(ins.immediate8(), [a, b, c]))
                 .collect();
-            let bits = if mnemonic == Vpternlogd { 32 } else { 64 };
             form.write(lifter, values, bits)
         }
         // The first source's bytes as vectors over GF(2), each
@@ -211,7 +212,7 @@ fn relation(mnemonic: Mnemonic, immediate: u8) -> Option<(Relation, u32)> {
 fn compare(form: &Form, lifter: &mut Lifter, relation: Relation, bits: u32) -> Option<()> {
     let destination = mask_slot(form.ins.op0_register())?;
     let lanes = 64 / bits;
-    let (a, b) = form.sources()?;
+    let (a, b) = form.lane_sources(lifter, bits)?;
     let mut result = Expr::number(0);
     for (part, (x, y)) in a.into_iter().zip(b).enumerate() {
         let (x, y) = if relation.shared {

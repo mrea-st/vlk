@@ -84,8 +84,9 @@ struct Values {
     parts: FxHashMap<Place, Vec<Id>>,
     /// The registers that hold a value, with the width they are read at.
     names: FxHashMap<Id, Vec<(u16, u8)>>,
-    /// The first expression other than a register that computes a value.
-    computed: FxHashMap<Id, (Place, Expr)>,
+    /// The expressions other than registers that compute a value, by their statement and
+    /// their number in its parts, those of a block after those of the blocks before it.
+    computed: FxHashMap<Id, Vec<(Place, usize)>>,
 }
 
 /// The loads of the frame since its last change, which read the same each time.
@@ -158,17 +159,6 @@ impl Values {
         values
     }
 
-    /// The expression that computes `node`, or that extends it by its sign, as a signed load
-    /// does what it reads: the value of the expression, its place and itself.
-    fn computed(&self, node: Id) -> Option<(Id, &Place, &Expr)> {
-        let extended = || self.graph.find(Node::Signed(node, self.graph.bits(node)));
-        let find = |id: Id| {
-            let (place, expr) = self.computed.get(&id)?;
-            Some((id, place, expr))
-        };
-        find(node).or_else(|| find(extended()?))
-    }
-
     fn define(&mut self, value: u16, node: Id, definition: Definition) {
         self.of.insert(value, node);
         self.defined.insert(value, definition);
@@ -236,9 +226,7 @@ impl Values {
         };
         parts[at] = node;
         if !matches!(expr, Expr::Reg { .. } | Expr::Const(..)) {
-            self.computed
-                .entry(node)
-                .or_insert_with(|| (place, expr.clone()));
+            self.computed.entry(node).or_default().push((place, at));
         }
         node
     }
@@ -258,10 +246,10 @@ enum Dividend {
 enum Kept {
     /// What the value of the SSA form was when it was set.
     Value(u16, u8),
-    /// What an expression computes.
-    Node(Id),
-    /// The low part that an expression extends by its sign.
-    Extended(Id),
+    /// What an expression first computes at a statement.
+    Node(Id, Place),
+    /// The low part that an expression at a statement extends by its sign.
+    Extended(Id, Place),
 }
 
 /// What changes in a function.
@@ -315,9 +303,8 @@ impl<'a> Rewrite<'a> {
         let mut shared: FxHashMap<Id, bool> = FxHashMap::default();
         for (place, _, division) in &divisions {
             let alone = self
-                .values
-                .computed(division.dividend)
-                .is_some_and(|(_, computed, _)| computed == place);
+                .computed(division.dividend, *place)
+                .is_some_and(|(_, computed, _)| computed == *place);
             *shared.entry(division.dividend).or_default() |= !alone;
         }
         let mut edits = Edits::default();
@@ -423,20 +410,21 @@ impl<'a> Rewrite<'a> {
     fn dividend(&self, division: &Division, place: Place, shared: bool) -> Option<Dividend> {
         let node = division.dividend;
         let names = self.values.names.get(&node).map_or(&[][..], Vec::as_slice);
+        let mut names = names.iter().filter(|(value, _)| self.is_set(*value, place));
         if let Some((value, _)) = names
-            .iter()
+            .clone()
             .find(|(value, _)| self.available(*value, place))
         {
             return Some(Dividend::Register(self.ssa.register_of(*value)));
         }
-        if let Some((value, width)) = names.first() {
+        if let Some((value, width)) = names.next() {
             return Some(Dividend::Kept(Kept::Value(*value, *width)));
         }
-        let (computed, _, expr) = self.values.computed(node)?;
+        let (computed, at, expr) = self.computed(node, place)?;
         Some(if shared && computed == node {
-            Dividend::Kept(Kept::Node(node))
+            Dividend::Kept(Kept::Node(node, at))
         } else if shared {
-            Dividend::Kept(Kept::Extended(computed))
+            Dividend::Kept(Kept::Extended(computed, at))
         } else if computed == node || division.signed {
             Dividend::Computed(expr.clone())
         } else {
@@ -445,7 +433,47 @@ impl<'a> Rewrite<'a> {
         })
     }
 
-    /// Whether the value's register holds it where the statement at `place` starts.
+    /// The expression that computes `node` on every way to the statement at `place` or in it,
+    /// or that extends it by its sign, as a signed load does what it reads: the value of the
+    /// expression, its place and itself.
+    fn computed(&self, node: Id, place: Place) -> Option<(Id, Place, &'a Expr)> {
+        let graph = &self.values.graph;
+        let extended = || graph.find(Node::Signed(node, graph.bits(node)));
+        let find = |id: Id| {
+            let places = self.values.computed.get(&id)?;
+            let (at, part) = places.iter().find(|(at, _)| {
+                if at.0 == place.0 {
+                    at.1 <= place.1
+                } else {
+                    self.dominates(at.0, place.0)
+                }
+            })?;
+            let mut part = *part;
+            let operands = self.ir.blocks[at.0].stmts[at.1].operands();
+            let expr = operands
+                .into_iter()
+                .find_map(|operand| numbered(operand, &mut part))?;
+            Some((id, *at, expr))
+        };
+        find(node).or_else(|| find(extended()?))
+    }
+
+    fn dominates(&self, block: usize, other: usize) -> bool {
+        self.ssa.cfg.dominators().dominates(block, other)
+    }
+
+    /// Whether the value is set on every way to the statement at `place`.
+    fn is_set(&self, value: u16, place: Place) -> bool {
+        match self.values.defined.get(&value) {
+            Some(Definition::Start(block)) => self.dominates(*block, place.0),
+            Some(Definition::At(at)) if at.0 == place.0 => at.1 < place.1,
+            Some(Definition::At(at)) => self.dominates(at.0, place.0),
+            None => false,
+        }
+    }
+
+    /// Whether the register of a value set before the statement at `place` still holds it
+    /// where that starts.
     fn available(&self, value: u16, (block, position): Place) -> bool {
         let register = self.ssa.register_of(value);
         let written = self.writes.get(&register).copied().unwrap_or(0);
@@ -481,18 +509,20 @@ impl<'a> Rewrite<'a> {
                 };
                 (place, Expr::reg(self.ssa.register_of(value), width))
             }
-            Kept::Node(node) | Kept::Extended(node) => {
-                let (place, expr) = self.values.computed[&node].clone();
+            Kept::Node(node, place) | Kept::Extended(node, place) => {
+                let (_, _, expr) = self
+                    .computed(node, place)
+                    .expect("the statement that computes it");
                 let held = Expr::reg(temporary, width);
                 let held = match what {
-                    Kept::Extended(_) => Expr::SignExtend {
+                    Kept::Extended(..) => Expr::SignExtend {
                         value: Box::new(held),
                         width: width / 8,
                     },
                     _ => held,
                 };
                 edits.held.insert((place, node), held);
-                (place, expr)
+                (place, expr.clone())
             }
         };
         let copy = Stmt::assign(
@@ -504,6 +534,18 @@ impl<'a> Rewrite<'a> {
         );
         edits.kept.push((place, copy));
     }
+}
+
+/// The part of `expr` with the number `part`, counted from `expr` itself, outermost first;
+/// where it has none, `part` is what is left to count.
+fn numbered<'e>(expr: &'e Expr, part: &mut usize) -> Option<&'e Expr> {
+    if *part == 0 {
+        return Some(expr);
+    }
+    *part -= 1;
+    children(expr)
+        .into_iter()
+        .find_map(|child| numbered(child, part))
 }
 
 fn size(expr: &Expr) -> usize {

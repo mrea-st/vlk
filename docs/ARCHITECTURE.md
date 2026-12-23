@@ -166,7 +166,10 @@ instruction set, such as where functions start in code without symbols, is in
   and raw code. Each of the 32 condition register bits is a separate register, so the record forms,
   compares and condition register logic are lifted bit by bit; `mfcr` followed by a mask of single
   bits becomes a read of those bits. A float register holds a double, and single-precision
-  operations round to single. Calls follow the System V ABI: integers in `r3` to `r10`, floats in
+  operations round to single. A store of a single (`stfs` and its other forms) is taken to store a
+  value already rounded, as compilers have it: a double that is no single is printed rounded to
+  nearest, where the processor drops the bits that do not fit.
+  Calls follow the System V ABI: integers in `r3` to `r10`, floats in
   `f1` to `f8`, further arguments on the stack from 8 bytes above the stack pointer, and 64-bit
   integers in an aligned pair of registers, high word first. The stack frame link and the save of
   the link register are left out. In position-independent code, the global offset table address that

@@ -1,14 +1,11 @@
 use super::*;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, RegRef, Stmt};
 use vlk_types::types::{Access, Convention, Param, Structure};
 
 const FIRST: u16 = VARIABLE_BASE;
 const SECOND: u16 = VARIABLE_BASE + 1;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 fn store(index: u16, width: u8) -> Stmt {
     Stmt::store(Expr::reg(index, 64), Expr::number(7), width)

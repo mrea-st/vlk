@@ -21,6 +21,13 @@ pub(super) trait Machine {
     /// Appends the instruction's statements and reports whether it ends the block.
     fn step(&mut self, instruction: &Self::Instruction, pc: u64) -> bool;
     fn out(&mut self) -> &mut Emitter;
+    /// The bytes of stack arguments a return instruction takes off.
+    fn released(&self, _: &Self::Instruction) -> Option<u16> {
+        None
+    }
+    fn is_breakpoint(&self, _: &Self::Instruction) -> bool {
+        false
+    }
     fn origin(&self, _: &Self::Instruction, pc: u64) -> u64 {
         pc
     }

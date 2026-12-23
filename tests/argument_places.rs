@@ -915,13 +915,10 @@ fn check(
         &ir,
         &eval::Setup {
             seed: 1,
-            convention: eval::Convention {
-                arguments: &[],
-                clobbered: &[],
-            },
             registers: &registers,
             memory: &words(target, &state.memory),
             step_limit: 100_000,
+            ..Default::default()
         },
     )?;
     for (index, (place, bytes)) in places.arguments.iter().zip(&values).enumerate() {

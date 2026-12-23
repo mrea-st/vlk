@@ -42,7 +42,6 @@ impl Output {
     /// The function without what stands before it.
     pub(super) fn text(&self) -> String {
         [
-            &self.comments,
             &self.attribute,
             &self.heading,
             &self.declarations,

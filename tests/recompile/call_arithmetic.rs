@@ -6,15 +6,7 @@ use vlk::types::Registers;
 fn call_results_stay_before_memory_and_conditional_reads() {
     let result = Expr::reg(VARIABLE_BASE, 64);
     for value in [
-        Expr::bin(
-            BinOp::Add,
-            result.clone(),
-            Expr::Load {
-                addr: Box::new(Expr::reg(7, 64)),
-                width: 8,
-                signed: false,
-            },
-        ),
+        Expr::bin(BinOp::Add, result.clone(), Expr::load(Expr::reg(7, 64), 8)),
         Expr::bin(
             BinOp::Add,
             result.clone(),
@@ -39,10 +31,7 @@ fn call_results_stay_before_memory_and_conditional_reads() {
                     Some(vec![]),
                     vec![CallOutput {
                         register: 0,
-                        dest: RegRef {
-                            index: VARIABLE_BASE,
-                            width: 64,
-                        },
+                        dest: RegRef::new(VARIABLE_BASE, 64),
                     }],
                     Some(Registers::from_low(1)),
                 ),
@@ -70,14 +59,10 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
     let mut candidates = Vec::new();
     for bytes in [1, 2] {
         for signed in [false, true] {
-            let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-16i64) as u64));
+            let slot = slot(-16);
             let mut ir = synthetic_ir(
                 &format!("spill_{bytes}_{signed}"),
-                vec![Param {
-                    index: 7,
-                    name: "value".into(),
-                    ty: CType::int(bytes, signed),
-                }],
+                vec![Param::new(7, "value", CType::int(bytes, signed))],
                 CType::U64,
                 vec![
                     Stmt::store(slot.clone(), Expr::reg(7, 64), bytes),
@@ -109,14 +94,10 @@ fn printed_small_parameter_spills_reuse_the_parameter() {
 fn printed_small_spill_with_overlapping_store_keeps_its_bytes() {
     let mut candidates = Vec::new();
     for (case, offset) in [-16i64, -1].into_iter().enumerate() {
-        let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
+        let slot = slot(offset);
         let ir = synthetic_ir(
             &format!("overlapping_small_spill_{case}"),
-            vec![Param {
-                index: 7,
-                name: "value".into(),
-                ty: CType::int(2, false),
-            }],
+            vec![Param::new(7, "value", CType::int(2, false))],
             CType::U64,
             vec![
                 Stmt::store(slot.clone(), Expr::reg(7, 64), 2),
@@ -129,11 +110,7 @@ fn printed_small_spill_with_overlapping_store_keeps_its_bytes() {
                     Expr::number(0x56),
                     1,
                 ),
-                Stmt::ret(Expr::Load {
-                    addr: Box::new(slot),
-                    width: 2,
-                    signed: false,
-                }),
+                Stmt::ret(Expr::load(slot, 2)),
             ],
         );
         let candidate = printed_candidate(
@@ -171,11 +148,7 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
             let name = format!("{suffix}_{width}");
             let ir = synthetic_ir(
                 &name,
-                vec![Param {
-                    index: 7,
-                    name: "x".into(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "x", CType::U64)],
                 CType::U64,
                 vec![
                     call(
@@ -184,10 +157,7 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
                         Some(vec![Expr::reg(7, 64)]),
                         vec![CallOutput {
                             register: 0,
-                            dest: RegRef {
-                                index: VARIABLE_BASE,
-                                width,
-                            },
+                            dest: RegRef::new(VARIABLE_BASE, width),
                         }],
                         Some(Registers::from_low(1)),
                     ),
@@ -244,29 +214,18 @@ fn printed_single_use_call_arithmetic_keeps_width_and_effects() {
 
 #[test]
 fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
-    let frame = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
+    let frame = slot(-8);
     let mut ir = synthetic_ir(
         "read_before_store",
-        vec![Param {
-            index: 7,
-            name: "input".into(),
-            ty: CType::U32,
-        }],
+        vec![Param::new(7, "input", CType::U32)],
         CType::U32,
         vec![
             Stmt::store(frame.clone(), Expr::reg(7, 32), 4),
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 32,
-                },
+                RegRef::new(VARIABLE_BASE, 32),
                 Expr::bin(
                     BinOp::And,
-                    Expr::Load {
-                        addr: Box::new(frame.clone()),
-                        width: 4,
-                        signed: false,
-                    },
+                    Expr::load(frame.clone(), 4),
                     Expr::number(0x4c40ecca),
                 ),
             ),
@@ -275,7 +234,7 @@ fn printed_frame_reads_stay_before_stores_that_change_their_bytes() {
         ],
     );
     let original = ir.clone();
-    vlk::passes::copies::copy_propagate(&mut ir);
+    ir = common::optimized(ir);
     let mut candidate = printed_candidate(
         ir,
         [0, 1, 2, 0x4c40ecca, u32::MAX]

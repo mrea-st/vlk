@@ -9,14 +9,10 @@ fn printed_segment_bases_preserve_controlled_state() {
             Expr::number(amount as u64),
         )
     };
-    let load = |addr| Expr::Load {
-        addr: Box::new(addr),
-        width: 8,
-        signed: false,
-    };
+    let load = |addr| Expr::load(addr, 8);
     let value_bits = |trial| 0xfedc_ba98_7654_3210 ^ trial;
     let mut candidates = Vec::new();
-    for (case, name) in [
+    for name in [
         "segment_fs_zero",
         "segment_fs_positive",
         "segment_fs_negative",
@@ -29,44 +25,29 @@ fn printed_segment_bases_preserve_controlled_state() {
         "segment_parameter_collision",
         "vlk_x86_fs_base",
         "segment_reserved_names",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let mut params = Vec::new();
         let mut stmts = Vec::new();
-        let value = match case {
-            0 => load(Expr::reg(16, 64)),
-            1 | 10 => load(offset(16, 8)),
-            2 => load(offset(16, -8)),
-            3 => load(Expr::reg(17, 64)),
-            4 => Expr::bin(BinOp::Xor, load(offset(16, 8)), load(offset(17, 8))),
-            5 => {
+        let value = match name {
+            "segment_fs_zero" => load(Expr::reg(16, 64)),
+            "segment_fs_positive" | "vlk_x86_fs_base" => load(offset(16, 8)),
+            "segment_fs_negative" => load(offset(16, -8)),
+            "segment_gs_zero" => load(Expr::reg(17, 64)),
+            "segment_distinct" => Expr::bin(BinOp::Xor, load(offset(16, 8)), load(offset(17, 8))),
+            "segment_store_alias" => {
                 params.extend([
-                    Param {
-                        index: 7,
-                        name: "alias".to_owned(),
-                        ty: CType::pointer_to(CType::U64),
-                    },
-                    Param {
-                        index: 6,
-                        name: "value".to_owned(),
-                        ty: CType::U64,
-                    },
+                    Param::new(7, "alias", CType::pointer_to(CType::U64)),
+                    Param::new(6, "value", CType::U64),
                 ]);
                 stmts.push(Stmt::store(offset(16, -8), Expr::reg(6, 64), 8));
                 load(Expr::reg(7, 64))
             }
-            6 => {
-                params.push(Param {
-                    index: 7,
-                    name: "value".to_owned(),
-                    ty: CType::U64,
-                });
+            "segment_partial_store" => {
+                params.push(Param::new(7, "value", CType::U64));
                 stmts.push(Stmt::store(offset(17, -6), Expr::reg(7, 64), 2));
                 load(offset(17, -8))
             }
-            7 => Expr::choice(
+            "segment_nested" => Expr::choice(
                 Cond::Eq,
                 load(Expr::bin(
                     BinOp::Sub,
@@ -77,21 +58,13 @@ fn printed_segment_bases_preserve_controlled_state() {
                 Expr::number(1),
                 Expr::number(0),
             ),
-            8 => Expr::bin(BinOp::Add, Expr::reg(16, 32), Expr::number(1)),
-            9 => {
-                params.push(Param {
-                    index: 7,
-                    name: "fs_base".to_owned(),
-                    ty: CType::U64,
-                });
+            "segment_narrow_base" => Expr::bin(BinOp::Add, Expr::reg(16, 32), Expr::number(1)),
+            "segment_parameter_collision" => {
+                params.push(Param::new(7, "fs_base", CType::U64));
                 Expr::bin(BinOp::Xor, Expr::reg(7, 64), load(offset(16, 8)))
             }
-            11 => {
-                params.push(Param {
-                    index: 16,
-                    name: "target_base".to_owned(),
-                    ty: CType::U64,
-                });
+            "segment_reserved_names" => {
+                params.push(Param::new(16, "target_base", CType::U64));
                 Expr::bin(BinOp::Xor, Expr::reg(16, 64), load(offset(17, 8)))
             }
             _ => unreachable!(),
@@ -99,18 +72,18 @@ fn printed_segment_bases_preserve_controlled_state() {
         stmts.push(Stmt::ret(value));
         let ir = synthetic_ir(name, params, CType::U64, stmts);
         let inputs = (0..trials::TRIALS)
-            .map(|trial| match case {
-                5 => vec![
+            .map(|trial| match name {
+                "segment_store_alias" => vec![
                     REGION + 0x1000 + (trial % 2) * 0x1000 - 8,
                     value_bits(trial),
                 ],
-                6 | 9 => vec![value_bits(trial)],
-                11 => vec![REGION + 0x9000 + trial],
+                "segment_partial_store" | "segment_parameter_collision" => vec![value_bits(trial)],
+                "segment_reserved_names" => vec![REGION + 0x9000 + trial],
                 _ => Vec::new(),
             })
             .collect();
         let mut candidate = printed_candidate(ir, inputs);
-        if case == 11 {
+        if name == "segment_reserved_names" {
             let symbols = vlk::render::Symbols {
                 functions: [
                     (0x1110, "vlk_x86_fs_base".to_owned()),
@@ -130,10 +103,10 @@ fn printed_segment_bases_preserve_controlled_state() {
             "{}",
             candidate.code
         );
-        if case == 4 {
+        if name == "segment_distinct" {
             assert_eq!(candidate.segment_bases.len(), 2);
         }
-        if case == 10 {
+        if name == "vlk_x86_fs_base" {
             assert!(
                 candidate
                     .segment_bases
@@ -141,7 +114,7 @@ fn printed_segment_bases_preserve_controlled_state() {
                     .all(|read| read.provider != name)
             );
         }
-        if case == 11 {
+        if name == "segment_reserved_names" {
             assert_eq!(candidate.segment_bases.len(), 1);
             assert_eq!(candidate.segment_bases[0].segment, SegmentBase::Gs);
             assert_ne!(candidate.segment_bases[0].provider, "vlk_x86_gs_base");
@@ -161,25 +134,31 @@ fn printed_segment_bases_preserve_controlled_state() {
         candidates,
     };
     assert_eq!(fixture.candidates.len(), 12);
-    for (case, candidate) in fixture.candidates.iter().enumerate() {
+    for candidate in &fixture.candidates {
         for trial in 0..trials::TRIALS {
             let context = trial % 2;
             let fs = REGION + 0x1000 + context * 0x1000;
-            let expected = match case {
-                0 => REGION + 0x6000 + context * 0x1000,
-                1 | 10 => segment_word(trial, context, 2),
-                2 => segment_word(trial, context, 1),
-                3 => segment_word(trial, context, 3),
-                4 => segment_word(trial, context, 2) ^ segment_word(trial, context, 5),
-                5 => value_bits(trial),
-                6 => {
+            let expected = match candidate.label.as_str() {
+                "segment_fs_zero" => REGION + 0x6000 + context * 0x1000,
+                "segment_fs_positive" | "vlk_x86_fs_base" => segment_word(trial, context, 2),
+                "segment_fs_negative" => segment_word(trial, context, 1),
+                "segment_gs_zero" => segment_word(trial, context, 3),
+                "segment_distinct" => {
+                    segment_word(trial, context, 2) ^ segment_word(trial, context, 5)
+                }
+                "segment_store_alias" => value_bits(trial),
+                "segment_partial_store" => {
                     (segment_word(trial, context, 4) & !(0xffff << 16))
                         | ((value_bits(trial) & 0xffff) << 16)
                 }
-                7 => u64::from(context == 0),
-                8 => (fs & 0xffff_ffff) + 1,
-                9 => value_bits(trial) ^ segment_word(trial, context, 2),
-                11 => (REGION + 0x9000 + trial) ^ segment_word(trial, context, 5),
+                "segment_nested" => u64::from(context == 0),
+                "segment_narrow_base" => (fs & 0xffff_ffff) + 1,
+                "segment_parameter_collision" => {
+                    value_bits(trial) ^ segment_word(trial, context, 2)
+                }
+                "segment_reserved_names" => {
+                    (REGION + 0x9000 + trial) ^ segment_word(trial, context, 5)
+                }
                 _ => unreachable!(),
             };
             let outcome = interpret(
@@ -256,11 +235,7 @@ fn segment_dependencies_reject_missing_state() {
 #[test]
 fn segment_fixture_overlays_preserve_region_boundaries() {
     let address = REGION + REGION_SIZE - 4;
-    let load = |addr, width| Expr::Load {
-        addr: Box::new(Expr::number(addr)),
-        width,
-        signed: false,
-    };
+    let load = |addr, width| Expr::load(Expr::number(addr), width);
     let value = Expr::bin(
         BinOp::Xor,
         Expr::bin(
@@ -343,14 +318,7 @@ fn segment_state_checks_ignore_void_returns_but_preserve_effects() {
                 Vec::new(),
                 CType::Void,
                 vec![
-                    Stmt {
-                        at: None,
-                        kind: StmtKind::Store {
-                            addr: Expr::number(address),
-                            width: 8,
-                            value,
-                        },
-                    },
+                    Stmt::store(Expr::number(address), value, 8),
                     Stmt::ret(returned),
                 ],
             ),

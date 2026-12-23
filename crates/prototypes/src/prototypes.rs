@@ -112,21 +112,24 @@ impl Prototype {
         self.params.iter().filter(|ty| ty.is_sse_float()).count()
     }
 
-    /// The types of the integer and pointer arguments, in the order the
-    /// argument registers take them. What a register holds for a `va_list`
-    /// is an address, whatever the ABI makes of the type.
-    pub fn integer_params(&self) -> impl Iterator<Item = &CType> {
+    /// The types of the arguments as a call passes them. What it passes for a
+    /// `va_list` is an address, whatever the ABI makes of the type.
+    pub fn passed_params(&self) -> impl Iterator<Item = &CType> {
         static ADDRESS: LazyLock<CType> = LazyLock::new(|| CType::pointer_to(CType::Void));
         self.params
             .iter()
-            .filter(|ty| !ty.is_sse_float())
             .map(|ty| if is_list(ty) { &*ADDRESS } else { ty })
     }
 
-    /// The integer arguments it takes as pointers, one bit for each.
+    /// Those of the integer and pointer arguments.
+    pub fn integer_params(&self) -> impl Iterator<Item = &CType> {
+        self.passed_params().filter(|ty| !ty.is_sse_float())
+    }
+
+    /// The arguments it takes as pointers, one bit for each.
     #[must_use]
     pub fn pointers(&self) -> u32 {
-        self.integer_params()
+        self.passed_params()
             .enumerate()
             .take(32)
             .filter(|(_, ty)| ty.is_pointer())

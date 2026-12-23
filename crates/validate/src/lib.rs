@@ -459,20 +459,11 @@ fn same_blocks(before: &[vlk_ir::ir::Block], after: &[vlk_ir::ir::Block]) -> boo
             .all(|(before, after)| before.start == after.start && before.stmts == after.stmts)
 }
 
-/// `ir` with each `va_start` and `va_arg` in the statements it stands for,
-/// when it has one.
+/// `ir` with each operation on an argument list in the statements it stands for, when it
+/// has one.
 fn plain(ir: &FunctionIr) -> Option<FunctionIr> {
     let mut stmts = ir.blocks.iter().flat_map(|block| &block.stmts);
-    if !stmts.any(|stmt| {
-        matches!(
-            &stmt.kind,
-            vlk_ir::ir::StmtKind::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::VaStart(_)
-                    | vlk_ir::ir::MachineInstruction::VaArg(_),
-                ..
-            }
-        )
-    }) {
+    if !stmts.any(|stmt| vlk_ir::ir::va_list::expansion(stmt, ir.big_endian).is_some()) {
         return None;
     }
     let mut plain = ir.clone();
@@ -700,7 +691,7 @@ fn whole(
         } else if vlk_arch::arch::pointer_bytes(function.isa) == 8
             && function.landing_pads.is_empty()
         {
-            vlk_ir::ir::memory::stack_offsets(blocks, sp, &[])
+            product::frame::stack_offsets(blocks, sp, &[])
         } else {
             None
         }
@@ -718,7 +709,7 @@ fn whole(
         (&ir.blocks, &ir.landing_pads),
     ]
     .map(|(blocks, landing_pads)| {
-        vlk_ir::ir::memory::stack_offsets(blocks, sp, landing_pads)
+        product::frame::stack_offsets(blocks, sp, landing_pads)
             .map(|offsets| {
                 offsets
                     .iter()
@@ -729,11 +720,11 @@ fn whole(
     });
     let narrow = vlk_arch::arch::pointer_bytes(ir.isa) == 4;
     let frame_addresses =
-        [before, &ir.blocks].map(|blocks| vlk_ir::ir::memory::frame_addresses(blocks, sp, narrow));
+        [before, &ir.blocks].map(|blocks| product::frame::frame_addresses(blocks, sp, narrow));
     let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
     let frame_disputed = private_frame.is_none()
         && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
-            || vlk_ir::ir::memory::frame_kept(before, sp, narrow));
+            || product::frame::frame_kept(before, sp, narrow));
     // A parameter's index says which registers it enters in, so both sides
     // read one meaning of it.
     let parameters: BTreeSet<u16> = meaning

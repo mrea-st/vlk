@@ -15,6 +15,7 @@ mod frame_registers;
 pub(crate) mod function;
 mod globals;
 mod go_values;
+mod helpers;
 mod initializers;
 mod int;
 mod interface;
@@ -55,13 +56,13 @@ pub use function::render_with_symbols;
 pub use function::{element_size, structure_definition};
 pub use function::{render, render_with_dependencies};
 use names::{vacant_name, variable_name};
-pub use prelude::project_section;
 pub use prelude::{Prelude, combine, combine_owned};
 use stmt::render_stmt;
 use stmt::{argument, conformed, narrow_write, returned};
 pub use symbols::FunctionSymbols;
 pub use symbols::Symbols;
 pub use symbols::callee_names;
+pub use unit::{Unit, join};
 
 /// An x86 segment base supplied by the target execution context.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -84,8 +85,6 @@ pub struct Rendered {
     pub segment_bases: Vec<SegmentBaseRead>,
     /// Memory and string effects replaced by standard function calls.
     pub inline_functions: Vec<InlineFunction>,
-    /// The calls, by address, whose comments are in `code`.
-    commented: Vec<u64>,
 }
 
 /// One recovered memory operation in the selected C body.
@@ -106,7 +105,6 @@ use crate::render::expr::render_value;
 use crate::render::locals::Locals;
 #[cfg(test)]
 use crate::render::locals::stack_locals;
-use crate::render::naming::member_access;
 use crate::render::structure::{Node, structure_best};
 use vlk_analysis::analysis::refs::Reference;
 use vlk_analysis::analysis::widths::registers_read_narrow;
@@ -146,7 +144,9 @@ pub fn project_locals(
     let frames = displacements(ir);
     let roles = naming::roles::infer(ir, &Symbols::default());
     let layout = vlk_analysis::passes::frame_objects::layout(ir, frames, &|_| None);
-    let locals = locals::stack_locals_with_roles(ir, &layout, &types, &Symbols::default(), &roles);
+    let symbols = Symbols::default();
+    let mut names = naming::roles::reserved(ir, &symbols);
+    let locals = locals::stack_locals_with_roles(ir, &layout, &types, &symbols, &roles, &mut names);
     let mut seen = rustc_hash::FxHashSet::default();
     locals
         .declarations

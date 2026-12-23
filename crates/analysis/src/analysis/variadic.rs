@@ -180,7 +180,11 @@ fn sysv_saves(ir: &FunctionIr) -> Option<RegisterSaves> {
             .iter()
             .filter(|(block, _)| *block == float_saves_block)
             .count()
-            != ir.blocks[float_saves_block].stmts.len()
+            != ir.blocks[float_saves_block]
+                .stmts
+                .iter()
+                .filter(|stmt| !crate::passes::va_list::is_kept(stmt))
+                .count()
     {
         return None;
     }
@@ -521,13 +525,12 @@ pub(crate) fn further_arguments(
     if !(on_stack || apple.is_some() || blocks.iter().take(entry).any(stores_last)) {
         return Further::default();
     }
-    let mut ir = FunctionIr::single_block(isa, Vec::new());
-    ir.convention = convention;
-    ir.blocks = blocks.to_vec();
+    let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
     ir.landing_pads = landing_pads.to_vec();
-    ir.keeps_further_arguments = true;
+    crate::passes::va_list::keep(&mut ir);
     crate::passes::frame_slots::settle(&mut ir);
     if on_stack {
+        crate::passes::va_list::release(&mut ir);
         return Further::past(stack_arguments_from(&ir));
     }
     // A register written after its save is another value.
@@ -535,6 +538,7 @@ pub(crate) fn further_arguments(
     crate::ssa::split_variables(&mut ir, &split);
     let sp = vlk_arch::arch::stack_pointer(isa);
     ir = crate::passes::va_list::with_frame_addresses(&ir, sp);
+    crate::passes::va_list::release(&mut ir);
     if let Some(read) = apple {
         // The frame record is the first thing below the arguments. The frame
         // no longer holds it once it is settled.
@@ -944,29 +948,6 @@ pub(crate) fn mark_variadic(ir: &mut FunctionIr) {
     ir.params.retain(|param| !unnamed(&param.index));
     ir.accesses.retain(|access| !unnamed(&access.register));
     ir.variadic = true;
-}
-
-pub fn drop_register_saves(ir: &mut FunctionIr) {
-    crate::passes::checked(
-        "analysis::variadic::drop_register_saves",
-        ir,
-        drop_register_saves_unchecked,
-    );
-}
-
-fn drop_register_saves_unchecked(ir: &mut FunctionIr) {
-    if !ir.variadic {
-        return;
-    }
-    let Some(saves) = register_saves(ir) else {
-        return;
-    };
-    for (block, position) in saves.stores.iter().rev() {
-        ir.blocks[*block].stmts.remove(*position);
-    }
-    if saves.guard {
-        ir.blocks[0].stmts.pop();
-    }
 }
 
 #[cfg(test)]

@@ -601,6 +601,32 @@ fn an_undeclared_function_returns_both_words_its_callers_read() {
     }
 }
 
+/// A linker leaves a call of an undefined weak function pointing at itself or
+/// at zero, neither of which is a function. A linker's thunk hands on what
+/// such a call returns.
+#[test]
+fn a_call_left_unresolved_returns_both_words_its_caller_reads() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (file, functions) in [
+        ("riscv32/divmod_a64.O2.elf", &["lmod10"][..]),
+        (
+            "powerpc/divmod_a64.O2.elf",
+            &["lmod3", "__LongThunk___moddi3"][..],
+        ),
+    ] {
+        let mut binary = vlk::service::Binary::open(&fixtures.join(file)).expect("a fixture");
+        for name in functions {
+            let code = printed(&mut binary, name);
+            assert!(
+                !code.contains("also returned by the call"),
+                "{file}\n{code}"
+            );
+            assert!(code.contains("\nuint64_t "), "{file}\n{code}");
+            assert!(!code.contains("int32_t"), "{file}\n{code}");
+        }
+    }
+}
+
 /// Windows x64 gives each argument the register of its position, of either kind.
 #[test]
 fn calls_on_windows_pass_floats_in_the_registers_of_their_positions() {
@@ -661,13 +687,7 @@ fn a_bool_parameter_is_read_without_a_mask() {
         let right = code.contains("pick(b)");
         outcomes.push((target.to_owned(), if right { Ok(()) } else { Err(code) }));
     }
-    common::only_known_gaps(
-        &[(
-            "i386-linux-gnu",
-            "the parameter is copied from the stack to a local before it is passed",
-        )],
-        &outcomes,
-    );
+    common::only_known_gaps(&[], &outcomes);
 }
 
 /// A function that only hands its argument on to an undeclared import shows none of its
@@ -908,8 +928,8 @@ fn a_word_returned_as_it_came_in_is_a_word() {
     ] {
         let mut binary = common::fixture(format!("metrics/{file}"));
         let code = binary.decompile(address, None).unwrap();
-        assert!(code.contains("int32_t sub_"), "{file}:\n{code}");
-        assert!(!code.contains("int64_t sub_"), "{file}:\n{code}");
+        let definition = format!("\nint32_t sub_{address:x}(uint32_t ");
+        assert!(code.contains(&definition), "{file}:\n{code}");
     }
     let source = |tested: &str, read: &str| {
         format!(
@@ -932,6 +952,25 @@ fn a_word_returned_as_it_came_in_is_a_word() {
             code.contains("int32_t f("),
             word,
             "{tested} {read}:\n{code}"
+        );
+    }
+}
+
+/// A library function's arguments are passed in the order it declares them, whichever
+/// registers hold them.
+#[test]
+fn a_library_call_passes_a_float_before_an_integer() {
+    for (target, options) in TARGETS {
+        let mut flags = vec!["-ffp-contract=off", "-fno-builtin"];
+        flags.extend(options);
+        crate::pairs32::printed_functions_run(
+            "float-before-integer",
+            target,
+            &flags,
+            "double ldexp(double, int);\n\
+             double grow(int k, double x) { return ldexp(x * 3, k + 5) + 1; }\n",
+            &["grow"],
+            "grow(-3, 1.5) == 19.0 && grow(1, -0.5) == -95.0",
         );
     }
 }

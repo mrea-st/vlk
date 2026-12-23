@@ -7,6 +7,7 @@ use crate::common;
 
 use common::printed;
 use std::collections::BTreeSet;
+use vlk::service::Binary;
 
 struct Target {
     directory: &'static str,
@@ -153,7 +154,14 @@ fn object_files_are_relocated() {
             continue;
         }
         let linked = common::fixture(format!("{directory}/memory.O2.nodebug.elf"));
-        assert_eq!(binary.functions().len(), linked.functions().len());
+        // The stubs an object's calls of other files go through are not its own.
+        let own = |binary: &Binary| {
+            let functions = binary.image().functions.values();
+            functions
+                .filter(|function| !function.is_import_stub())
+                .count()
+        };
+        assert_eq!(own(&binary), own(&linked), "{directory}");
         for function in binary.functions() {
             let code = binary
                 .decompile(function.addr, None)

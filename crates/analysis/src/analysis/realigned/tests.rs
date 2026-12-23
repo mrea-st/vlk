@@ -1,5 +1,5 @@
 use super::*;
-use vlk_ir::ir::RegRef;
+use crate::testing::assign;
 
 const EAX: u16 = 0;
 const ESP: u16 = 4;
@@ -15,10 +15,6 @@ fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
 
 fn at(base: u16, offset: i64) -> Expr {
     bin(BinOp::Add, reg(base), Expr::number(offset as u64))
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {

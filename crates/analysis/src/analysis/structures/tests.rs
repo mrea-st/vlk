@@ -1,10 +1,15 @@
 mod members;
 mod typed;
 
-use super::recover;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::{CType, Param};
+
+fn recover(ir: &mut FunctionIr) {
+    let prefix = vlk_types::types::structure_prefix(ir.name.as_deref(), ir.addr);
+    super::recover(ir, &prefix);
+}
 
 fn store(offset: u64, width: u8) -> Stmt {
     Stmt::store(
@@ -20,10 +25,6 @@ fn load(addr: Expr, width: u8, signed: bool) -> Expr {
         width,
         signed,
     }
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn element(base: Expr, index: Expr, scale: u64, offset: u64) -> Expr {

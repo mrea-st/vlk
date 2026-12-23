@@ -15,11 +15,7 @@ fn printed_bit_counts_define_zero_and_truncate_the_input() {
         ] {
             let ir = synthetic_ir(
                 &format!("count_{operation:?}"),
-                vec![Param {
-                    index: 7,
-                    name: "value".to_owned(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "value", CType::U64)],
                 CType::U64,
                 vec![Stmt::ret(Expr::Apply {
                     op: operation,

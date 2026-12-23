@@ -1,15 +1,7 @@
 //! Values of vector registers held as 64-bit halves and computed lane by lane.
 
+use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation};
-
-/// The low `bits` bits set.
-pub(super) fn ones(bits: u64) -> u64 {
-    if bits >= 64 {
-        u64::MAX
-    } else {
-        (1 << bits) - 1
-    }
-}
 
 pub(super) fn replicated(lane: u64, bits: u8) -> u64 {
     (0..64 / u32::from(bits)).fold(0, |out, index| out | lane << (index * u32::from(bits)))
@@ -19,7 +11,7 @@ pub(super) fn replicate(value: Expr, bits: u8) -> Expr {
     if bits == 64 {
         return value;
     }
-    let lane = (1u64 << bits) - 1;
+    let lane = mask(u32::from(bits));
     let ones = replicated(1, bits);
     Expr::bin(
         BinOp::Mul,
@@ -102,7 +94,7 @@ pub(super) fn reverse_lanes(half: Expr, bits: u8, part: u8) -> Expr {
             let lane = Expr::bin(
                 BinOp::And,
                 Expr::bin(BinOp::Shr, half.clone(), Expr::number(bits * index)),
-                Expr::number(ones(bits)),
+                Expr::number(mask(bits as u32)),
             );
             Expr::bin(BinOp::Shl, lane, Expr::number(bits * target))
         })

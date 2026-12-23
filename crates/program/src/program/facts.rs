@@ -70,6 +70,9 @@ pub struct Facts {
     #[serde(skip)]
     pub i386: I386,
     pub virtual_tables: VirtualTables,
+    /// The prefixes of structure names that several functions would share.
+    #[serde(skip)]
+    pub repeated_prefixes: OnceLock<FxHashSet<String>>,
 }
 
 impl Facts {

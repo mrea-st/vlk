@@ -19,14 +19,14 @@ use crate::emulation::{HEAP_SIZE, Memory, Options, Report, invalid};
 use vlk_analysis::ssa::ranges::Fact;
 use vlk_base::error::Result;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, CallOutput, Expr, RegRef, Stmt, StmtKind, Trap};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 use vlk_prototypes::prototypes::syscalls;
 use vlk_types::types::{CallKind, Convention};
 
-use super::Machine;
 use super::code::Code;
+use super::machine::Machine;
 
 /// The most code lifted at once. The step limit does not count lifting, so
 /// this bounds what one step can cost.
@@ -68,7 +68,7 @@ struct Runner<'a> {
     heap: Heap,
     network: Network,
     lifted: Lifted,
-    machine: Machine<'a>,
+    machine: Machine<Memory<'a>>,
     facts: FxHashMap<u16, Fact>,
     program: &'a Program,
     options: &'a Options,
@@ -77,6 +77,8 @@ struct Runner<'a> {
     instructions: u64,
     clock_offset: u64,
     address: u64,
+    /// Where the call that runs returns to; none where no instruction makes it.
+    next: Option<u64>,
     ends: FxHashSet<u64>,
     trace: Vec<String>,
     process: super::library::process::Process<u64>,
@@ -204,41 +206,16 @@ fn run_with_recovery(
         Some(word) => Some(word.value()?),
         None => None,
     };
-    let strict_memory = match unpack {
+    let memory = match unpack {
         Some(unpack) => Memory::for_unpack(image, tls_base, unpack.memory_limit),
         None => Memory::with_tls(image, tls_base),
-    };
-    let strict = match strict_memory {
-        Ok(memory) => memory,
-        Err(error) => return Err(invalid(error)),
-    };
-    let heap_base = strict.heap_base;
-    let Some(errno_address) = strict.tls_base.checked_add(crate::emulation::ERRNO) else {
+    }
+    .map_err(invalid)?;
+    let heap_base = memory.heap_base;
+    let Some(errno_address) = memory.tls_base.checked_add(crate::emulation::ERRNO) else {
         return Err(invalid("errno address overflows"));
     };
-    let convention = super::Convention {
-        arguments: &[],
-        clobbered: &[],
-    };
-    let mut machine = Machine {
-        strict_memory: Some(strict),
-        data: None,
-        faulted: false,
-        source: None,
-        isa: image.isa,
-        big_endian,
-        convention: &convention,
-        seed: 0,
-        registers: FxHashMap::default(),
-        memory: FxHashMap::default(),
-        undefined: FxHashSet::default(),
-        calls: Vec::new(),
-        blocks: &[],
-        block_indices_by_address: FxHashMap::default(),
-        result_extensions: &super::NO_EXTENSIONS,
-        undefined_read: std::cell::Cell::new(None),
-        touched: std::cell::RefCell::default(),
-    };
+    let mut machine = Machine::new(memory, image.isa, big_endian);
     let physical = physical_registers(image.isa);
     let stack = initialize_registers(&mut machine, image, options, &physical)?;
     let width = vlk_arch::arch::pointer_bytes(image.isa);
@@ -296,6 +273,7 @@ fn run_with_recovery(
         random: super::random::Random::default(),
         cxx: Rc::default(),
         return_cleanup: 0,
+        next: None,
         errno_address,
         resource_limits: FxHashMap::default(),
         locale: None,
@@ -320,12 +298,7 @@ fn run_with_recovery(
     }
     let before = runner.machine.memory.clone();
     if unpack.is_some() {
-        runner
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("execution uses mapped memory")
-            .clear_writes();
+        runner.machine.space.clear_writes();
     }
     if runner.recovery.is_some() {
         let sp = vlk_arch::arch::stack_pointer(image.isa);
@@ -353,7 +326,11 @@ fn run_with_recovery(
     Ok(runner.report(stopped, &before, stack, &physical))
 }
 
-fn reserved_heap_end(machine: &Machine<'_>, options: &Options, heap_base: u64) -> Result<u64> {
+fn reserved_heap_end(
+    machine: &Machine<Memory<'_>>,
+    options: &Options,
+    heap_base: u64,
+) -> Result<u64> {
     let mut heap_next = heap_base;
     for &address in machine.memory.keys() {
         if (heap_base..heap_base + HEAP_SIZE).contains(&address) {
@@ -401,7 +378,7 @@ fn process_files(image: &Image, options: &Options) -> BTreeMap<String, Vec<u8>> 
 }
 
 fn initialize_registers(
-    machine: &mut Machine<'_>,
+    machine: &mut Machine<Memory<'_>>,
     image: &Image,
     options: &Options,
     physical: &[u16],
@@ -419,10 +396,7 @@ fn initialize_registers(
     let width = vlk_arch::arch::pointer_bytes(image.isa);
     let stack = super::entry_stack(image.isa);
     machine.registers.insert(sp, stack);
-    let memory = machine
-        .strict_memory
-        .as_ref()
-        .expect("execution uses mapped memory");
+    let memory = &machine.space;
     let initial = match crate::emulation::tls::initial(image, memory, options.canary.as_ref()) {
         Ok(initial) => initial,
         Err(error) => return Err(invalid(error)),
@@ -451,7 +425,7 @@ fn initialize_registers(
 }
 
 fn initialize_arguments(
-    machine: &mut Machine<'_>,
+    machine: &mut Machine<Memory<'_>>,
     program: &Program,
     start: u64,
     options: &Options,
@@ -478,7 +452,7 @@ fn initialize_arguments(
     Ok(())
 }
 
-fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()> {
+fn initialize_memory(machine: &mut Machine<Memory<'_>>, options: &Options) -> Result<()> {
     let mut total = 0usize;
     for write in &options.memory {
         let address = write.address.value()?;
@@ -499,9 +473,7 @@ fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()>
             return Err(invalid("initial memory writes exceed 16 MiB"));
         }
         if !machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
+            .space
             .check(address, bytes.len() as u64, /* write */ true)
         {
             break;
@@ -510,14 +482,7 @@ fn initialize_memory(machine: &mut Machine<'_>, options: &Options) -> Result<()>
             machine.memory.insert(address + offset as u64, byte);
         }
     }
-    if let Some(error) = machine
-        .strict_memory
-        .as_ref()
-        .expect("strict memory")
-        .fault
-        .borrow_mut()
-        .take()
-    {
+    if let Some(error) = machine.space.fault.borrow_mut().take() {
         return Err(invalid(format!("initial state: {error}")));
     }
     Ok(())
@@ -539,10 +504,7 @@ impl Runner<'_> {
     }
 
     fn written(&self, address: u64) -> bool {
-        self.machine
-            .strict_memory
-            .as_ref()
-            .is_some_and(|memory| memory.was_written(address))
+        self.machine.space.was_written(address)
     }
 
     /// Whether `address` is in memory the program mapped while it ran: code
@@ -553,11 +515,7 @@ impl Runner<'_> {
             && !crate::unpack::mapped(self.program.image())
                 .iter()
                 .any(|section| section.vaddr <= address && address - section.vaddr < section.size)
-            && self
-                .machine
-                .strict_memory
-                .as_ref()
-                .is_some_and(|memory| !memory.in_heap(address))
+            && !self.machine.space.in_heap(address)
             && self.windows_mapped_program(address).is_none()
     }
 
@@ -600,14 +558,7 @@ impl Runner<'_> {
         stack: u64,
         physical: &[u16],
     ) -> (Report, Option<strings::Recovery>) {
-        let observed = self
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .observed_reads
-            .borrow()
-            .clone();
+        let observed = self.machine.space.observed_reads.borrow().clone();
         self.anti_analysis.extend(observed);
         let (mut reason, mut error) = match stopped {
             Stop::Return => ("return", None),
@@ -676,18 +627,8 @@ impl Runner<'_> {
                 value.map_or_else(|| "unknown".to_owned(), vlk_base::addr::format),
             );
         }
-        let memory = self
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .changes(before, &self.machine.memory);
-        let written_regions = self
-            .machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .written_regions();
+        let memory = self.machine.space.changes(before, &self.machine.memory);
+        let written_regions = self.machine.space.written_regions();
         let executed_addresses = self.executed_addresses.iter().copied().collect();
         let reads = match self.read_results() {
             Ok(reads) => reads,
@@ -759,7 +700,7 @@ impl Runner<'_> {
     }
 
     fn memory_error(&self) -> std::result::Result<(), Stop> {
-        let memory = self.machine.strict_memory.as_ref().expect("strict memory");
+        let memory = &self.machine.space;
         let access = memory.fault_access.borrow_mut().take();
         match memory.fault.borrow_mut().take() {
             Some(error) if self.windows.is_some() && access.is_some() => {
@@ -908,6 +849,7 @@ impl Runner<'_> {
                 {
                     self.instructions = self.instructions.saturating_add(1);
                     self.address = *address;
+                    self.next = None;
                     if let Some(stop) = self.unpack_stop(*address) {
                         return stop;
                     }
@@ -945,7 +887,7 @@ impl Runner<'_> {
                                 vlk_arch::arch::RETURN,
                                 vlk_arch::arch::pointer_bytes(self.program.image().isa) * 8,
                             );
-                            return match self.return_statement(&value, depth) {
+                            return match self.return_statement(&value, None, depth) {
                                 Err(stop) => stop,
                                 Ok(_) => unreachable!("a return statement stops execution"),
                             };
@@ -1030,7 +972,9 @@ impl Runner<'_> {
                     let fact = self.value_fact(value)?;
                     if self.recovery.is_none()
                         && !self.is_condition_bit(dest.index)
-                        && (fact.zeros | fact.ones) & super::mask(u32::from(dest.width)) == 0
+                        && (fact.zeros | fact.ones)
+                            & vlk_ir::ir::semantics::mask(u32::from(dest.width))
+                            == 0
                     {
                         return Err(Stop::Error("read of an undefined register".to_owned()));
                     }
@@ -1049,7 +993,7 @@ impl Runner<'_> {
                     let origin = self.origin(value);
                     self.recovery_store(address, *width, fact, origin)?;
                 } else {
-                    let mask = super::mask(u32::from(*width) * 8);
+                    let mask = vlk_ir::ir::semantics::mask(u32::from(*width) * 8);
                     match fact.singleton() {
                         Some(value) => self.machine.store(address, value, *width),
                         None if (fact.zeros | fact.ones) & mask == 0 => {
@@ -1091,15 +1035,19 @@ impl Runner<'_> {
                     None => return Err(Stop::Error("switch has no matching case".to_owned())),
                 }
             }
-            StmtKind::Ret { value, .. } => return self.return_statement(value, depth),
+            StmtKind::Ret { value, released } => {
+                return self.return_statement(value, *released, depth);
+            }
             StmtKind::Call(Call {
                 kind,
                 target,
                 through,
                 convention,
                 outputs,
+                next,
                 ..
             }) => {
+                self.next = *next;
                 self.call_statement(
                     *kind,
                     *target,
@@ -1114,12 +1062,9 @@ impl Runner<'_> {
                     "an exception return, which a process cannot run".to_owned(),
                 ));
             }
-            StmtKind::Trap(_) => {
-                if self.windows.is_some()
-                    && self
-                        .x86_instruction()
-                        .is_ok_and(|instruction| instruction.mnemonic() == iced_x86::Mnemonic::Int3)
-                {
+            StmtKind::Trap(trap) => {
+                let breakpoint = *trap == Trap::Breakpoint;
+                if self.windows.is_some() && breakpoint {
                     return Err(Stop::Exception(windows::seh::Exception {
                         code: 0x80000003,
                         access: None,
@@ -1127,12 +1072,9 @@ impl Runner<'_> {
                     }));
                 }
                 let handler = self.process.handler(5).copied();
-                let breakpoint = self.program.image().format == vlk_base::target::Format::Elf
-                    && self.program.image().isa == Isa::X86_64
-                    && self.x86_instruction().is_ok_and(|instruction| {
-                        instruction.mnemonic() == iced_x86::Mnemonic::Int3
-                    });
-                if let Some(handler) = handler.filter(|_| breakpoint) {
+                let signals = self.program.image().format == vlk_base::target::Format::Elf
+                    && self.program.image().isa == Isa::X86_64;
+                if let Some(handler) = handler.filter(|_| breakpoint && signals) {
                     let convention = vlk_analysis::lift::convention_of(self.program, handler);
                     let Some(&argument) = convention.arguments().first() else {
                         return Err(Stop::Error(
@@ -1168,46 +1110,6 @@ impl Runner<'_> {
                 return Err(Stop::Error(
                     "branch depends on unavailable flags".to_owned(),
                 ));
-            }
-            StmtKind::Machine {
-                instruction:
-                    vlk_ir::ir::MachineInstruction::Fence(_)
-                    | vlk_ir::ir::MachineInstruction::X86Fence { .. },
-                ..
-            } => {}
-            StmtKind::Machine {
-                instruction: vlk_ir::ir::MachineInstruction::Atomic { op, width, .. },
-                inputs,
-                outputs,
-                ..
-            } => {
-                self.atomic(*op, *width, inputs, outputs)?;
-            }
-            StmtKind::Machine {
-                instruction:
-                    instruction @ (vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
-                    | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits }),
-                inputs,
-                outputs,
-            } => {
-                let mut args = Vec::with_capacity(inputs.len());
-                for input in inputs {
-                    args.push(self.eval(input)?);
-                }
-                // The convention matters to parameters only.
-                let mut domain = self.domain(Convention::SysV, CallKind::Invoke);
-                let shape = (*lanes, *bits);
-                if matches!(
-                    instruction,
-                    vlk_ir::ir::MachineInstruction::StoreLanes { .. }
-                ) {
-                    super::lanes::store(&mut domain, shape, &args)?;
-                } else {
-                    let loaded = super::lanes::load(&mut domain, shape, &args)?;
-                    for (&dest, value) in outputs.iter().zip(loaded) {
-                        self.assign_fact(dest, Fact::constant(value));
-                    }
-                }
             }
             StmtKind::Machine {
                 instruction:
@@ -1270,34 +1172,19 @@ impl Runner<'_> {
                     "rdtsc".to_owned()
                 });
             }
-            StmtKind::Machine { .. } => {
-                return Err(Stop::Error(
-                    "instruction requires external machine state".to_owned(),
-                ));
+            StmtKind::Machine {
+                instruction,
+                inputs,
+                outputs,
+            } => {
+                if !self.access(instruction, inputs, outputs)? {
+                    return Err(Stop::Error(
+                        "instruction requires external machine state".to_owned(),
+                    ));
+                }
             }
         }
         Ok(None)
-    }
-
-    fn atomic(
-        &mut self,
-        op: vlk_ir::ir::AtomicOp,
-        width: u8,
-        inputs: &[Expr],
-        outputs: &[RegRef],
-    ) -> std::result::Result<(), Stop> {
-        let mut args = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let evaluated = self.eval(input)?;
-            args.push(evaluated);
-        }
-        // The convention matters to parameters only.
-        let mut domain = self.domain(Convention::SysV, CallKind::Invoke);
-        let held = super::atomics::execute(&mut domain, op, width, &args, outputs.len().max(1))?;
-        for (&dest, value) in outputs.iter().zip(held) {
-            self.assign_fact(dest, Fact::constant(value));
-        }
-        Ok(())
     }
 
     fn call_statement(
@@ -1429,26 +1316,18 @@ impl Runner<'_> {
     fn return_statement(
         &mut self,
         value: &Expr,
+        released: Option<u16>,
         depth: usize,
     ) -> std::result::Result<Option<u64>, Stop> {
         self.check_recovery_return(depth)?;
         let value = self.value_fact(value)?;
         if matches!(self.program.image().isa, Isa::X86_64 | Isa::I386) {
-            let instruction = self.x86_instruction()?;
             let width = vlk_arch::arch::pointer_bytes(self.program.image().isa);
             let sp = vlk_arch::arch::stack_pointer(self.program.image().isa);
             let address = self.eval(&Expr::reg(sp, width * 8))?;
             self.machine.load(address, width);
             self.memory_error()?;
-            let cleanup = if instruction.mnemonic() == iced_x86::Mnemonic::Ret {
-                if instruction.op_count() == 0 {
-                    0
-                } else {
-                    u64::from(instruction.immediate16())
-                }
-            } else {
-                self.return_cleanup
-            };
+            let cleanup = released.map_or(self.return_cleanup, u64::from);
             self.return_cleanup = cleanup;
             let Some(stack) = address
                 .checked_add(u64::from(width))
@@ -1749,8 +1628,7 @@ impl Runner<'_> {
             callee_sp,
         );
         if pushed != 0 {
-            let instruction = self.x86_instruction()?;
-            let next = instruction.next_ip();
+            let next = self.next.unwrap_or(self.address);
             self.machine.store(callee_sp, next, pushed as u8);
             self.recovery_control_store(callee_sp, pushed as u8);
         }
@@ -1780,7 +1658,7 @@ impl Runner<'_> {
             *register < vlk_ir::ir::TEMP_BASE
                 || *register == vlk_analysis::lift::execution::DIRECTION
         });
-        let caller = self.address;
+        let (caller, next) = (self.address, self.next);
         let temporary_origins: FxHashMap<_, _> =
             self.recovery
                 .as_ref()
@@ -1797,6 +1675,7 @@ impl Runner<'_> {
             return Err(stopped);
         }
         self.address = caller;
+        self.next = next;
         if let Some(recovery) = &mut self.recovery {
             recovery.depth = depth;
         }
@@ -1902,7 +1781,6 @@ pub(crate) fn code_range(
 mod tests {
     use super::{Machine, Memory, time_limit};
     use crate::emulation::Options;
-    use rustc_hash::{FxHashMap, FxHashSet};
     use std::time::{Duration, Instant};
 
     /// Code is lifted no further than the bytes a segment has in the file:
@@ -1955,30 +1833,9 @@ mod tests {
         assert!(limit <= Instant::now() + Duration::from_millis(10));
     }
 
-    fn machine(image: &vlk_loader::loader::Image) -> Machine<'_> {
-        const NOTHING: super::super::Convention<'static> = super::super::Convention {
-            arguments: &[],
-            clobbered: &[],
-        };
-        Machine {
-            strict_memory: Some(Memory::new(image).expect("free ranges for the stack and heap")),
-            data: None,
-            faulted: false,
-            source: None,
-            isa: image.isa,
-            big_endian: false,
-            convention: &NOTHING,
-            seed: 0,
-            registers: FxHashMap::default(),
-            memory: FxHashMap::default(),
-            undefined: FxHashSet::default(),
-            calls: Vec::new(),
-            blocks: &[],
-            block_indices_by_address: FxHashMap::default(),
-            result_extensions: &super::super::NO_EXTENSIONS,
-            undefined_read: std::cell::Cell::new(None),
-            touched: std::cell::RefCell::default(),
-        }
+    fn machine(image: &vlk_loader::loader::Image) -> Machine<Memory<'_>> {
+        let memory = Memory::new(image).expect("free ranges for the stack and heap");
+        Machine::new(memory, image.isa, false)
     }
 
     /// Code may save a register that a call left without a value, and
@@ -1989,19 +1846,13 @@ mod tests {
             vlk_loader::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, vec![0xc3]);
         let mut machine = machine(&image);
         let heap = crate::emulation::HEAP_SIZE;
-        let at = machine
-            .strict_memory
-            .as_ref()
-            .expect("strict memory")
-            .heap_base
-            + heap
-            - 16;
+        let at = machine.space.heap_base + heap - 16;
         machine.store(at, 7, 8);
         machine.store_undefined(at, 8);
         machine.store(at + 4, 9, 4);
         assert_eq!(machine.load(at + 4, 4), 9);
-        let fault = |machine: &Machine<'_>| {
-            let memory = machine.strict_memory.as_ref().expect("strict memory");
+        let fault = |machine: &Machine<Memory<'_>>| {
+            let memory = &machine.space;
             memory.fault.borrow().clone()
         };
         assert_eq!(fault(&machine), None);
@@ -2029,7 +1880,7 @@ mod tests {
         machine.store(0xffff_fffe, 0x1122_3344, 4);
         assert_eq!(machine.load(0, 2), 0x1122);
         assert_eq!(machine.load(0xffff_fffe, 4), 0x1122_3344);
-        let memory = machine.strict_memory.as_ref().expect("strict memory");
+        let memory = &machine.space;
         assert!(
             memory.fault.borrow().is_none(),
             "{:?}",

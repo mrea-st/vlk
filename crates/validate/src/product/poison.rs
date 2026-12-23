@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use super::Candidate;
 use super::side::Side;
+use super::{Application, Candidate};
 use crate::{BITS, Script};
-use vlk_ir::ir::{BinOp, Block, Expr, Operation, StmtKind};
+use vlk_ir::ir::{BinOp, Expr, Operation, StmtKind};
 use vlk_smt::smt::{constant, low};
 
 /// Where the masks' registers start: the mask of register `r` is `r` past it.
@@ -31,17 +31,24 @@ pub(super) fn masked(registers: &[u16]) -> BTreeSet<u16> {
 
 /// The registers the original side may give undefined bits: those assigned
 /// an undefined value or a value read from one of them. None when a register
-/// of the function is past [`BASE`] already.
-pub(super) fn registers(blocks: &[Block]) -> Option<BTreeSet<u16>> {
-    let mut read = BTreeSet::new();
-    for block in blocks {
-        for stmt in &block.stmts {
+/// of either side is past [`BASE`] already, which a mask would be taken for.
+pub(super) fn registers(application: &Application) -> Option<BTreeSet<u16>> {
+    let blocks = &application.before;
+    let named = blocks
+        .iter()
+        .chain(&application.after)
+        .flat_map(|block| &block.stmts)
+        .any(|stmt| {
+            let mut registers = BTreeSet::new();
             for expr in stmt.operands() {
-                crate::registers_read(expr, &mut read);
+                crate::registers_read(expr, &mut registers);
             }
-        }
-    }
-    if read.last().is_some_and(|&register| is(register)) {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                registers.insert(register);
+            });
+            registers.last().is_some_and(|&register| is(register))
+        });
+    if named {
         return None;
     }
     let mut found = BTreeSet::new();

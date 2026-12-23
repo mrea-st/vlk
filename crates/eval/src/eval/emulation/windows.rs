@@ -772,12 +772,7 @@ impl Runner<'_> {
                 self.windows_state_mut().tls_used[index] = true;
                 let address = self.tls_slot(index);
                 self.machine.store(address, 0, width);
-                let main_teb = self
-                    .machine
-                    .strict_memory
-                    .as_ref()
-                    .expect("strict memory")
-                    .tls_base;
+                let main_teb = self.machine.space.tls_base;
                 if main_teb != self.windows_teb() {
                     self.machine.store(
                         main_teb

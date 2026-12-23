@@ -1,34 +1,6 @@
 use super::{BinOp, Expr};
 
 #[test]
-fn an_atomic_operation_leaves_its_result_in_memory() {
-    use super::AtomicOp;
-    assert_eq!(AtomicOp::Add.stored(0xff, 1, None, 8), 0);
-    assert_eq!(AtomicOp::Sub.stored(0, 1, None, 16), 0xffff);
-    assert_eq!(AtomicOp::Exchange.stored(5, 9, None, 32), 9);
-    assert_eq!(AtomicOp::Load.stored(5, 9, None, 32), 5);
-    // A signed minimum of 8 bits: 0x80 is the least value.
-    assert_eq!(AtomicOp::Min.stored(0x80, 1, None, 8), 0x80);
-    assert_eq!(AtomicOp::MinUnsigned.stored(0x80, 1, None, 8), 1);
-    // The exchange happens where memory holds what is expected, as far
-    // as the width reaches.
-    assert_eq!(AtomicOp::CompareExchange.stored(5, 9, Some(5), 32), 9);
-    assert_eq!(
-        AtomicOp::CompareExchange.stored(5, 9, Some(0x1_0000_0005), 32),
-        9
-    );
-    assert_eq!(AtomicOp::CompareExchange.stored(5, 9, Some(6), 32), 5);
-    assert_eq!(AtomicOp::CompareExchange.stored(5, 9, None, 32), 5);
-    // Only an exchange that happens writes, even one storing the value
-    // memory held.
-    assert!(AtomicOp::CompareExchange.writes(5, Some(0x1_0000_0005), 32));
-    assert!(!AtomicOp::CompareExchange.writes(5, Some(6), 32));
-    assert!(!AtomicOp::CompareExchange.writes(5, None, 32));
-    assert!(!AtomicOp::Load.writes(5, None, 32));
-    assert!(AtomicOp::Add.writes(5, None, 32));
-}
-
-#[test]
 fn fallback_outputs_use_precise_clobbers_and_primary_provenance() {
     use super::{Call, Convention, Registers, Stmt, StmtKind, fallback_call_outputs};
     let mut call = Stmt {

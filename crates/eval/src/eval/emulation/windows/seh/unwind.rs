@@ -327,11 +327,7 @@ impl Runner<'_> {
                     self.machine.store(dispatcher + index as u64 * 8, value, 8);
                 }
                 self.memory_error()?;
-                self.machine
-                    .strict_memory
-                    .as_mut()
-                    .expect("strict memory")
-                    .restrict_read(dispatcher + 40, 8);
+                self.machine.space.restrict_read(dispatcher + 40, 8);
                 let result = self.windows_invoke(
                     handler,
                     &[record, establisher, context, dispatcher],

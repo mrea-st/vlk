@@ -1,10 +1,11 @@
+use crate::testing::assign;
 use rustc_hash::FxHashSet;
 
 use super::{Facts, Known, Rules, apply, entries};
 use crate::lift::calls::bare;
 use vlk_arch::arch::mips32::{FP, GP, SP};
 use vlk_base::target::Isa;
-use vlk_ir::ir::{BinOp, Block, Cond, Expr, RegRef, Stmt};
+use vlk_ir::ir::{BinOp, Block, Cond, Expr, Stmt};
 use vlk_loader::loader::Image;
 use vlk_types::types::CallKind;
 
@@ -26,10 +27,6 @@ fn rules() -> Rules {
         folds: true,
         calls_through_registers: true,
     }
-}
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
 }
 
 fn slot(offset: u64) -> Expr {

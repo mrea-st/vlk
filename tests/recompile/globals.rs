@@ -134,11 +134,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
             CType::U64,
         ));
     }
-    let parameter = |name: &str| Param {
-        index: 7,
-        name: name.to_owned(),
-        ty: CType::U64,
-    };
+    let parameter = |name: &str| Param::new(7, name, CType::U64);
     let indexed = Expr::bin(
         BinOp::Add,
         Expr::number(address),
@@ -266,11 +262,7 @@ fn printed_address_literals_preserve_all_bits() {
             "address_literal",
             Vec::new(),
             CType::U64,
-            vec![Stmt::ret(Expr::Load {
-                addr: Box::new(Expr::number(address)),
-                width: 8,
-                signed: false,
-            })],
+            vec![Stmt::ret(Expr::load(Expr::number(address), 8))],
         );
         let printed = vlk::render::render(&ir, &[], &Default::default(), &[(address, 1)]);
         let declaration = printed

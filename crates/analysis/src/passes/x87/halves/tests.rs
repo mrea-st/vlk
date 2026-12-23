@@ -1,18 +1,14 @@
 use super::join_halves;
+use crate::testing::assign;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{
-    BinOp, Block, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, Operation, RegRef, Stmt,
-    VARIABLE_BASE,
+    BinOp, Block, Expr, ExtendedArithmetic, ExtendedOp, FunctionIr, Operation, Stmt, VARIABLE_BASE,
 };
 use vlk_types::types::Precision;
 
 const X: u16 = VARIABLE_BASE;
 const LOW: u16 = VARIABLE_BASE + 1;
 const HIGH: u16 = VARIABLE_BASE + 2;
-
-fn assign(index: u16, value: Expr) -> Stmt {
-    Stmt::assign(RegRef { index, width: 64 }, value)
-}
 
 /// Twice the double in `X`, as its two halves.
 fn doubled() -> [Expr; 2] {

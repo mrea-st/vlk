@@ -37,6 +37,36 @@ fn narrow_writes(blocks: &[Block], narrow_return: NarrowReturn<'_>) -> FxHashMap
     narrow
 }
 
+/// The registers some path returns as they came in, all 64 bits of which may count.
+fn returned_unwritten(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+    use vlk_ir::ir::cfg::{Cfg, analysis, common, forward, visit};
+    let mut unwritten = rustc_hash::FxHashSet::default();
+    if vlk_arch::arch::pointer_bytes(ir.isa) == 4 {
+        return unwritten;
+    }
+    let mut written = analysis(
+        |written: &mut rustc_hash::FxHashSet<u16>, _, stmt| {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                written.insert(register);
+            });
+        },
+        common,
+    );
+    let start = [(0, rustc_hash::FxHashSet::default())];
+    let entries = forward(&mut written, &ir.blocks, &Cfg::of(ir), start);
+    visit(&mut written, &ir.blocks, &entries, |written, _, stmt| {
+        if let StmtKind::Ret {
+            value: Expr::Reg { index, .. },
+            ..
+        } = &stmt.kind
+            && !written.contains(index)
+        {
+            unwritten.insert(*index);
+        }
+    });
+    unwritten
+}
+
 /// Registers read and written only as 32-bit values become 32-bit variables
 /// without the lifter's zero-extension masks; returns those registers.
 pub fn specialize_widths(
@@ -48,8 +78,9 @@ pub fn specialize_widths(
 
     let writes = narrow_writes(&ir.blocks, narrow_return);
 
-    // A returned register that is only ever written at 32 bits returns its
-    // 32-bit view.
+    // A returned register that every path writes, and only at 32 bits, returns
+    // its 32-bit view.
+    let unwritten = returned_unwritten(ir);
     for block in &mut ir.blocks {
         for stmt in &mut block.stmts {
             let StmtKind::Ret { value, .. } = &mut stmt.kind else {
@@ -58,7 +89,7 @@ pub fn specialize_widths(
             let Expr::Reg { index, width: 64 } = value else {
                 continue;
             };
-            if writes.get(index) == Some(&true) {
+            if writes.get(index) == Some(&true) && !unwritten.contains(index) {
                 *value = Expr::Reg {
                     index: *index,
                     width: 32,

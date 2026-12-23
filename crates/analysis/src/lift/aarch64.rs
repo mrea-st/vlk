@@ -107,7 +107,11 @@ impl<'a> Lifter<'a> {
         if bits >= 64 {
             register
         } else {
-            Expr::bin(BinOp::And, register, Expr::number((1 << bits) - 1))
+            Expr::bin(
+                BinOp::And,
+                register,
+                Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
+            )
         }
     }
 
@@ -116,7 +120,11 @@ impl<'a> Lifter<'a> {
     /// the bits above it.
     fn write_simd(&mut self, slot: u16, bits: u16, (low, high): (Expr, Expr)) {
         let low = if bits < 64 {
-            Expr::bin(BinOp::And, low, Expr::number((1 << bits) - 1))
+            Expr::bin(
+                BinOp::And,
+                low,
+                Expr::number(vlk_ir::ir::semantics::mask(u32::from(bits))),
+            )
         } else {
             low
         };
@@ -953,7 +961,11 @@ impl Machine for Lifter<'_> {
     }
 
     fn finish(&self, blocks: &mut Vec<vlk_ir::ir::Block>) {
-        super::exclusive_loops::recover(blocks, vlk_ir::ir::temporaries::AARCH64_ATOMIC);
+        super::exclusive_loops::recover(
+            blocks,
+            vlk_ir::ir::temporaries::AARCH64_ATOMIC,
+            vlk_arch::arch::pointer_bytes(self.image.isa),
+        );
     }
 }
 

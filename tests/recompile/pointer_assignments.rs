@@ -8,29 +8,14 @@ fn word_pointer_assignments_to_byte_pointers_preserve_offsets() {
         let argument = convention.arguments()[0];
         let mut ir = synthetic_ir(
             "byte_view",
-            vec![Param {
-                index: argument,
-                name: "words".into(),
-                ty: CType::pointer_to(CType::U32),
-            }],
+            vec![Param::new(argument, "words", CType::pointer_to(CType::U32))],
             CType::U32,
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
-                    Expr::reg(argument, 64),
-                ),
-                Stmt::ret(Expr::Load {
-                    addr: Box::new(Expr::bin(
-                        BinOp::Add,
-                        Expr::reg(VARIABLE_BASE, 64),
-                        Expr::number(3),
-                    )),
-                    width: 1,
-                    signed: false,
-                }),
+                Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::reg(argument, 64)),
+                Stmt::ret(Expr::load(
+                    Expr::bin(BinOp::Add, Expr::reg(VARIABLE_BASE, 64), Expr::number(3)),
+                    1,
+                )),
             ],
         );
         ir.isa = isa;
@@ -60,11 +45,7 @@ fn word_buffer_arguments_compile_with_separately_printed_byte_parameters() {
             };
             let mut ir = synthetic_ir(
                 "word_buffer",
-                vec![Param {
-                    index: argument,
-                    name: "words".into(),
-                    ty: CType::pointer_to(CType::U32),
-                }],
+                vec![Param::new(argument, "words", CType::pointer_to(CType::U32))],
                 CType::U64,
                 vec![
                     call(
@@ -160,11 +141,7 @@ fn compatible_pointer_arguments_keep_their_types() {
             };
             let mut ir = synthetic_ir(
                 "read_buffer",
-                vec![Param {
-                    index: argument,
-                    name: "buffer".into(),
-                    ty: pointer,
-                }],
+                vec![Param::new(argument, "buffer", pointer)],
                 CType::U64,
                 vec![
                     call(
@@ -222,11 +199,7 @@ fn integer_addresses_passed_to_recovered_structures_keep_their_values() {
         };
         let mut ir = synthetic_ir(
             "read_address",
-            vec![Param {
-                index: argument,
-                name: "address".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(argument, "address", CType::U64)],
             CType::U64,
             vec![
                 call(
@@ -268,11 +241,11 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
         };
         let mut ir = synthetic_ir(
             "pass_pointer",
-            vec![Param {
-                index: argument,
-                name: "buffer".into(),
-                ty: CType::pointer_to(CType::int(1, false)),
-            }],
+            vec![Param::new(
+                argument,
+                "buffer",
+                CType::pointer_to(CType::int(1, false)),
+            )],
             CType::U64,
             vec![
                 call(
@@ -308,7 +281,6 @@ fn pointer_arguments_to_recovered_integer_parameters_keep_their_values() {
 #[test]
 fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
     let index = Convention::SysV.arguments()[0];
-    let slot = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset as u64));
     let address = Expr::bin(
         BinOp::Add,
         slot(-160),
@@ -317,43 +289,17 @@ fn printed_indexed_stack_pointer_assignments_preserve_byte_offsets() {
     let pointer = Expr::reg(VARIABLE_BASE, 64);
     let ir = synthetic_ir(
         "indexed_stack_pointer",
-        vec![Param {
-            index,
-            name: "index".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(index, "index", CType::U64)],
         CType::U32,
         vec![
             Stmt::store(slot(-8), Expr::number(0x12345678), 4),
             Stmt::store(address.clone(), Expr::number(7), 4),
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                address.clone(),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), address.clone()),
             Stmt::store(pointer.clone(), Expr::number(0x3456789a), 4),
             Stmt::ret(Expr::bin(
                 BinOp::Xor,
-                Expr::bin(
-                    BinOp::Xor,
-                    Expr::Load {
-                        addr: Box::new(pointer),
-                        width: 4,
-                        signed: false,
-                    },
-                    Expr::Load {
-                        addr: Box::new(address),
-                        width: 4,
-                        signed: false,
-                    },
-                ),
-                Expr::Load {
-                    addr: Box::new(slot(-8)),
-                    width: 4,
-                    signed: false,
-                },
+                Expr::bin(BinOp::Xor, Expr::load(pointer, 4), Expr::load(address, 4)),
+                Expr::load(slot(-8), 4),
             )),
         ],
     );
@@ -383,7 +329,7 @@ fn printed_variables_at_and_above_ssa_boundary_are_declared() {
     let mut value = Expr::reg(argument, 64);
     for index in [VALUE_BASE - 1, VALUE_BASE, VALUE_BASE + 1] {
         statements.push(Stmt::assign(
-            RegRef { index, width: 64 },
+            RegRef::new(index, 64),
             Expr::bin(BinOp::Add, value, Expr::number(1)),
         ));
         value = Expr::reg(index, 64);
@@ -396,11 +342,7 @@ fn printed_variables_at_and_above_ssa_boundary_are_declared() {
     statements.push(Stmt::ret(value));
     let ir = synthetic_ir(
         "many_variables",
-        vec![Param {
-            index: argument,
-            name: "input".into(),
-            ty: CType::U64,
-        }],
+        vec![Param::new(argument, "input", CType::U64)],
         CType::U64,
         statements,
     );
@@ -418,17 +360,9 @@ fn pointer_self_updates_preserve_element_and_byte_offsets() {
         ("bytes", BinOp::Add, 8, None),
     ] {
         let pointer = Expr::reg(7, 64);
-        let mut params = vec![Param {
-            index: 7,
-            name: "p".into(),
-            ty: CType::pointer_to(CType::U32),
-        }];
+        let mut params = vec![Param::new(7, "p", CType::pointer_to(CType::U32))];
         let offset = if update.is_none() {
-            params.push(Param {
-                index: 6,
-                name: "offset".into(),
-                ty: CType::U64,
-            });
+            params.push(Param::new(6, "offset", CType::U64));
             Expr::reg(6, 64)
         } else {
             Expr::number(step)
@@ -438,13 +372,7 @@ fn pointer_self_updates_preserve_element_and_byte_offsets() {
             params,
             CType::pointer_to(CType::U32),
             vec![
-                Stmt::assign(
-                    RegRef {
-                        index: 7,
-                        width: 64,
-                    },
-                    Expr::bin(op, pointer.clone(), offset),
-                ),
+                Stmt::assign(RegRef::new(7, 64), Expr::bin(op, pointer.clone(), offset)),
                 Stmt::ret(pointer),
             ],
         );
@@ -486,24 +414,13 @@ fn printed_global_offsets_keep_the_data_address_separate() {
         let ir = synthetic_ir(
             "global_offset",
             vec![
-                Param {
-                    index: 7,
-                    name: "row".into(),
-                    ty: CType::I64,
-                },
-                Param {
-                    index: 6,
-                    name: "column".into(),
-                    ty: CType::I64,
-                },
+                Param::new(7, "row", CType::I64),
+                Param::new(6, "column", CType::I64),
             ],
             CType::I64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     Expr::bin(BinOp::Shl, Expr::reg(7, 64), Expr::number(3)),
                 ),
                 Stmt::store(address.clone(), Expr::number(u64::MAX), width),
@@ -546,7 +463,7 @@ fn printed_global_offsets_keep_the_data_address_separate() {
 fn negative_literal_offsets_wrap_as_integers() {
     let offset = || Expr::reg(VARIABLE_BASE, 64);
     let sum = || Expr::reg(VARIABLE_BASE + 1, 64);
-    let assign = |index, value| Stmt::assign(RegRef { index, width: 64 }, value);
+    let assign = |index, value| Stmt::assign(RegRef::new(index, 64), value);
     let mut ir = synthetic_ir("negative_offset", Vec::new(), CType::U64, Vec::new());
     ir.blocks = vec![
         Block {
@@ -564,15 +481,7 @@ fn negative_literal_offsets_wrap_as_integers() {
                     Expr::bin(
                         BinOp::Add,
                         sum(),
-                        Expr::Load {
-                            addr: Box::new(Expr::bin(
-                                BinOp::Add,
-                                Expr::number(0x20000100),
-                                offset(),
-                            )),
-                            width: 2,
-                            signed: false,
-                        },
+                        Expr::load(Expr::bin(BinOp::Add, Expr::number(0x20000100), offset()), 2),
                     ),
                 ),
                 assign(

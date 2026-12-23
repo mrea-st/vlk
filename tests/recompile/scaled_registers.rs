@@ -101,16 +101,12 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
                 };
                 let original = synthetic_ir(
                     &format!("scaled_{width}_{case}_{compare}"),
-                    vec![Param {
-                        index: 7,
-                        name: "x".into(),
-                        ty: CType::U64,
-                    }],
+                    vec![Param::new(7, "x", CType::U64)],
                     CType::U64,
                     vec![Stmt::ret(result)],
                 );
                 let mut optimized = original.clone();
-                vlk::passes::simplify::simplify(&mut optimized);
+                optimized = common::optimized(optimized);
                 let mut candidate = printed_candidate(original, inputs.clone());
                 candidate.code = vlk::render::render(&optimized, &[], &Default::default(), &[]);
                 if width == 64 && case == "sum" && !compare {
@@ -134,11 +130,7 @@ fn scaled_register_sums_preserve_wrapping_and_comparison_widths() {
 
 #[test]
 fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
-    let load = Expr::Load {
-        addr: Box::new(Expr::reg(7, 64)),
-        width: 8,
-        signed: false,
-    };
+    let load = Expr::load(Expr::reg(7, 64), 8);
     for (left, right) in [
         (Expr::reg(7, 32), Expr::reg(7, 64)),
         (Expr::reg(7, 64), Expr::reg(6, 64)),
@@ -155,7 +147,7 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
             CType::U64,
             vec![Stmt::ret(original.clone())],
         );
-        vlk::passes::simplify::simplify(&mut ir);
+        ir = common::optimized(ir);
         let [
             Stmt {
                 kind: StmtKind::Ret { value, .. },
@@ -172,12 +164,8 @@ fn scaled_register_sums_keep_distinct_values_and_memory_reads() {
 #[test]
 fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
     use vlk::ir::{RegRef, VARIABLE_BASE};
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
-    let load = Expr::Load {
-        addr: Box::new(slot.clone()),
-        width: 8,
-        signed: false,
-    };
+    let slot = slot(-8);
+    let load = Expr::load(slot.clone(), 8);
     let mut candidates = Vec::new();
     for spilled_register in [false, true] {
         let offset = if spilled_register {
@@ -193,10 +181,7 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
         if spilled_register {
             body.push(Stmt::store(slot.clone(), offset.clone(), 8));
             body.push(Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
+                RegRef::new(VARIABLE_BASE, 64),
                 Expr::bin(BinOp::Add, load.clone(), Expr::number(1)),
             ));
         } else {
@@ -213,13 +198,7 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
             0x10,
         ));
         let initial = if spilled_register {
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::number(0),
-            )
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::number(0))
         } else {
             Stmt::store(slot.clone(), Expr::number(7), 8)
         };
@@ -250,20 +229,14 @@ fn spilled_absolute_offsets_use_integer_arithmetic_through_zero() {
 #[test]
 fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
     use vlk::ir::{RegRef, VARIABLE_BASE};
-    let slot = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number((-8i64) as u64));
+    let slot = slot(-8);
     let loaded = VARIABLE_BASE + 1;
     let mut ir = synthetic_ir(
         "nonzero_spill_offsets",
         vec![],
         CType::U64,
         vec![
-            Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
-                Expr::number(3),
-            ),
+            Stmt::assign(RegRef::new(VARIABLE_BASE, 64), Expr::number(3)),
             Stmt::branch(16),
         ],
     );
@@ -271,27 +244,14 @@ fn nonzero_offsets_stay_integer_through_distinct_spill_registers() {
         start: 16,
         stmts: vec![
             Stmt::store(slot.clone(), Expr::reg(VARIABLE_BASE, 64), 8),
-            Stmt::assign(
-                RegRef {
-                    index: loaded,
-                    width: 64,
-                },
-                Expr::Load {
-                    addr: Box::new(slot),
-                    width: 8,
-                    signed: false,
-                },
-            ),
+            Stmt::assign(RegRef::new(loaded, 64), Expr::load(slot, 8)),
             Stmt::store(
                 Expr::bin(BinOp::Add, Expr::number(REGION), Expr::reg(loaded, 64)),
                 Expr::number(19),
                 1,
             ),
             Stmt::assign(
-                RegRef {
-                    index: VARIABLE_BASE,
-                    width: 64,
-                },
+                RegRef::new(VARIABLE_BASE, 64),
                 Expr::bin(BinOp::Sub, Expr::reg(loaded, 64), Expr::number(1)),
             ),
             Stmt::brif(Cond::Ne, Expr::reg(loaded, 64), Expr::number(0), 16),

@@ -79,18 +79,7 @@ pub(super) fn normalize(ir: &mut FunctionIr, phases: &[(u16, u64)]) -> Vec<u16> 
             && let Some((_, phase)) = phases.iter().find(|(register, _)| *register == dest.index)
         {
             // The register keeps the low bits alone, whether or not the value wraps there.
-            let mut assigned = &*value;
-            if let Expr::Bin {
-                op: BinOp::And,
-                lhs,
-                rhs,
-                ..
-            } = assigned
-                && bits == 32
-                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _))
-            {
-                assigned = lhs;
-            }
+            let assigned = vlk_ir::ir::visit::unmasked(value, bits.into());
             *value = Expr::bin(BinOp::Sub, assigned.clone(), Expr::number(*phase));
         }
     }

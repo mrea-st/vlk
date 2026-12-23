@@ -1393,10 +1393,7 @@ pub fn project_result(
             // Keep every operand evaluation, including faults in another piece.
             for (index, value) in values.into_iter().enumerate() {
                 statements.push(Stmt::assign(
-                    vlk::ir::RegRef {
-                        index: temporaries[index],
-                        width: 64,
-                    },
+                    vlk::ir::RegRef::new(temporaries[index], 64),
                     value,
                 ));
             }
@@ -1534,11 +1531,7 @@ pub fn aggregate_candidates(
         {
             if let StmtKind::Ret { value, .. } = &mut stmt.kind {
                 if direct.is_none() {
-                    *value = Expr::Load {
-                        addr: Box::new(Expr::number(AGGREGATE_RESULT + slice.offset)),
-                        width: slice.bytes,
-                        signed: false,
-                    };
+                    *value = Expr::load(Expr::number(AGGREGATE_RESULT + slice.offset), slice.bytes);
                 }
                 *value = Expr::bin(BinOp::And, value.clone(), Expr::number(slice.mask));
             }

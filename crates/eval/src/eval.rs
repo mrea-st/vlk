@@ -2,9 +2,10 @@
 //! same seed see the same inputs. Signed operations act at their operands' width, as a
 //! 32-bit instruction does.
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod access;
 mod arguments;
 mod atomics;
 mod code;
@@ -13,6 +14,7 @@ mod domain;
 pub mod emulation;
 mod lanes;
 mod library;
+mod machine;
 mod nan;
 mod random;
 mod results;
@@ -20,7 +22,8 @@ mod stdio;
 pub(crate) mod symbolic;
 pub mod trials;
 
-use vlk_ir::ir::semantics::{case_taken, holds, mask, sign_extend};
+use machine::{Machine, Seeded};
+use vlk_ir::ir::semantics::{case_taken, holds};
 use vlk_ir::ir::{self, Block, Expr, FunctionIr, RegRef, Stmt, StmtKind};
 
 pub const STACK_TOP: u64 = 0x7fff_ff00_0000;
@@ -41,6 +44,15 @@ pub fn entry_stack(isa: vlk_base::target::Isa) -> u64 {
     let convention =
         vlk_types::types::Convention::of(isa, vlk_base::target::Format::Elf, /* go */ false);
     stack_top(isa).wrapping_add_signed(-convention.pushed_by_call())
+}
+
+/// The stack pointer `ir` starts with: a process is not entered with the alignment a call
+/// leaves.
+fn start_stack(ir: &FunctionIr) -> u64 {
+    let called = entry_stack(ir.isa);
+    ir.entry_alignment.map_or(called, |alignment| {
+        called - called.wrapping_sub(alignment.residue) % alignment.modulus
+    })
 }
 
 #[derive(Default)]
@@ -209,32 +221,15 @@ enum Flow {
     Return(u64),
 }
 
-/// No call's result is known to be extended.
-static NO_EXTENSIONS: vlk_ir::ir::ResultExtensions = vlk_ir::ir::ResultExtensions {
-    callees: std::collections::BTreeMap::new(),
-    sites: std::collections::BTreeMap::new(),
-};
-
-struct Machine<'a> {
-    strict_memory: Option<crate::emulation::Memory<'a>>,
-    data: Option<&'a Data>,
-    /// A store reached read-only data.
-    faulted: bool,
-    source: Option<&'a MachineSource<'a>>,
-    isa: vlk_base::target::Isa,
-    big_endian: bool,
+/// The run of one function.
+struct Interpreter<'a> {
+    machine: Machine<Seeded<'a>>,
+    source: &'a MachineSource<'a>,
     convention: &'a Convention<'a>,
-    seed: u64,
-    registers: FxHashMap<u16, u64>,
-    memory: FxHashMap<u64, u8>,
-    /// Memory that holds what a register without a known value held.
-    undefined: FxHashSet<u64>,
     calls: Vec<Call>,
     blocks: &'a [Block],
     block_indices_by_address: FxHashMap<u64, usize>,
     result_extensions: &'a vlk_ir::ir::ResultExtensions,
-    undefined_read: std::cell::Cell<Option<u64>>,
-    touched: std::cell::RefCell<BTreeSet<u64>>,
 }
 
 /// Supplies raw instruction outputs in their declared order. For `WriteFlags`,
@@ -242,15 +237,17 @@ struct Machine<'a> {
 pub type MachineSource<'a> =
     dyn Fn(vlk_ir::ir::MachineInstruction, &[u64]) -> Result<Vec<u64>, &'static str> + 'a;
 
+fn no_source(_: vlk_ir::ir::MachineInstruction, _: &[u64]) -> Result<Vec<u64>, &'static str> {
+    Err("machine state unavailable")
+}
+
 #[must_use]
 pub fn run(ir: &FunctionIr, setup: &Setup<'_>) -> Outcome {
-    run_with_machine(ir, setup, &|_, _| Err("machine state unavailable"))
+    run_with_machine(ir, setup, &no_source)
 }
 
 pub fn run_with_machine(ir: &FunctionIr, setup: &Setup<'_>, source: &MachineSource<'_>) -> Outcome {
-    let mut machine = Machine::new(ir, setup);
-    machine.source = Some(source);
-    machine.outcome(ir, setup.step_limit, &mut Unobserved)
+    Interpreter::new(ir, setup, source).outcome(ir, setup.step_limit, &mut Unobserved)
 }
 
 /// Runs `ir` over `data`, where memory nothing wrote holds its bytes, and
@@ -261,13 +258,13 @@ pub fn run_with_data(
     data: &Data,
     observe: &mut dyn Observer,
 ) -> Outcome {
-    let mut machine = Machine::new(ir, setup);
-    machine.source = Some(&|_, _| Err("machine state unavailable"));
-    machine.data = Some(data);
-    machine.outcome(ir, setup.step_limit, observe)
+    let mut interpreter = Interpreter::new(ir, setup, &no_source);
+    // What the setup stores is no write of the function.
+    interpreter.machine.space.data = Some(data);
+    interpreter.outcome(ir, setup.step_limit, observe)
 }
 
-impl Machine<'_> {
+impl Interpreter<'_> {
     fn outcome(
         mut self,
         ir: &FunctionIr,
@@ -275,19 +272,20 @@ impl Machine<'_> {
         observe: &mut dyn Observer,
     ) -> Outcome {
         let executed = self.execute(step_limit, observe);
-        if let Some(address) = self.undefined_read.get() {
+        let Machine { space, memory, .. } = self.machine;
+        if let Some(address) = space.undefined_read.get() {
             observe.undefined_read(address);
         }
-        observe.touched(self.touched.take());
+        observe.touched(space.touched.take());
         match executed {
             Ok(Some(value)) => Outcome::Return {
                 value,
                 calls: self.calls,
-                memory: memory_outside_stack(&self.memory, ir.isa),
+                memory: memory_outside_stack(&memory, ir.isa),
             },
             Ok(None) => Outcome::Trap {
                 calls: self.calls,
-                memory: memory_outside_stack(&self.memory, ir.isa),
+                memory: memory_outside_stack(&memory, ir.isa),
             },
             Err(reason) => Outcome::Unknown(reason),
         }
@@ -309,7 +307,7 @@ pub type State = (FxHashMap<u16, u64>, FxHashMap<u64, u8>);
 /// The registers and every byte of memory the run wrote, or that the setup
 /// gave, after running `ir`.
 pub fn state_after(ir: &FunctionIr, setup: &Setup<'_>) -> Result<State, &'static str> {
-    state_after_with_machine(ir, setup, &|_, _| Err("machine state unavailable"))
+    state_after_with_machine(ir, setup, &no_source)
 }
 
 pub fn state_after_with_machine(
@@ -317,33 +315,15 @@ pub fn state_after_with_machine(
     setup: &Setup<'_>,
     source: &MachineSource<'_>,
 ) -> Result<State, &'static str> {
-    let mut machine = Machine::new(ir, setup);
-    machine.source = Some(source);
-    machine.execute(setup.step_limit, &mut Unobserved)?;
-    Ok((machine.registers, machine.memory))
+    let mut interpreter = Interpreter::new(ir, setup, source);
+    interpreter.execute(setup.step_limit, &mut Unobserved)?;
+    Ok((interpreter.machine.registers, interpreter.machine.memory))
 }
 
-impl<'a> Machine<'a> {
-    fn new(ir: &'a FunctionIr, setup: &'a Setup<'a>) -> Self {
-        let mut machine = Machine {
-            strict_memory: None,
-            data: None,
-            faulted: false,
-            source: None,
-            isa: ir.isa,
-            big_endian: ir.big_endian,
-            convention: &setup.convention,
-            seed: setup.seed,
-            registers: setup.registers.iter().copied().collect(),
-            memory: FxHashMap::default(),
-            undefined: FxHashSet::default(),
-            calls: Vec::new(),
-            blocks: &ir.blocks,
-            block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
-            result_extensions: &ir.result_extensions,
-            undefined_read: std::cell::Cell::new(None),
-            touched: std::cell::RefCell::default(),
-        };
+impl<'a> Interpreter<'a> {
+    fn new(ir: &'a FunctionIr, setup: &'a Setup<'a>, source: &'a MachineSource<'a>) -> Self {
+        let mut machine = Machine::new(Seeded::new(setup.seed, ir.isa), ir.isa, ir.big_endian);
+        machine.registers = setup.registers.iter().copied().collect();
         // The caller extended the narrow integers the declaration takes.
         for (&register, extension) in &ir.entry_extensions {
             let value = extension.apply(machine.register(register));
@@ -371,11 +351,19 @@ impl<'a> Machine<'a> {
         }
         machine
             .registers
-            .insert(vlk_arch::arch::stack_pointer(ir.isa), entry_stack(ir.isa));
+            .insert(vlk_arch::arch::stack_pointer(ir.isa), start_stack(ir));
         for (addr, value) in setup.memory {
             machine.store(*addr, *value, 8);
         }
-        machine
+        Self {
+            machine,
+            source,
+            convention: &setup.convention,
+            calls: Vec::new(),
+            blocks: &ir.blocks,
+            block_indices_by_address: vlk_ir::ir::cfg::index(&ir.blocks),
+            result_extensions: &ir.result_extensions,
+        }
     }
 }
 
@@ -405,318 +393,14 @@ pub fn hash(seed: u64, key: u64) -> u64 {
     value ^ (value >> 31)
 }
 
-impl CallState for Machine<'_> {
-    fn register(&self, index: u16) -> u64 {
-        Machine::register(self, index)
-    }
-
-    fn byte(&self, address: u64) -> u8 {
-        Machine::byte(self, address)
-    }
-
-    fn written(&self, address: u64) -> bool {
-        self.memory.contains_key(&address)
-    }
-}
-
-impl Machine<'_> {
-    fn register(&self, index: u16) -> u64 {
-        let value = self
-            .registers
-            .get(&index)
-            .copied()
-            .unwrap_or_else(|| hash(self.seed, 0x1_0000 + u64::from(index)));
-        if vlk_arch::arch::narrow_registers(self.isa).contains(&index) {
-            value & 0xffff_ffff
-        } else {
-            value
-        }
-    }
-
-    fn byte(&self, addr: u64) -> u8 {
-        self.memory
-            .get(&addr)
-            .copied()
-            .unwrap_or_else(|| match &self.strict_memory {
-                Some(memory) => memory.byte(addr),
-                None => self
-                    .data
-                    .and_then(|data| data.byte(addr))
-                    .unwrap_or_else(|| hash(self.seed, addr) as u8),
-            })
-    }
-
-    /// Notes the pages of an access, where a run over data is observed.
-    fn touch(&self, addr: u64, bytes: u8) {
-        if self.data.is_some() {
-            let last = self.byte_address(addr, u64::from(bytes).saturating_sub(1));
-            self.touched
-                .borrow_mut()
-                .extend([addr / TOUCHED_PAGE, last / TOUCHED_PAGE]);
-        }
-    }
-
-    /// Which byte of a value of `bytes` bytes the one at `offset` from
-    /// its address is, counted from the least significant.
-    fn place(&self, offset: u64, bytes: u8) -> u64 {
-        if self.big_endian {
-            u64::from(bytes) - 1 - offset
-        } else {
-            offset
-        }
-    }
-
-    /// The bytes that hold `value` in memory.
-    fn bytes_of(&self, value: u64, bytes: u8) -> Vec<u8> {
-        (0..u64::from(bytes))
-            .map(|offset| (value >> (self.place(offset, bytes) * 8)) as u8)
-            .collect()
-    }
-
-    /// The address of the byte `offset` bytes after `addr`. The address
-    /// space of a target with 32-bit pointers is circular.
-    pub(crate) fn byte_address(&self, addr: u64, offset: u64) -> u64 {
-        let at = addr.wrapping_add(offset);
-        if vlk_arch::arch::pointer_bytes(self.isa) == 4 {
-            at & 0xffff_ffff
-        } else {
-            at
-        }
-    }
-
-    /// The ranges, as start and size, that `bytes` bytes at `addr` cover:
-    /// two where they wrap around the end of a 32-bit address space.
-    fn ranges(&self, addr: u64, bytes: u8) -> impl Iterator<Item = (u64, u64)> {
-        let bytes = u64::from(bytes);
-        let first = if vlk_arch::arch::pointer_bytes(self.isa) == 4 {
-            bytes.min((1 << 32) - addr)
-        } else {
-            bytes
-        };
-        std::iter::once((addr, first)).chain((first < bytes).then_some((0, bytes - first)))
-    }
-
-    fn load(&self, addr: u64, bytes: u8) -> u64 {
-        let addr = self.byte_address(addr, 0);
-        if let Some(memory) = &self.strict_memory
-            && !self
-                .ranges(addr, bytes)
-                .all(|(start, size)| memory.check(start, size, /* write */ false))
-        {
-            return 0;
-        }
-        if let Some(memory) = &self.strict_memory
-            && !self.undefined.is_empty()
-            && let Some(at) = (0..u64::from(bytes))
-                .map(|offset| self.byte_address(addr, offset))
-                .find(|at| self.undefined.contains(at))
-        {
-            memory.fail(format!("read of undefined memory at 0x{at:x}"));
-            return 0;
-        }
-        self.touch(addr, bytes);
-        (0..u64::from(bytes)).fold(0, |value, offset| {
-            let place = self.place(offset, bytes);
-            let at = self.byte_address(addr, offset);
-            if self.undefined_read.get().is_none()
-                && self.strict_memory.is_none()
-                && !self.memory.contains_key(&at)
-                && in_stack(at, self.isa)
-            {
-                self.undefined_read.set(Some(at));
-            }
-            value | (u64::from(self.byte(at)) << (8 * place))
-        })
-    }
-
-    fn store(&mut self, addr: u64, value: u64, bytes: u8) {
-        let addr = self.byte_address(addr, 0);
-        self.touch(addr, bytes);
-        if let Some(data) = self.data
-            && (0..u64::from(bytes)).any(|offset| data.read_only(self.byte_address(addr, offset)))
-        {
-            self.faulted = true;
-            return;
-        }
-        if let Some(memory) = &self.strict_memory
-            && !self
-                .ranges(addr, bytes)
-                .all(|(start, size)| memory.check(start, size, /* write */ true))
-        {
-            return;
-        }
-        if let Some(memory) = &self.strict_memory
-            && !self
-                .ranges(addr, bytes)
-                .all(|(start, size)| memory.record_write(start, size))
-        {
-            return;
-        }
-        for offset in 0..u64::from(bytes) {
-            let place = self.place(offset, bytes);
-            let at = self.byte_address(addr, offset);
-            self.set_byte(at, (value >> (8 * place)) as u8);
-        }
-    }
-
-    /// Writes a byte without a check.
-    fn set_byte(&mut self, address: u64, byte: u8) {
-        self.undefined.remove(&address);
-        self.memory.insert(address, byte);
-    }
-
-    fn is_undefined(&self, addr: u64, bytes: u8) -> bool {
-        !self.undefined.is_empty()
-            && (0..u64::from(bytes))
-                .all(|offset| self.undefined.contains(&self.byte_address(addr, offset)))
-    }
-
-    /// Stores a value that is not known: only reading it is an error.
-    fn store_undefined(&mut self, addr: u64, bytes: u8) {
-        self.store(addr, 0, bytes);
-        for offset in 0..u64::from(bytes) {
-            let at = self.byte_address(addr, offset);
-            self.memory.remove(&at);
-            self.undefined.insert(at);
-        }
-    }
-
-    /// The two halves of each value of the x87 register stack that `args`
-    /// round to the doubles `values`.
-    fn x87_operands(
-        &self,
-        args: &[Expr],
-        values: &[u64],
-        resolved: &[(&Expr, u64)],
-    ) -> Result<Vec<u64>, &'static str> {
-        use vlk_ir::ir::Operation::{ExtendSignificand, ExtendTop, RoundExtended};
-        use vlk_types::types::Precision::Double;
-        let mut operands = Vec::new();
-        for (arg, value) in args.iter().zip(values) {
-            if let Expr::Apply {
-                op: RoundExtended(_),
-                args: halves,
-            } = arg
-            {
-                for half in halves {
-                    operands.push(self.eval_resolved(half, resolved)?);
-                }
-            } else {
-                operands.extend(
-                    [ExtendSignificand(Double), ExtendTop(Double)]
-                        .map(|half| vlk_ir::ir::semantics::apply(half, &[*value])),
-                );
-            }
-        }
-        Ok(operands)
-    }
-
-    fn eval(&self, expr: &Expr) -> Result<u64, &'static str> {
-        self.eval_resolved(expr, &[])
-    }
-
-    fn eval_resolved(&self, expr: &Expr, resolved: &[(&Expr, u64)]) -> Result<u64, &'static str> {
-        for (operand, value) in resolved {
-            if std::ptr::eq(*operand, expr) {
-                return Ok(*value);
-            }
-        }
-        Ok(match expr {
-            Expr::Apply { op, args } => {
-                let mut values = Vec::new();
-                for arg in args {
-                    values.push(self.eval_resolved(arg, resolved)?);
-                }
-                if self.strict_memory.is_some() && *op == vlk_ir::ir::Operation::Undefined {
-                    return Err("undefined operation result");
-                }
-                if vlk_ir::ir::semantics::faults(*op, &values) {
-                    return Err("division by zero");
-                }
-                let result = vlk_ir::ir::semantics::apply(*op, &values);
-                match nan::x87(*op, args) {
-                    Some(arithmetic) if f64::from_bits(result).is_nan() => {
-                        let operands = self.x87_operands(args, &values, resolved)?;
-                        nan::x87_result(arithmetic, &operands)
-                    }
-                    _ => nan::result(self.isa, *op, &values, result),
-                }
-            }
-            Expr::Reg { index, width } => {
-                if self.strict_memory.is_some() && !self.registers.contains_key(index) {
-                    return Err("read of an undefined register");
-                }
-                self.register(*index) & mask(u32::from(*width))
-            }
-            Expr::Const(value, _) => *value,
-            Expr::Load {
-                addr,
-                width,
-                signed,
-            } => {
-                let value = self.load(self.eval_resolved(addr, resolved)?, *width);
-                if *signed {
-                    sign_extend(value, u32::from(*width) * 8) as u64
-                } else {
-                    value
-                }
-            }
-            Expr::SignExtend { value, width } => {
-                sign_extend(self.eval_resolved(value, resolved)?, u32::from(*width) * 8) as u64
-            }
-            Expr::Select {
-                cond,
-                width,
-                lhs,
-                rhs,
-                then,
-                els,
-                ..
-            } => {
-                let bits = u32::from(*width);
-                if holds(
-                    *cond,
-                    self.eval_resolved(lhs, resolved)?,
-                    self.eval_resolved(rhs, resolved)?,
-                    bits,
-                ) {
-                    self.eval_resolved(then, resolved)?
-                } else {
-                    self.eval_resolved(els, resolved)?
-                }
-            }
-            Expr::Bin {
-                op,
-                width,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let (a, b) = (
-                    self.eval_resolved(lhs, resolved)?,
-                    self.eval_resolved(rhs, resolved)?,
-                );
-                let bits = u32::from(*width);
-                match vlk_ir::ir::semantics::scalar(*op, a, b, bits) {
-                    Some(value) => value,
-                    None => return Err("division by zero"),
-                }
-            }
-        })
-    }
-
-    fn assign(&mut self, dest: RegRef, value: u64) {
-        self.registers
-            .insert(dest.index, value & mask(u32::from(dest.width)));
-    }
-
+impl Interpreter<'_> {
     /// A branch to a block, or out of the function: a tail call that returns its callee's result.
     fn jump(&mut self, target: u64, at: Option<u64>, observe: &mut dyn Observer) -> Flow {
         match self.block_indices_by_address.get(&target) {
             Some(index) => Flow::Block(*index),
             None => {
                 self.call(Some(target), at, observe);
-                Flow::Return(self.register(vlk_arch::arch::RETURN))
+                Flow::Return(self.machine.register(vlk_arch::arch::RETURN))
             }
         }
     }
@@ -724,20 +408,24 @@ impl Machine<'_> {
     /// A call the code leaves by, passing what the convention passes; it
     /// changes what the convention lets it.
     fn call(&mut self, target: Option<u64>, at: Option<u64>, observe: &mut dyn Observer) {
-        let target = target.map(|target| vlk_arch::arch::code_address(self.isa, target));
+        let target = target.map(|target| vlk_arch::arch::code_address(self.machine.isa, target));
         let arguments = self
             .convention
             .arguments
             .iter()
-            .map(|index| self.register(*index))
+            .map(|index| self.machine.register(*index))
             .collect();
         let call = Call { target, arguments };
-        observe.call(&call, at, self);
+        observe.call(&call, at, &self.machine);
         self.calls.push(call);
         let ordinal = self.calls.len() as u64;
         for index in self.convention.clobbered {
-            let value = hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index));
-            self.registers
+            let value = hash(
+                self.machine.space.seed ^ ordinal,
+                0x2_0000 + u64::from(*index),
+            );
+            self.machine
+                .registers
                 .insert(*index, observe.result(target, *index, value));
         }
     }
@@ -767,14 +455,14 @@ impl Machine<'_> {
                 }
                 match &stmt.kind {
                     StmtKind::Assign { dest, value, .. } => {
-                        let value = self.eval(value)?;
-                        self.assign(*dest, value);
+                        let value = self.machine.eval(value)?;
+                        self.machine.assign(*dest, value);
                     }
                     StmtKind::Store {
                         addr, value, width, ..
                     } => {
-                        let (addr, value) = (self.eval(addr)?, self.eval(value)?);
-                        self.store(addr, value, *width);
+                        let (addr, value) = (self.machine.eval(addr)?, self.machine.eval(value)?);
+                        self.machine.store(addr, value, *width);
                     }
                     StmtKind::Brif {
                         cond,
@@ -785,7 +473,12 @@ impl Machine<'_> {
                         ..
                     } => {
                         let bits = u32::from(*width);
-                        if holds(*cond, self.eval(lhs)?, self.eval(rhs)?, bits) {
+                        if holds(
+                            *cond,
+                            self.machine.eval(lhs)?,
+                            self.machine.eval(rhs)?,
+                            bits,
+                        ) {
                             next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
@@ -796,7 +489,7 @@ impl Machine<'_> {
                     StmtKind::BrifFlags { target, .. } => {
                         let count = branch_decisions_by_target.entry(*target).or_insert(0);
                         *count += 1;
-                        if hash(self.seed, *target ^ (*count << 48)) & 1 == 1 {
+                        if hash(self.machine.space.seed, *target ^ (*count << 48)) & 1 == 1 {
                             next = match self.jump(*target, stmt.origin(), observe) {
                                 Flow::Block(index) => index,
                                 Flow::Return(value) => return Ok(Some(value)),
@@ -812,8 +505,8 @@ impl Machine<'_> {
                         break;
                     }
                     StmtKind::BrIndirect { target, .. } => {
-                        let target = self.eval(target)?;
-                        let target = vlk_arch::arch::code_address(self.isa, target);
+                        let target = self.machine.eval(target)?;
+                        let target = vlk_arch::arch::code_address(self.machine.isa, target);
                         match self.jump(target, stmt.origin(), observe) {
                             Flow::Block(index) => {
                                 next = index;
@@ -829,7 +522,7 @@ impl Machine<'_> {
                         default,
                         ..
                     } => {
-                        let index = self.eval(index)?;
+                        let index = self.machine.eval(index)?;
                         let Some(target) = case_taken(index, *width, cases, *default) else {
                             return Err("switch without a matching case");
                         };
@@ -849,26 +542,25 @@ impl Machine<'_> {
                         ..
                     }) => {
                         let target = match through {
-                            Some(through) => Some(self.eval(through)?),
+                            Some(through) => Some(self.machine.eval(through)?),
                             None => *target,
                         }
-                        .map(|target| vlk_arch::arch::code_address(self.isa, target));
+                        .map(|target| vlk_arch::arch::code_address(self.machine.isa, target));
                         let arguments = match args {
-                            Some(args) => {
-                                args.iter()
-                                    .map(|arg| self.eval(arg))
-                                    .collect::<Result<Vec<u64>, _>>()?
-                            }
+                            Some(args) => args
+                                .iter()
+                                .map(|arg| self.machine.eval(arg))
+                                .collect::<Result<Vec<u64>, _>>()?,
                             // The registers its own convention passes, as a
                             // system call's number and arguments.
                             None => convention
                                 .arguments()
                                 .iter()
-                                .map(|index| self.register(*index))
+                                .map(|index| self.machine.register(*index))
                                 .collect(),
                         };
                         let call = Call { target, arguments };
-                        observe.call(&call, stmt.origin(), self);
+                        observe.call(&call, stmt.origin(), &self.machine);
                         self.calls.push(call);
                         // A register it changes holds a result, or else a
                         // value the caller cannot rely on, read as zero as
@@ -880,8 +572,10 @@ impl Machine<'_> {
                             .map(|index| {
                                 let value =
                                     if outputs.iter().any(|output| output.register == *index) {
-                                        let value =
-                                            hash(self.seed ^ ordinal, 0x2_0000 + u64::from(*index));
+                                        let value = hash(
+                                            self.machine.space.seed ^ ordinal,
+                                            0x2_0000 + u64::from(*index),
+                                        );
                                         observe.result(target, *index, value)
                                     } else {
                                         0
@@ -903,7 +597,7 @@ impl Machine<'_> {
                                     .iter()
                                     .find(|(index, _)| *index == output.register)
                                     .map_or_else(
-                                        || self.register(output.register),
+                                        || self.machine.register(output.register),
                                         |(_, value)| *value,
                                     );
                                 let value = match extension {
@@ -917,15 +611,15 @@ impl Machine<'_> {
                             .collect();
                         for (index, value) in effects {
                             if !outputs.iter().any(|output| output.register == index) {
-                                self.registers.insert(index, value);
+                                self.machine.registers.insert(index, value);
                             }
                         }
                         for (dest, value) in values {
-                            self.assign(dest, value);
+                            self.machine.assign(dest, value);
                         }
                     }
                     StmtKind::Ret { value, .. } => {
-                        return Ok(Some(self.eval(value)?));
+                        return Ok(Some(self.machine.eval(value)?));
                     }
                     StmtKind::Trap(_) => return Ok(None),
                     StmtKind::ExceptionReturn => return Err("an exception return"),
@@ -935,16 +629,19 @@ impl Machine<'_> {
                         outputs,
                         ..
                     } => {
-                        let ran = match vlk_ir::ir::va_list::expansion(stmt, self.big_endian) {
-                            Some(expanded) => expanded.iter().try_for_each(|stmt| self.plain(stmt)),
-                            None => self.machine_statement(instruction, inputs, outputs),
-                        };
+                        let ran =
+                            match vlk_ir::ir::va_list::expansion(stmt, self.machine.big_endian) {
+                                Some(expanded) => {
+                                    expanded.iter().try_for_each(|stmt| self.plain(stmt))
+                                }
+                                None => self.machine_statement(instruction, inputs, outputs),
+                            };
                         ran?;
                     }
                     StmtKind::Unsupported { .. } => return Err("unsupported instruction"),
                 }
                 // A write to read-only data faults, as on the processor.
-                if self.faulted {
+                if self.machine.space.faulted.get() {
                     return Ok(None);
                 }
             }
@@ -961,23 +658,23 @@ impl Machine<'_> {
     fn plain(&mut self, stmt: &Stmt) -> Result<(), &'static str> {
         match &stmt.kind {
             StmtKind::Assign { dest, value, .. } => {
-                let value = self.eval(value)?;
-                self.assign(*dest, value);
+                let value = self.machine.eval(value)?;
+                self.machine.assign(*dest, value);
             }
             StmtKind::Store {
                 addr, value, width, ..
             } => {
-                let addr = self.eval(addr)?;
-                let value = self.eval(value)?;
-                self.store(addr, value, *width);
+                let addr = self.machine.eval(addr)?;
+                let value = self.machine.eval(value)?;
+                self.machine.store(addr, value, *width);
             }
             _ => return Err("not an assignment or a store"),
         }
         Ok(())
     }
 
-    /// Runs a machine instruction: an atomic memory operation,
-    /// or one whose outputs the machine source supplied by the caller computes.
+    /// Runs a machine instruction: an access of memory, or one whose outputs
+    /// the machine source supplied by the caller computes.
     fn machine_statement(
         &mut self,
         instruction: &vlk_ir::ir::MachineInstruction,
@@ -993,82 +690,14 @@ impl Machine<'_> {
         ) {
             return Err("exclusive access requires an external memory monitor");
         }
-        if matches!(
-            instruction,
-            vlk_ir::ir::MachineInstruction::Fence(_)
-                | vlk_ir::ir::MachineInstruction::X86Fence { .. }
-        ) {
+        if access::execute(&mut self.machine, instruction, inputs, outputs)? {
             return Ok(());
         }
-        if let vlk_ir::ir::MachineInstruction::Atomic { op, width, .. } = instruction {
-            let mut args = Vec::new();
-            for input in inputs {
-                args.push(self.eval(input)?);
-            }
-            if outputs.len() == 2 {
-                let half = *width / 2;
-                let upper = args[0].wrapping_add(u64::from(half));
-                let low = self.load(args[0], half);
-                let high = self.load(upper, half);
-                let bits = u32::from(half) * 8;
-                if low == args[2] & mask(bits) && high == args[4] & mask(bits) {
-                    self.store(args[0], args[1], half);
-                    self.store(upper, args[3], half);
-                }
-                self.assign(outputs[0], low);
-                self.assign(outputs[1], high);
-                return Ok(());
-            }
-            let old = self.load(args[0], *width);
-            let operand = args.get(1).copied().unwrap_or(0);
-            let expected = args.get(2).copied();
-            let bits = u32::from(*width) * 8;
-            if op.writes(old, expected, bits) {
-                self.store(args[0], op.stored(old, operand, expected, bits), *width);
-            }
-            if let Some(dest) = outputs.first() {
-                self.assign(*dest, old);
-            }
-            return Ok(());
-        }
-        if let vlk_ir::ir::MachineInstruction::LoadLanes { lanes, bits }
-        | vlk_ir::ir::MachineInstruction::StoreLanes { lanes, bits } = *instruction
-        {
-            let mut args = Vec::new();
-            for input in inputs {
-                args.push(self.eval(input)?);
-            }
-            let [address, selected, slots @ ..] = args.as_slice() else {
-                return Err("invalid operands of a masked access");
-            };
-            let per_slot = 64 / bits;
-            let mut loaded = vec![0; outputs.len()];
-            for lane in (0..lanes).filter(|lane| selected >> lane & 1 == 1) {
-                let at = address.wrapping_add(u64::from(lane) * u64::from(bits / 8));
-                let slot = usize::from(lane / per_slot);
-                let shift = u32::from(lane % per_slot) * u32::from(bits);
-                if let Some(loaded) = loaded.get_mut(slot) {
-                    *loaded |= self.load(at, bits / 8) << shift;
-                } else if let Some(value) = slots.get(slot) {
-                    let value = value >> shift & mask(bits.into());
-                    self.store(at, value, bits / 8);
-                } else {
-                    return Err("a masked access lacks lanes");
-                }
-            }
-            for (dest, value) in outputs.iter().zip(loaded) {
-                self.assign(*dest, value);
-            }
-            return Ok(());
-        }
-        let Some(source) = self.source else {
-            return Err("machine state unavailable");
-        };
         let mut arguments = Vec::new();
         for input in inputs {
-            arguments.push(self.eval(input)?);
+            arguments.push(self.machine.eval(input)?);
         }
-        let mut values = source(*instruction, &arguments)?;
+        let mut values = (self.source)(*instruction, &arguments)?;
         if values.len() != outputs.len() {
             return Err("invalid machine-state output count");
         }
@@ -1076,7 +705,7 @@ impl Machine<'_> {
             values[0] = (values[0] & !(arguments[0] | 0x30000)) | arguments[1];
         }
         for (dest, value) in outputs.iter().zip(values) {
-            self.assign(*dest, value);
+            self.machine.assign(*dest, value);
         }
         Ok(())
     }
@@ -1137,6 +766,20 @@ mod tests {
             if isa == Isa::I386 {
                 assert_eq!(start % 16, 12);
             }
+        }
+    }
+
+    #[test]
+    fn a_function_starts_with_the_alignment_of_its_entry() {
+        let isa = vlk_base::target::Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        for residue in [0, 8] {
+            let mut ir = FunctionIr::single_block(isa, vec![Stmt::ret(Expr::reg(sp, 64))]);
+            ir.entry_alignment = Some(vlk_types::types::EntryAlignment {
+                residue,
+                modulus: 16,
+            });
+            assert_eq!(returned(&ir, &[]) % 16, residue);
         }
     }
 

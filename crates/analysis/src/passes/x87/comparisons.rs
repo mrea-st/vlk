@@ -144,7 +144,7 @@ impl Sources {
                 Some(false)
             }
             Expr::Reg { index, width } => {
-                let kept = u64::MAX >> (64 - u32::from(*width).clamp(1, 64));
+                let kept = vlk_ir::ir::semantics::mask(u32::from(*width));
                 let definition = self.single.get(index)?;
                 if depth == DEPTH || definition.dest.width < *width {
                     return None;

@@ -1,5 +1,6 @@
 use vlk_arch::arch;
 use vlk_ir::ir::FunctionIr;
+use vlk_ir::ir::semantics::mask;
 use vlk_types::types::{CType, Param};
 
 pub(crate) fn apply_width_types(
@@ -76,22 +77,23 @@ pub(crate) fn apply_width_types(
             CType::U64
         };
     }
-    let mut returned = SignEvidence::default();
+    // The caller reads no more of a value than the result has.
+    let bits = ir.ret_type.integer().map_or(64, |(bits, _)| bits);
+    let mut unsigned = false;
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         if let vlk_ir::ir::StmtKind::Ret { value, .. } = &stmt.kind {
-            // The caller reads no more of the value than the result has.
-            let bits = ir.ret_type.integer().map_or(64, |(bits, _)| bits);
-            returned.walk_demanded(value, low_bits(bits));
+            let mut returned = SignEvidence::default();
+            returned.walk_demanded(value, mask(bits));
+            // An unsigned operation on one term of a sum tells less of the sum than a
+            // signed parameter among its terms.
+            unsigned |= returned.any_unsigned && !sums_signed(ir, value, &evidence);
             // Widening a zero-extended constant must not turn it negative.
-            if matches!(value, vlk_ir::ir::Expr::Const(value, _) if *value > i32::MAX as u64
+            unsigned |= matches!(value, vlk_ir::ir::Expr::Const(value, _) if *value > i32::MAX as u64
                 && *value <= u32::MAX as u64
-                && !(bits == 32 && *value >= SMALL_NEGATIVE))
-            {
-                returned.any_unsigned = true;
-            }
+                && !(bits == 32 && *value >= SMALL_NEGATIVE));
         }
     }
-    if !returned.any_unsigned {
+    if !unsigned {
         if ir.ret_type == CType::U32 {
             ir.ret_type = CType::I32;
         } else if ir.ret_type == CType::U64 {
@@ -144,7 +146,7 @@ impl SignEvidence {
                     addr, value, width, ..
                 } => {
                     self.walk(addr);
-                    self.walk_demanded(value, low_bits(u32::from(*width) * 8));
+                    self.walk_demanded(value, mask(u32::from(*width) * 8));
                 }
                 StmtKind::Brif { cond, lhs, rhs, .. } => {
                     self.compare(*cond, lhs, rhs);
@@ -276,11 +278,24 @@ impl SignEvidence {
     /// as in a field taken from the top of a word, tells nothing.
     fn walk_demanded(&mut self, expr: &vlk_ir::ir::Expr, demanded: u64) {
         use vlk_ir::ir::{BinOp, Expr};
-        let shifted_in = |lhs: &Expr, rhs: &Expr| match rhs {
+        let shifted_in = |op: BinOp, lhs: &Expr, rhs: &Expr| match rhs {
             Expr::Const(count @ 1..64, _) => {
-                let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
+                // What carries out of a word stays in the value until a mask cuts it off.
+                let carries = op == BinOp::Shr
+                    && matches!(
+                        lhs,
+                        Expr::Bin {
+                            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl,
+                            ..
+                        }
+                    );
+                let width = if carries {
+                    64
+                } else {
+                    vlk_ir::ir::semantics::width(lhs).clamp(1, 64)
+                };
                 let count = (*count as u32).min(width);
-                Some(demanded & (low_bits(width) & !low_bits(width - count)) != 0)
+                Some(demanded & (mask(width) & !mask(width - count)) != 0)
             }
             _ => None,
         };
@@ -299,7 +314,7 @@ impl SignEvidence {
                 match op {
                     BinOp::DivS | BinOp::ModS | BinOp::MulHighS => self.note(true, &[lhs, rhs]),
                     BinOp::DivU | BinOp::ModU | BinOp::MulHigh => self.note(false, &[lhs, rhs]),
-                    BinOp::Sar | BinOp::Shr if shifted_in(lhs, rhs) == Some(false) => {}
+                    BinOp::Sar | BinOp::Shr if shifted_in(*op, lhs, rhs) == Some(false) => {}
                     BinOp::Sar => self.note(true, &[lhs]),
                     // Shifting the top bit down tests the sign.
                     BinOp::Shr
@@ -330,14 +345,14 @@ impl SignEvidence {
                     (BinOp::Or | BinOp::Xor, _) => (demanded, demanded),
                     // Carries only move up.
                     (BinOp::Add | BinOp::Sub | BinOp::Mul, _) => {
-                        let below = low_bits(64 - demanded.leading_zeros());
+                        let below = mask(64 - demanded.leading_zeros());
                         (below, below)
                     }
                     (BinOp::Shl, Expr::Const(count @ 0..64, _)) => (demanded >> count, u64::MAX),
                     (BinOp::Shr | BinOp::Sar, Expr::Const(count @ 0..64, _)) => {
                         // An arithmetic shift copies the top bit into the bits it shifts in.
                         let width = vlk_ir::ir::semantics::width(lhs).clamp(1, 64);
-                        let top = if *op == BinOp::Sar && shifted_in(lhs, rhs) == Some(true) {
+                        let top = if *op == BinOp::Sar && shifted_in(*op, lhs, rhs) == Some(true) {
                             1u64 << (width - 1)
                         } else {
                             0
@@ -350,7 +365,7 @@ impl SignEvidence {
                 self.walk_demanded(rhs, right);
             }
             Expr::SignExtend { value, width } => {
-                self.walk_demanded(value, low_bits(u32::from(*width) * 8));
+                self.walk_demanded(value, mask(u32::from(*width) * 8));
             }
             _ => {
                 for child in vlk_ir::ir::visit::children(expr) {
@@ -383,6 +398,27 @@ impl SignEvidence {
     }
 }
 
+/// Whether `value` is a sum or a difference with a parameter among its terms that a signed
+/// operation reads.
+fn sums_signed(ir: &FunctionIr, value: &vlk_ir::ir::Expr, evidence: &SignEvidence) -> bool {
+    use vlk_ir::ir::{BinOp, Expr};
+    let value = crate::passes::memory::strip_mask(value);
+    if !matches!(
+        value,
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            ..
+        }
+    ) {
+        return false;
+    }
+    let mut terms = Vec::new();
+    computed_from(value, &mut terms);
+    ir.params
+        .iter()
+        .any(|param| terms.contains(&param.index) && evidence.signed.contains(&param.index))
+}
+
 /// The registers `expr` is a copy, a sum, a difference or a product of.
 fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
     use vlk_ir::ir::{BinOp, Expr};
@@ -397,6 +433,13 @@ fn computed_from(expr: &vlk_ir::ir::Expr, registers: &mut Vec<u16>) {
             computed_from(lhs, registers);
             computed_from(rhs, registers);
         }
+        // A product by a power of two.
+        Expr::Bin {
+            op: BinOp::Shl,
+            lhs,
+            rhs,
+            ..
+        } if matches!(rhs.as_ref(), Expr::Const(..)) => computed_from(lhs, registers),
         _ => {}
     }
 }
@@ -442,15 +485,6 @@ fn rotation(expr: &vlk_ir::ir::Expr) -> Option<(&vlk_ir::ir::Expr, &vlk_ir::ir::
                 && down.checked_add(*up) == Some(u64::from(vlk_ir::ir::semantics::width(value))))
             .then_some((value.as_ref(), left.as_ref()))
         })
-}
-
-/// The low `bits` bits, all of them from 64 on.
-fn low_bits(bits: u32) -> u64 {
-    if bits >= 64 {
-        u64::MAX
-    } else {
-        (1 << bits) - 1
-    }
 }
 
 /// Returns an address the output names, such as that of a string, at the
@@ -1553,19 +1587,7 @@ pub(crate) fn apply_dwarf_types(
 pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::Image) {
     use vlk_ir::ir::{Call, Expr, Stmt, StmtKind};
     use vlk_prototypes::prototypes::{called, conversion_types, preferred};
-    let held = |expr: &Expr| match expr {
-        Expr::Reg { index, .. } => Some(*index),
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::And,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => match lhs.as_ref() {
-            Expr::Reg { index, .. } => Some(*index),
-            _ => None,
-        },
-        _ => None,
-    };
+    let held = super::variables::copied;
     fn offer<K: Ord + Copy>(types: &mut std::collections::BTreeMap<K, CType>, key: K, ty: &CType) {
         let ty = match types.remove(&key) {
             Some(first) => preferred(first, ty),
@@ -1591,7 +1613,7 @@ pub(crate) fn apply_prototypes(ir: &mut FunctionIr, image: &vlk_loader::loader::
             continue;
         };
         let mut types: Vec<CType> = prototype
-            .integer_params()
+            .passed_params()
             .map(|ty| ty.held(ir.isa, ir.float_abi))
             .collect();
         let fixed = types.len();

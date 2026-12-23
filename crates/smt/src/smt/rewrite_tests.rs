@@ -1115,9 +1115,12 @@ fn caller_frame_stores_preserve_memory() {
     for isa in [Isa::X86_64, Isa::I386, Isa::AArch64, Isa::Arm32] {
         let sp = vlk_arch::arch::stack_pointer(isa);
         let input = if sp == 0 { 1 } else { 0 };
+        let address =
+            vlk_ir::ir::semantics::mask(u32::from(vlk_arch::arch::pointer_bytes(isa)) * 8);
         for width in [1, 2, 4, 8] {
             for offset in [0_u64, 8, 32, i64::MAX as u64, u64::MAX] {
-                if offset == u64::MAX && width == 1 {
+                // The byte right below the stack pointer is the function's own.
+                if width == 1 && offset & address == address {
                     continue;
                 }
                 let before = FunctionIr::single_block(

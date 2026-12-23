@@ -123,6 +123,20 @@ fn asking_about_one_register_agrees_with_the_set_of_writes() {
 }
 
 #[test]
+fn a_shift_scales_only_below_the_width_of_a_register() {
+    let index = Expr::reg(1, 64);
+    let shifted = |by| Expr::bin(BinOp::Shl, index.clone(), Expr::number(by));
+    for by in [0, 3, 32, 63] {
+        assert_eq!(scaled(&shifted(by)), (&index, 1 << by));
+    }
+    for term in [&shifted(64), &index] {
+        assert_eq!(scaled(term), (term, 1));
+    }
+    let product = Expr::bin(BinOp::Mul, index.clone(), Expr::number(24));
+    assert_eq!(scaled(&product), (&index, 24));
+}
+
+#[test]
 fn sum_terms_preserve_order_signs_and_unsplit_expressions() {
     let a = Expr::reg(1, 64);
     let b = Expr::reg(2, 64);

@@ -19,46 +19,15 @@ fn renderer_coalesces_copy_values() {
         let result = source + 4;
         let mut ir = synthetic_ir(
             &format!("renderer_copy_{isa:?}"),
-            vec![Param {
-                index: parameter,
-                name: "value".into(),
-                ty: CType::U64,
-            }],
+            vec![Param::new(parameter, "value", CType::U64)],
             CType::U64,
             vec![
+                Stmt::assign(RegRef::new(source, 64), Expr::reg(parameter, 64)),
+                Stmt::assign(RegRef::new(copy, 64), Expr::reg(source, 64)),
+                Stmt::assign(RegRef::new(copy_next, 64), Expr::reg(copy, 64)),
+                Stmt::assign(RegRef::new(copy_last, 64), Expr::reg(copy_next, 64)),
                 Stmt::assign(
-                    RegRef {
-                        index: source,
-                        width: 64,
-                    },
-                    Expr::reg(parameter, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: copy,
-                        width: 64,
-                    },
-                    Expr::reg(source, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: copy_next,
-                        width: 64,
-                    },
-                    Expr::reg(copy, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: copy_last,
-                        width: 64,
-                    },
-                    Expr::reg(copy_next, 64),
-                ),
-                Stmt::assign(
-                    RegRef {
-                        index: result,
-                        width: 64,
-                    },
+                    RegRef::new(result, 64),
                     Expr::bin(BinOp::Add, Expr::reg(copy_last, 64), Expr::number(0x101)),
                 ),
                 Stmt::ret(Expr::reg(result, 64)),
@@ -85,16 +54,8 @@ fn adjacent_call_arguments_keep_output_dependencies() {
     let mut ir = synthetic_ir(
         "adjacent_call_argument",
         vec![
-            Param {
-                index: 7,
-                name: "input".into(),
-                ty: CType::U64,
-            },
-            Param {
-                index: 6,
-                name: "flag".into(),
-                ty: CType::U64,
-            },
+            Param::new(7, "input", CType::U64),
+            Param::new(6, "flag", CType::U64),
         ],
         CType::U64,
         vec![Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2)],
@@ -104,10 +65,7 @@ fn adjacent_call_arguments_keep_output_dependencies() {
             start,
             stmts: vec![
                 Stmt::assign(
-                    RegRef {
-                        index: temporary,
-                        width: 64,
-                    },
+                    RegRef::new(temporary, 64),
                     Expr::bin(BinOp::Xor, Expr::reg(7, 64), Expr::number(start)),
                 ),
                 call(
@@ -117,17 +75,11 @@ fn adjacent_call_arguments_keep_output_dependencies() {
                     vec![
                         CallOutput {
                             register: 0,
-                            dest: RegRef {
-                                index: result,
-                                width: 64,
-                            },
+                            dest: RegRef::new(result, 64),
                         },
                         CallOutput {
                             register: 2,
-                            dest: RegRef {
-                                index: unused_result,
-                                width: 64,
-                            },
+                            dest: RegRef::new(unused_result, 64),
                         },
                     ],
                     None,
@@ -183,10 +135,7 @@ fn adjacent_loads_fold_into_stores_without_crossing_memory_effects() {
             }
             for intervening in [false, true] {
                 let mut stmts = vec![Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: bits,
-                    },
+                    RegRef::new(VARIABLE_BASE, bits),
                     Expr::Load {
                         addr: Box::new(Expr::reg(7, 64)),
                         width: loaded,
@@ -205,16 +154,8 @@ fn adjacent_loads_fold_into_stores_without_crossing_memory_effects() {
                         "adjacent_load_store_{loaded}_{stored}_{bits}_{read}_{signed}_{intervening}"
                     ),
                     vec![
-                        Param {
-                            index: 7,
-                            name: "input".into(),
-                            ty: CType::pointer_to(CType::U64),
-                        },
-                        Param {
-                            index: 6,
-                            name: "output".into(),
-                            ty: CType::pointer_to(CType::U64),
-                        },
+                        Param::new(7, "input", CType::pointer_to(CType::U64)),
+                        Param::new(6, "output", CType::pointer_to(CType::U64)),
                     ],
                     CType::U64,
                     stmts,
@@ -255,21 +196,9 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
         let mut ir = synthetic_ir(
             &format!("adjacent_branch_values_{repeated}_{copy}_{shift}"),
             vec![
-                Param {
-                    index: 7,
-                    name: "x".into(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 6,
-                    name: "y".into(),
-                    ty: CType::U64,
-                },
-                Param {
-                    index: 2,
-                    name: "flag".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "x", CType::U64),
+                Param::new(6, "y", CType::U64),
+                Param::new(2, "flag", CType::U64),
             ],
             CType::U64,
             vec![Stmt::brif(Cond::Eq, Expr::reg(2, 64), Expr::number(0), 2)],
@@ -279,10 +208,7 @@ fn adjacent_unsigned_values_fold_after_branch_variables_split() {
                 start,
                 stmts: vec![
                     Stmt::assign(
-                        RegRef {
-                            index: first,
-                            width: 64,
-                        },
+                        RegRef::new(first, 64),
                         Expr::bin(
                             if shift { BinOp::Shr } else { BinOp::Xor },
                             Expr::reg(7, 64),
@@ -343,24 +269,13 @@ fn printed_volatile_integer_reads_keep_their_order() {
         synthetic_ir(
             "ordered_volatile_integer",
             vec![
-                Param {
-                    index: 7,
-                    name: "p".into(),
-                    ty: CType::pointer_to(CType::U64),
-                },
-                Param {
-                    index: 6,
-                    name: "value".into(),
-                    ty: CType::Named("volatile uint64_t".into()),
-                },
+                Param::new(7, "p", CType::pointer_to(CType::U64)),
+                Param::new(6, "value", CType::Named("volatile uint64_t".into())),
             ],
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     Expr::bin(BinOp::Add, Expr::reg(6, 64), Expr::number(1)),
                 ),
                 Stmt::store(Expr::reg(7, 64), Expr::number(7), 8),
@@ -418,24 +333,13 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
         synthetic_ir(
             "masked_float_assignment",
             vec![
-                Param {
-                    index: 7,
-                    name: "p".into(),
-                    ty: CType::pointer_to(CType::U64),
-                },
-                Param {
-                    index: 6,
-                    name: "bits".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "p", CType::pointer_to(CType::U64)),
+                Param::new(6, "bits", CType::U64),
             ],
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     Expr::bin(
                         BinOp::And,
                         Expr::Apply {
@@ -475,24 +379,13 @@ fn printed_division_stays_before_memory_effects() {
         synthetic_ir(
             "ordered_integer_division",
             vec![
-                Param {
-                    index: 7,
-                    name: "p".into(),
-                    ty: CType::pointer_to(CType::U64),
-                },
-                Param {
-                    index: 6,
-                    name: "divisor".into(),
-                    ty: CType::U64,
-                },
+                Param::new(7, "p", CType::pointer_to(CType::U64)),
+                Param::new(6, "divisor", CType::U64),
             ],
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     Expr::bin(BinOp::DivU, Expr::number(100), Expr::reg(6, 64)),
                 ),
                 Stmt::store(Expr::reg(7, 64), Expr::number(7), 8),
@@ -552,20 +445,10 @@ fn printed_single_use_sign_extensions_keep_width_and_sign() {
             );
             let original = synthetic_ir(
                 &format!("signed_temporary_{width}_{op:?}"),
-                vec![Param {
-                    index: 7,
-                    name: "x".into(),
-                    ty: CType::U64,
-                }],
+                vec![Param::new(7, "x", CType::U64)],
                 CType::U64,
                 vec![
-                    Stmt::assign(
-                        RegRef {
-                            index: VARIABLE_BASE,
-                            width,
-                        },
-                        value,
-                    ),
+                    Stmt::assign(RegRef::new(VARIABLE_BASE, width), value),
                     Stmt::ret(Expr::bin(
                         op,
                         Expr::reg(VARIABLE_BASE, width),
@@ -654,18 +537,11 @@ fn printed_widening_keeps_a_local_when_folding_adds_a_cast() {
     let candidate = printed_candidate(
         synthetic_ir(
             "widened_integer_temporary",
-            vec![Param {
-                index: 7,
-                name: "x".into(),
-                ty: CType::U32,
-            }],
+            vec![Param::new(7, "x", CType::U32)],
             CType::U64,
             vec![
                 Stmt::assign(
-                    RegRef {
-                        index: VARIABLE_BASE,
-                        width: 64,
-                    },
+                    RegRef::new(VARIABLE_BASE, 64),
                     Expr::bin(BinOp::And, Expr::reg(7, 64), Expr::number(0xff)),
                 ),
                 Stmt::ret(Expr::bin(
@@ -706,18 +582,11 @@ fn printed_masked_load_returns_do_not_need_integer_temporaries() {
             for mask in [1, 0x55, 0x8000_0000, u64::MAX] {
                 let ir = synthetic_ir(
                     &format!("masked_load_return_{bytes}_{signed}_{mask}"),
-                    vec![Param {
-                        index: 7,
-                        name: "p".into(),
-                        ty: CType::pointer_to(CType::U64),
-                    }],
+                    vec![Param::new(7, "p", CType::pointer_to(CType::U64))],
                     CType::U64,
                     vec![
                         Stmt::assign(
-                            RegRef {
-                                index: VARIABLE_BASE,
-                                width: 64,
-                            },
+                            RegRef::new(VARIABLE_BASE, 64),
                             Expr::Load {
                                 addr: Box::new(Expr::reg(7, 64)),
                                 width: bytes,
@@ -732,7 +601,7 @@ fn printed_masked_load_returns_do_not_need_integer_temporaries() {
                     ],
                 );
                 let mut folded = ir.clone();
-                vlk::passes::read_once::fold_values_read_once(&mut folded);
+                folded = common::optimized(folded);
                 let code = vlk::render::render(&folded, &[], &Default::default(), &[]);
                 if mask <= byte_mask(bytes) {
                     assert!(common::temporaries(&code) == 0, "{code}");
@@ -769,31 +638,15 @@ fn parameter_copies_of_another_sign_fold_only_without_extra_conversions() {
     for wide in [false, true] {
         for overwritten in [false, true] {
             let temp = VARIABLE_BASE;
-            let mut stmts = vec![Stmt::assign(
-                RegRef {
-                    index: temp,
-                    width: 32,
-                },
-                Expr::reg(7, 32),
-            )];
+            let mut stmts = vec![Stmt::assign(RegRef::new(temp, 32), Expr::reg(7, 32))];
             if overwritten {
-                stmts.push(Stmt::assign(
-                    RegRef {
-                        index: 7,
-                        width: 32,
-                    },
-                    Expr::number(5),
-                ));
+                stmts.push(Stmt::assign(RegRef::new(7, 32), Expr::number(5)));
             }
             stmts.push(Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 2));
             let mut ir = synthetic_ir(
                 &format!("parameter_sign_{wide}_{overwritten}"),
                 vec![
-                    Param {
-                        index: 7,
-                        name: "input".into(),
-                        ty: CType::Named("int".into()),
-                    },
+                    Param::new(7, "input", CType::Named("int".into())),
                     Param {
                         index: 6,
                         name: "flag".into(),

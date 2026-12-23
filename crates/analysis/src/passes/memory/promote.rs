@@ -17,8 +17,7 @@ pub fn promote_frame_slots(ir: &mut FunctionIr) {
     crate::passes::checked("passes::memory::promote_frame_slots", ir, |ir| {
         let ends_here =
             |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Trap(_) | StmtKind::ExceptionReturn);
-        if ir.keeps_further_arguments
-            || ir.blocks.iter().any(opaque)
+        if ir.blocks.iter().any(opaque)
             || ir
                 .blocks
                 .iter()

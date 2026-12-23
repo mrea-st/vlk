@@ -2816,7 +2816,7 @@ fn go_return_address_and_argument_frame_have_explicit_meanings() {
 }
 
 #[test]
-fn an_indexed_sum_from_a_local_address_stays_an_integer() {
+fn an_index_from_a_local_address_counts_from_the_object_that_is_read() {
     let sp = |offset: i64| Expr::bin(BinOp::Add, Expr::reg(31, 64), Expr::number(offset as u64));
     let base = vlk_ir::ir::VARIABLE_BASE;
     let mut ir = FunctionIr::single_block(
@@ -2852,7 +2852,13 @@ fn an_indexed_sum_from_a_local_address_stays_an_integer() {
         ty: CType::I64,
     }];
     let text = render(&ir, &[], &Symbols::default(), &[]);
-    assert!(text.contains("(uintptr_t)(local_0 + 0x4) +"), "{text}");
+    for line in [
+        "uint32_t *v1 = (uint32_t *)((uint8_t *)&local_0);",
+        "v1[(int64_t)((uint64_t)index + 1)] = 1;",
+        "return local_0.f_0;",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
 }
 
 #[test]
@@ -3775,7 +3781,7 @@ fn a_comment_of_a_call_that_is_not_printed_follows_the_function() {
     symbols.call_comments.insert(0x20, vec!["note".to_owned()]);
     let code = render_with_symbols(&ir, &[], &symbols, &[], None)
         .unwrap()
-        .code;
+        .code();
     let lines: Vec<&str> = code
         .lines()
         .filter(|line| line.contains("/* note */"))
@@ -3808,6 +3814,30 @@ fn a_datum_named_like_the_stack_pointer_is_not_hidden_by_it() {
         "{code}"
     );
     assert!(code.contains("return rsp_1000 ^ rsp;"), "{code}");
+}
+
+#[test]
+fn the_stack_pointer_gives_way_to_a_parameter_with_its_name() {
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt::ret(Expr::bin(
+            BinOp::Xor,
+            Expr::reg(7, 64),
+            Expr::reg(4, 64),
+        ))],
+    );
+    ir.ret_type = CType::U64;
+    ir.params = vec![Param {
+        index: 7,
+        name: "rsp".to_owned(),
+        ty: CType::U64,
+    }];
+    let code = rendered(&ir);
+    assert!(
+        code.contains("uint64_t rsp_2 = vlk_entry_stack_pointer();"),
+        "{code}"
+    );
+    assert!(code.contains("return rsp ^ rsp_2;"), "{code}");
 }
 
 #[test]

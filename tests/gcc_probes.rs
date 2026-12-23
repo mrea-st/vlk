@@ -181,7 +181,9 @@ fn compare(target: &Target, object: &Path) -> Vec<String> {
     let mut left_out = Vec::new();
     let mut texts = Vec::new();
     for ((_, name), printed) in functions.iter().zip(printed) {
-        let printed = printed.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let printed = printed
+            .unwrap_or_else(|error| panic!("{name}: {error}"))
+            .code();
         // The frame of such a function is not separated from its caller's.
         if printed.contains("vlk_entry_stack_pointer") {
             left_out.push(source_name(name));
