@@ -22,15 +22,14 @@ static inline int32_t vlk_int32_from_double_sat_nan_max(double x) {
 == 0x11150 average
 -- decompile
 /* vlk pseudo-C: average @ 0x11150 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     if (0 >= n) {
         return 0.0;
     }
     double v1 = 0.0;
-    double *v2 = (double *)((int32_t)((uint64_t)n << 3) + (uint8_t *)values);
+    const double *v2 = values + n;
     do {
-        double v3 = *values;
-        v1 = v1 + v3;
+        v1 = v1 + *values;
         ++values;
     } while (values != v2);
     return v1 / (uint32_t)n;
@@ -54,7 +53,8 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x1118a */
 double widen(float x) {
-    return x + (double)x;
+    double v1 = x;
+    return v1 + v1;
 }
 
 == 0x11194 compare_doubles

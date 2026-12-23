@@ -86,8 +86,9 @@ pub(in super::super) fn extreme(floats: Floats, larger: bool, a: Expr, b: Expr) 
     if larger {
         order.reverse();
     }
-    Expr::choice(
+    Expr::select(
         Cond::Ne,
+        64,
         Expr::apply(Operation::FloatLess(floats.precision()), order),
         Expr::number(0),
         a,
@@ -519,8 +520,9 @@ pub(super) fn fraction_rounded(precision: Precision, immediate: u8, value: Expr)
         Precision::Single => f32::INFINITY.to_bits().into(),
     };
     // A number whose multiple passes the range has no bits after the point.
-    Expr::choice(
+    Expr::select(
         Cond::Eq,
+        precision.bits(),
         Expr::apply(Operation::FloatAbs(precision), vec![rounded.clone()]),
         Expr::number(infinity),
         value,

@@ -51,11 +51,13 @@
 0xb1c 12 ___cxa_begin_catch plt
 0xb28 12 ___cxa_end_catch plt
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
+struct Multiple_vtable { uint64_t slots[3]; uint64_t (*method_3)(); };
+struct Other_base { unsigned char bytes[8]; };
+struct Root_base { unsigned char bytes[8]; };
+struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
+struct S1 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
 struct S2 { uint64_t *f_0; uint32_t f_8; };
 struct S3 { uint64_t *f_0; uint64_t f_8; };
 struct S4 { uint64_t f_0; uint32_t f_8; };
@@ -69,39 +71,42 @@ extern uint8_t Single_vtable_0; /* address: 0x4038 */
 extern uint8_t Virtual_vtable_0; /* address: 0x40c0 */
 extern uint8_t Virtual_vtable_16; /* address: 0x40f8 */
 
-int32_t sub_6f8();
-int32_t sub_7b8();
-int32_t sub_84c();
-int64_t dispatch();
+int32_t sub_6f8(uint32_t *a0);
+int32_t sub_7b8(uint32_t *a0);
+int32_t sub_84c(struct S4 *a0);
+int64_t dispatch(uint64_t *a0);
+int64_t operator_delete_6d0(int64_t a0);
+int64_t sub_7d8(int64_t a0);
+int64_t sub_884(int64_t a0);
+struct S1 *sub_6a0(struct S1 *a0, int32_t a1);
+struct S1 *sub_758(struct S1 *a0, int64_t a1);
+struct S1 *sub_808(struct S1 *a0, int64_t a1);
+uint64_t *sub_704(uint64_t *a0);
 uint64_t imported_value();
-uint64_t operator_delete_6d0();
-uint64_t sub_6a0();
-uint64_t sub_6f4();
-uint64_t sub_704();
-uint64_t sub_724();
-uint64_t sub_758();
-uint64_t sub_7a8();
-uint64_t sub_7d8();
-uint64_t sub_808();
-uint64_t sub_884();
 uint64_t vlk_exception_selector(void);
-uint64_t vlk_exception_value(void);
-void (_Unwind_Resume)(void *);
+_Noreturn void (_Unwind_Resume)(void *);
 void (__cxa_end_catch)(void);
 void *(__cxa_begin_catch)(void *);
-void sub_6d4();
-void sub_798();
+void *sub_724(void *a0);
+void *vlk_exception_value(void);
+void sub_6d4(struct S1 *a0, int64_t a1);
+void sub_6f4(struct S1 *a0, int64_t a1);
+void sub_798(uint64_t *a0);
+void sub_7a8(struct S1 *a0, int64_t a1);
 /* end vlk prelude */
 
 == 0x6a0 -
 -- decompile
 /* C++ object initialization or destruction: Root vtable at 0x4010. */
 /* vlk pseudo-C: sub_6a0 @ 0x6a0 */
+/* ref: 0x4010 __const */
 struct S1 *sub_6a0(struct S1 *a0, int32_t a1) {
-    a0->f_0 = (uintptr_t)(&Root_vtable_0);
+    a0->f_0 = &Root_vtable_0;
     a0->f_8 = a1;
     return a0;
 }
+-- references
+0x4010 __const
 
 == 0x6b4 -
 -- decompile
@@ -128,8 +133,7 @@ int64_t sub_6c0(int64_t a0) {
 == 0x6c4 -
 -- decompile
 /* vlk pseudo-C: sub_6c4 @ 0x6c4 */
-int64_t sub_6c4(int64_t a0) {
-    return a0;
+void sub_6c4(void) {
 }
 
 == 0x6c8 -
@@ -151,10 +155,13 @@ int64_t operator_delete_6d0(int64_t a0) {
 -- decompile
 /* C++ object initialization or destruction: Single vtable at 0x4038. */
 /* vlk pseudo-C: sub_6d4 @ 0x6d4 */
+/* ref: 0x4038 __const */
 void sub_6d4(struct S1 *a0, int64_t a1) {
     sub_6a0(a0, a1);
-    a0->f_0 = (uintptr_t)(&Single_vtable_0);
+    a0->f_0 = &Single_vtable_0;
 }
+-- references
+0x4038 __const
 
 == 0x6f4 -
 -- decompile
@@ -174,11 +181,16 @@ int32_t sub_6f8(uint32_t *a0) {
 -- decompile
 /* C++ object initialization or destruction: Single vtable at 0x4038. */
 /* vlk pseudo-C: sub_704 @ 0x704 */
+/* ref: 0x4038 __const */
+/* ref: 0x8028 __bss */
 uint64_t *sub_704(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Single_vtable_0);
-    g_8028 += 1;
+    *a0 = (uintptr_t)&Single_vtable_0;
+    ++g_8028;
     return a0;
 }
+-- references
+0x4038 __const
+0x8028 __bss
 
 == 0x724 -
 -- decompile
@@ -192,7 +204,7 @@ void *sub_724(void *a0) {
 -- decompile
 /* vlk pseudo-C: sub_728 @ 0x728 */
 int64_t sub_728(int64_t a0) {
-    sub_724(a0);
+    sub_724((void *)a0);
     operator_delete_6d0(a0);
     return a0;
 }
@@ -231,21 +243,29 @@ int64_t sub_750(int64_t a0) {
 /* C++ object initialization or destruction: Multiple vtable at 0x4060. */
 /* C++ object initialization or destruction: Multiple vtable at 0x4090. */
 /* vlk pseudo-C: sub_758 @ 0x758 */
+/* ref: 0x4060 __const */
+/* ref: 0x4090 __const */
 struct S1 *sub_758(struct S1 *a0, int64_t a1) {
     sub_6a0(a0, a1);
-    sub_798(&a0->f_10);
-    a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
-    a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
+    sub_798((uint64_t *)&a0->f_10);
+    a0->f_0 = &Multiple_vtable_0;
+    a0->f_10 = &Multiple_vtable_16;
     return a0;
 }
+-- references
+0x4060 __const
+0x4090 __const
 
 == 0x798 -
 -- decompile
 /* C++ object initialization or destruction: Other vtable at 0x4168. */
 /* vlk pseudo-C: sub_798 @ 0x798 */
+/* ref: 0x4168 __const */
 void sub_798(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Other_vtable_0);
+    *a0 = (uintptr_t)&Other_vtable_0;
 }
+-- references
+0x4168 __const
 
 == 0x7a8 -
 -- decompile
@@ -272,7 +292,7 @@ int32_t sub_7b8(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_7c4 @ 0x7c4 */
 int32_t sub_7c4(uint64_t a0) {
-    return sub_7b8(a0 - 16);
+    return sub_7b8((uint32_t *)(a0 - 16));
 }
 
 == 0x7cc -
@@ -329,13 +349,18 @@ struct S2 *sub_7e8(struct S2 *a0, struct S3 *a1) {
 /* C++ object initialization or destruction: Virtual vtable at 0x40c0. */
 /* C++ object initialization or destruction: Virtual vtable at 0x40f8. */
 /* vlk pseudo-C: sub_808 @ 0x808 */
+/* ref: 0x40c0 __const */
+/* ref: 0x40f8 __const */
 struct S1 *sub_808(struct S1 *a0, int64_t a1) {
     sub_6a0(&a0->f_10, a1);
-    a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
-    a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
+    a0->f_0 = &Virtual_vtable_0;
+    a0->f_10 = &Virtual_vtable_16;
     a0->f_8 = 4;
     return a0;
 }
+-- references
+0x40c0 __const
+0x40f8 __const
 
 == 0x84c -
 -- decompile
@@ -393,16 +418,12 @@ int64_t sub_88c(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: _dispatch @ 0x89c */
 int64_t dispatch(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)*a0))(); /* vtable slot 0 */
+    return /* unknown call arguments */ ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
 }
 
 == 0x8a8 _dispatch_multiple
 -- decompile
 /* vlk pseudo-C: _dispatch_multiple @ 0x8a8 */
-struct Multiple_vtable { uint64_t slots[3]; uint64_t (*method_3)(); };
-struct Root_base { unsigned char bytes[8]; };
-struct Other_base { unsigned char bytes[8]; };
-struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
 int64_t dispatch_multiple(uint64_t *a0) {
     return ((struct Multiple *)(a0))->vtable->method_3(a0); /* vtable slot 3: sub_7b8 */
 }
@@ -414,13 +435,13 @@ int64_t single(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
     sub_6f4(local_0, a0);
-    int64_t v2 = dispatch(local_0);
+    int64_t v1 = dispatch((uint64_t *)(local_0));
     sub_724(local_0);
-    return v2;
+    return v1;
 /* landing pad: an exception thrown by a call at 0x8d0-0x8d8 arrives here */
 L_8f8:
     sub_724(local_0);
-    _Unwind_Resume((void *)vlk_exception_value());
+    _Unwind_Resume(vlk_exception_value());
 }
 
 == 0x90c _multiple
@@ -430,8 +451,8 @@ int32_t multiple(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     sub_7a8(local_0, a0);
-    uint32_t v2 = dispatch(local_0);
-    return ((uint32_t)(sub_7b8(local_0))) + v2;
+    uint32_t v1 = dispatch((uint64_t *)(local_0));
+    return (uint32_t)sub_7b8((uint32_t *)(local_0)) + v1;
 }
 
 == 0x950 _virtual_base
@@ -441,7 +462,7 @@ int64_t virtual_base(int64_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-40] */
 
     sub_808(local_0, a0);
-    return dispatch((uint8_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
+    return dispatch((uint64_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
 }
 
 == 0x990 _catch_one
@@ -450,15 +471,12 @@ int64_t virtual_base(int64_t a0) {
    catch (Error) { handler L_9ac; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_one @ 0x990 */
-int64_t catch_one(void) {
-    int64_t v1;
-
-    return imported_value();
-L_9a0:
-    return v1;
+/* struct: a0 +0x0:uint32_t */
+int64_t catch_one(int64_t a0) {
+    return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x99c-0x9a0 arrives here */
 L_9ac:;
-    uint32_t *v2 = __cxa_begin_catch((void *)vlk_exception_value());
+    uint32_t *v2 = __cxa_begin_catch(vlk_exception_value());
     uint32_t v4 = *v2;
     __cxa_end_catch();
     return v4;
@@ -472,34 +490,30 @@ L_9ac:;
    catch (...) { handler L_9dc; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_many @ 0x9c0 */
-int64_t catch_many(void) {
-    uint64_t v6;
-    uint32_t *v2;
-    uint32_t v4;
+/* struct: a0 +0x0:uint32_t */
+int64_t catch_many(int64_t a0) {
+    uint32_t *v4;
+    uint32_t v8;
 
-    return imported_value();
-L_9d0:
-    return v6;
+    return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x9cc-0x9d0 arrives here */
 L_9dc:;
-    int32_t v1 = vlk_exception_selector();
-    if (v1 != 3) {
-        v2 = __cxa_begin_catch((void *)v6);
-        if (v1 != 2) {
-            uint32_t v3 = 0xffffffff;
-            __cxa_end_catch();
-            v6 = v3;
-            return v6;
-        }
-        v4 = 2;
+    void *v6 = vlk_exception_value();
+    int32_t v3 = vlk_exception_selector();
+    if (v3 == 3) {
+        v4 = __cxa_begin_catch(v6);
+        v8 = 1;
     } else {
-        v2 = __cxa_begin_catch((void *)v6);
-        v4 = 1;
+        v4 = __cxa_begin_catch(v6);
+        if (v3 != 2) {
+            __cxa_end_catch();
+            return 0xffffffff;
+        }
+        v8 = 2;
     }
-    uint32_t v5 = *v2 + v4;
+    uint32_t v9 = *v4 + v8;
     __cxa_end_catch();
-    v6 = v5;
-    return v6;
+    return v9;
 }
 
 == 0xa20 _catch_nested
@@ -513,36 +527,40 @@ L_9dc:;
    cleanup { handler L_a64; }
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_nested @ 0xa20 */
-int64_t catch_nested(void) {
-    void *v1;
+int64_t catch_nested(int64_t a0) {
+    int64_t v10;
 
-    return (uintptr_t)((void *)(imported_value()));
-L_a30:
-    return (uintptr_t)v1;
+    return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0xa2c-0xa30 arrives here */
 L_a3c:;
     int32_t v2 = vlk_exception_selector();
-    void *v10 = (void *)vlk_exception_value();
+    void *v9 = vlk_exception_value();
     if (v2 == 2) {
-        uint32_t *v4 = __cxa_begin_catch(v10);
-        int64_t v11 = imported_value(*v4);
-        __cxa_end_catch();
-        return v11;
-    /* landing pad: an exception thrown by a call at 0xa58-0xa5c arrives here */
-    L_a64:
-        v2 = vlk_exception_selector();
-        v10 = (void *)vlk_exception_value();
-        __cxa_end_catch();
+        uint32_t *v4 = __cxa_begin_catch(v9);
+        v10 = imported_value(*v4);
+    } else {
+        if (v2 != 1) {
+            _Unwind_Resume(v9);
+        }
+        uint32_t *v8 = __cxa_begin_catch(v9);
+        uint32_t v5 = *v8;
+        v10 = v5 + 3;
     }
-L_a70:
-    if (v2 != 1) {
-        _Unwind_Resume(v10);
-    }
-    uint32_t *v9 = __cxa_begin_catch(v10);
-    uint32_t v12 = *v9;
-    uint32_t v13 = v12 + 3;
     __cxa_end_catch();
-    return v13;
+    return v10;
+/* landing pad: an exception thrown by a call at 0xa58-0xa5c arrives here */
+L_a64:;
+    int32_t v11 = vlk_exception_selector();
+    void *v12 = vlk_exception_value();
+    __cxa_end_catch();
+    if (v11 != 1) {
+        _Unwind_Resume(v12);
+    }
+    uint32_t *v13 = __cxa_begin_catch(v12);
+    uint32_t v14 = *v13;
+    uint32_t v15 = v14 + 3;
+    __cxa_end_catch();
+    return v15;
 }
 
 == 0xa98 _catch_cleanup
@@ -552,21 +570,16 @@ L_a70:
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: _catch_cleanup @ 0xa98 */
 int32_t catch_cleanup(int64_t a0) {
-    uint64_t v2;
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-30] */
 
-    v2 = a0;
-    sub_6f4(local_0, v2);
-    a0 = sub_6f8(local_0);
-    int32_t v1 = imported_value();
+    sub_6f4(local_0, a0);
+    int32_t v4 = imported_value((int64_t)sub_6f8((uint32_t *)(local_0)));
     sub_724(local_0);
-    return v1;
-L_acc:
-    return v1;
+    return v4;
 /* landing pad: an exception thrown by a call at 0xabc-0xac0 arrives here */
 L_ae0:
     sub_724(local_0);
-    __cxa_begin_catch((void *)vlk_exception_value());
+    __cxa_begin_catch(vlk_exception_value());
     __cxa_end_catch();
     return -2;
 }
@@ -580,12 +593,20 @@ int64_t operator_delete_b00(int64_t a0) {
 
 == 0xb04 __Unwind_Resume
 -- decompile
+-- references
+0x8000 __la_symbol_ptr
 
 == 0xb10 imported_value(int)
 -- decompile
+-- references
+0x8008 __la_symbol_ptr
 
 == 0xb1c ___cxa_begin_catch
 -- decompile
+-- references
+0x8010 __la_symbol_ptr
 
 == 0xb28 ___cxa_end_catch
 -- decompile
+-- references
+0x8018 __la_symbol_ptr

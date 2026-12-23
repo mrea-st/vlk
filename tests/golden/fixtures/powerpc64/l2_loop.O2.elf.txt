@@ -4,10 +4,9 @@
 0x10010410 236 sum_skip_odd symtab,dwarf,unwind
 0x10010500 84 find_first symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x10030560 */
+extern volatile int sink; /* address: 0x10030560 */
 /* end vlk prelude */
 
 == 0x10010240 sum_while
@@ -22,45 +21,35 @@ int sum_while(int n) {
     uint32_t v2 = 0;
     int32_t v3 = 0;
     if ((uint32_t)n >= 8) {
-        uint64_t i = (((uint32_t)(n & 0x7ffffff8) - 8) >> 3) + 1;
-        do {
-            v3 = v2 + v3;
+        for (uint64_t i = (((uint32_t)(n & 0x7ffffff8) - 8) >> 3) + 1; i != 0; i--) {
+            v3 += v2;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 1;
+            v3 = v2 + v3 + 1;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 2;
+            v3 = v2 + v3 + 2;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 3;
+            v3 = v2 + v3 + 3;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 4;
+            v3 = v2 + v3 + 4;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 5;
+            v3 = v2 + v3 + 5;
             sink = v3;
-            v3 = v2 + v3;
-            v3 = (uint32_t)v3 + 6;
+            v3 = v2 + v3 + 6;
             sink = v3;
-            v3 = v2 + v3;
+            v3 += v2;
             v2 += 8;
-            v3 = (uint32_t)v3 + 7;
+            v3 += 7U;
             sink = v3;
-            --i;
-        } while (i != 0);
+        }
         if (v1 == 0) {
             return v3;
         }
     }
-    uint64_t i_2 = (uint64_t)(v1 - 1) + 1;
-    do {
-        v3 = v2 + v3;
+    for (uint64_t i_2 = (uint64_t)(v1 - 1) + 1; i_2 != 0; i_2--) {
+        v3 += v2;
         ++v2;
         sink = v3;
-        --i_2;
-    } while (i_2 != 0);
+    }
     return v3;
 }
 -- references
@@ -77,31 +66,29 @@ int count_down(int n) {
     uint32_t v4 = v3 & 0x7;
     if (v1 >= 8) {
         uint64_t v5 = (((v3 & 0x7ffffff8) - 8) >> 3) + 1;
-        uint32_t v12 = 4;
-        do {
-            sink = v12 - 3;
-            sink = v12 - 2;
-            sink = v12 - 1;
-            sink = v12;
-            sink = v12 + 1;
-            sink = v12 + 2;
-            sink = v12 + 3;
-            v2 = v12 + 4;
-            v12 += 8;
+        uint32_t v9 = 4;
+        while (v5 != 0) {
+            sink = v9 - 3;
+            sink = v9 - 2;
+            sink = v9 - 1;
+            sink = v9;
+            sink = v9 + 1;
+            sink = v9 + 2;
+            sink = v9 + 3;
+            v2 = v9 + 4;
+            v9 += 8;
             sink = v2;
             --v5;
-        } while (v5 != 0);
+        }
         if (v4 == 0) {
             return v3;
         }
     }
-    uint32_t v13 = v2 + 1;
-    uint64_t i = (uint64_t)(v4 - 1) + 1;
-    do {
-        sink = v13;
-        ++v13;
-        --i;
-    } while (i != 0);
+    uint32_t v10 = v2 + 1;
+    for (uint64_t i = (uint64_t)(v4 - 1) + 1; i != 0; i--) {
+        sink = v10;
+        ++v10;
+    }
     return v3;
 }
 -- references
@@ -119,36 +106,29 @@ int sum_skip_odd(int n) {
     int32_t v2 = 0;
     int32_t v3 = 0;
     if ((uint32_t)n >= 8) {
-        uint64_t i = (((uint32_t)(n & 0x7ffffff8) - 8) >> 3) + 1;
-        do {
-            v3 = (uint32_t)v2 + v3;
-            v3 = (uint32_t)v3 + 1;
+        for (uint64_t i = (((uint32_t)(n & 0x7ffffff8) - 8) >> 3) + 1; i != 0; i--) {
+            v3 = (uint32_t)v2 + v3 + 1;
             sink = v3;
-            v3 = (uint32_t)v2 + v3;
-            v3 = (uint32_t)v3 + 3;
+            v3 = (uint32_t)v2 + v3 + 3;
             sink = v3;
-            v3 = (uint32_t)v2 + v3;
-            v3 = (uint32_t)v3 + 5;
+            v3 = (uint32_t)v2 + v3 + 5;
             sink = v3;
-            v3 = (uint32_t)v2 + v3;
-            v2 = (uint32_t)v2 + 8;
-            v3 = (uint32_t)v3 + 7;
+            v3 += (uint32_t)v2;
+            v2 += 8U;
+            v3 += 7U;
             sink = v3;
-            --i;
-        } while (i != 0);
+        }
         if (v1 == 0) {
             return v3;
         }
     }
-    uint64_t i_2 = (uint64_t)(v1 - 1) + 1;
-    do {
+    for (uint64_t i_2 = (uint64_t)(v1 - 1) + 1; i_2 != 0; i_2--) {
         if ((v2 & 0x1) > 0) {
-            v3 = (uint32_t)v3 + v2;
+            v3 += (uint32_t)v2;
             sink = v3;
         }
-        v2 = (uint32_t)v2 + 1;
-        --i_2;
-    } while (i_2 != 0);
+        v2 += 1U;
+    }
     return v3;
 }
 -- references
@@ -157,22 +137,19 @@ int sum_skip_odd(int n) {
 == 0x10010500 find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x10010500 */
-int find_first(int *p, int n, int v) {
+int find_first(const int *p, int n, int v) {
     if (n <= 0) {
         return -1;
     }
-    int *v3 = p - 0x1;
-    int32_t v4 = 0;
-    uint64_t v5 = n & 0xffffffff;
-    while (true) {
-        int32_t v6 = v3[1];
-        ++v3;
-        if (v6 == v) break;
-        v4 = (uint32_t)v4 + 1;
-        --v5;
-        if (v5 == 0) {
-            return -1;
+    const int *v2 = p - 0x1;
+    int32_t v3 = 0;
+    for (uint64_t i = n & 0xffffffff; i != 0; i--) {
+        int32_t v5 = v2[1];
+        ++v2;
+        if (v5 == v) {
+            return v3;
         }
+        v3 += 1U;
     }
-    return v4;
+    return -1;
 }

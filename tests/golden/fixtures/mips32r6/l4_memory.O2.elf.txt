@@ -6,6 +6,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct point { int x; int y; };
+
 extern int g_counter; /* address: 0x30210 */
 extern uint32_t banner; /* address: 0x301f0 */
 /* end vlk prelude */
@@ -13,7 +15,6 @@ extern uint32_t banner; /* address: 0x301f0 */
 == 0x20160 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x20160 */
-struct point { int x; int y; };
 int point_dot(struct point *a, struct point *b) {
     return (uint32_t)b->y * a->y + (uint32_t)b->x * a->x;
 }
@@ -21,16 +22,16 @@ int point_dot(struct point *a, struct point *b) {
 == 0x20180 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x20180 */
-int array_sum(int *a, int n) {
+int array_sum(const int *a, int n) {
     if (n <= 0) {
         return 0;
     }
-    int *v1 = (int *)((uint8_t *)a + (int32_t)((uint64_t)n << 2));
+    const int *v1 = a + n;
     int32_t v2 = 0;
     do {
         uint32_t v3 = *a;
         ++a;
-        v2 = v3 + v2;
+        v2 += v3;
     } while (a != v1);
     return v2;
 }
@@ -40,7 +41,7 @@ int array_sum(int *a, int n) {
 /* vlk pseudo-C: bump @ 0x201ac */
 /* ref: 0x30210 .bss */
 void bump(void) {
-    g_counter += 1;
+    g_counter += 1U;
 }
 -- references
 0x30210 .bss

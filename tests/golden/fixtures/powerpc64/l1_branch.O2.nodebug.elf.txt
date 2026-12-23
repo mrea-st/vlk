@@ -9,7 +9,7 @@
 == 0x100101b0 classify
 -- decompile
 /* vlk pseudo-C: classify @ 0x100101b0 */
-int64_t classify(int64_t a0) {
+int32_t classify(int64_t a0) {
     return ((int32_t)a0 < 0 ? -1 : -(uint64_t)a0 >> 63);
 }
 
@@ -23,6 +23,6 @@ int64_t clamp(int64_t a0, int64_t a1, int64_t a2) {
 == 0x10010200 sign_of
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x10010200 */
-int64_t sign_of(int64_t a0) {
+int32_t sign_of(int64_t a0) {
     return ((int32_t)a0 < 0 ? -1 : -(uint64_t)a0 >> 63);
 }

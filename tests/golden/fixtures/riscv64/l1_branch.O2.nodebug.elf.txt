@@ -9,7 +9,7 @@
 == 0x111ac classify
 -- decompile
 /* vlk pseudo-C: classify @ 0x111ac */
-int64_t classify(int64_t a0) {
+int32_t classify(int64_t a0) {
     return (0 < a0) - ((uint64_t)a0 >> 63);
 }
 
@@ -17,21 +17,19 @@ int64_t classify(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: clamp @ 0x111b8 */
 int64_t clamp(int64_t a0, int64_t a1, int64_t a2) {
+    int64_t v1 = a0;
     if (a0 >= a2) {
-        if (a0 < a1) {
-            return a1;
-        }
-        return a2;
+        v1 = a2;
     }
-    if (a0 >= a1) {
-        return a0;
+    if (a0 < a1) {
+        return a1;
     }
-    return a1;
+    return v1;
 }
 
 == 0x111d0 sign_of
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x111d0 */
-int64_t sign_of(int64_t a0) {
+int32_t sign_of(int64_t a0) {
     return (0 < a0) - ((uint64_t)a0 >> 63);
 }

@@ -40,7 +40,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
                 Mnemonic::Blsmsk => (Expr::bin(BinOp::Xor, below, source.clone()), Cond::Eq),
                 _ => (Expr::bin(BinOp::And, below, source.clone()), Cond::Eq),
             };
-            let carry = Expr::truth(carry, source, zero());
+            let carry = Expr::holds(carry, width, source, zero());
             return result(lifter, instruction, value, carry);
         }
         // Bytes 0 and 1 of the control give the field's start and length; bits past
@@ -62,7 +62,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         Mnemonic::Bzhi => {
             let (source, index) = (operand(instruction, 1)?, operand(instruction, 2)?);
             let index = Expr::bin(BinOp::And, index, Expr::number(0xff));
-            let carry = Expr::truth(Cond::Cs, index.clone(), Expr::number(bits));
+            let carry = Expr::holds(Cond::Cs, 8, index.clone(), Expr::number(bits));
             return result(lifter, instruction, low_bits(source, &index, bits), carry);
         }
         Mnemonic::Pext | Mnemonic::Pdep => {
@@ -124,7 +124,7 @@ fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Ex
 
 /// `then` where the byte `index` is below `bits`, and `els` elsewhere.
 fn below(index: &Expr, bits: u64, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Cc, index.clone(), Expr::number(bits), then, els)
+    Expr::select(Cond::Cc, 8, index.clone(), Expr::number(bits), then, els)
 }
 
 /// The low `count` bits of `value`, all of them where `count` is at least `bits`.

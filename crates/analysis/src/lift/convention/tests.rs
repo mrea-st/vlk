@@ -339,3 +339,23 @@ fn the_write_barrier_up_to_go_1_20_writes_the_pointer_itself() {
     let calls = barrier_calls(&Program::new(image), "main.store", "runtime.gcWriteBarrier");
     assert_eq!(calls, [(vec![2, 3], vec![])]);
 }
+
+/// `runtime.vgetrandom1` takes its arguments in Go's registers and rounds its stack pointer
+/// for the kernel's code; `runtime.send` calls Go functions through pointers.
+#[test]
+fn arm64_assembly_that_rounds_its_stack_pointer_calls_c_through_pointers() {
+    let program = fixture("go_probe_arm64_1_27");
+    let image = program.image();
+    for (name, through) in [
+        ("runtime.vgetrandom1", Convention::Aapcs64),
+        ("runtime.send", Convention::GoArm64),
+    ] {
+        let mut functions = image.functions.values();
+        let addr = functions
+            .find(|function| function.name.as_deref() == Some(name))
+            .unwrap()
+            .addr;
+        assert_eq!(convention_of(&program, addr), Convention::GoArm64, "{name}");
+        assert_eq!(pointer_convention(image, addr), through, "{name}");
+    }
+}

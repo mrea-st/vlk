@@ -53,14 +53,14 @@ uint32_t sub_180001020(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001030 @ 0x180001030 */
 uint64_t sub_180001030(uint64_t a0) {
-    return (uint64_t)(((unsigned __int128)a0 * 0xaaaaaaaaaaaaaaab) >> 64) >> 1;
+    return a0 / 3;
 }
 
 == 0x180001050 -
 -- decompile
 /* vlk pseudo-C: sub_180001050 @ 0x180001050 */
 uint64_t sub_180001050(uint64_t a0) {
-    return (uint64_t)(((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64) >> 3;
+    return a0 / 10;
 }
 
 == 0x180001070 -
@@ -130,21 +130,21 @@ int64_t sub_180001150(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001180 @ 0x180001180 */
 uint64_t sub_180001180(uint64_t a0) {
-    return a0 - ((uint64_t)(((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64) >> 2 & 0xfffffffffffffffe) * 5;
+    return a0 % 10;
 }
 
 == 0x1800011b0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011b0 @ 0x1800011b0 */
 int64_t sub_1800011b0(int64_t a0) {
-    return a0 - ((a0 >= 0 ? a0 : (int64_t)((uint64_t)a0 + 15)) & 0xfffffffffffffff0);
+    return a0 % 16;
 }
 
 == 0x1800011d0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011d0 @ 0x1800011d0 */
 int32_t sub_1800011d0(int32_t a0) {
-    return a0 - ((a0 >= 0 ? a0 : (uint32_t)a0 + 3) & 0xfffffffffffffffc);
+    return a0 % 4;
 }
 
 == 0x1800011e0 -

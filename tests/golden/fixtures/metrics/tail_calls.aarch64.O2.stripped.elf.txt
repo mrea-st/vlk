@@ -5,7 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t sub_21017c();
+int32_t sub_21017c(uint32_t a0);
 /* end vlk prelude */
 
 == 0x21017c -

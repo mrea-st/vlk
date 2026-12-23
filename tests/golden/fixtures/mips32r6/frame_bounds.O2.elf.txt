@@ -8,30 +8,27 @@
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
 unsigned long long frame_bounds(unsigned long long seed) {
-    uintptr_t v1;
-    uintptr_t v9;
-    _Alignas(16) uint8_t local_0[0x210]; /* [sp-200] */
+    _Alignas(16) volatile unsigned long long values[0x40]; /* [sp-200] */
 
-    uint32_t v12 = seed;
-    uint32_t v13 = seed >> 32;
-    v1 = (uintptr_t)(local_0);
-    int32_t v2 = (uintptr_t)(local_0 + 0x200);
+    uint32_t v7 = seed;
+    uint32_t v8 = seed >> 32;
+    uintptr_t i = (uintptr_t)((uint8_t *)&values);
     do {
-        uint32_t v4 = (uint64_t)v12 * 0x19660d >> 32;
-        *(uint32_t *)(uintptr_t)(uint32_t)v1 = v12;
-        *(uint32_t *)((v1 + 4) & 0xffffffff) = v13;
-        uint32_t v6 = v12 * 0x19660d;
-        v12 = v6 + 0x3c6ef35f;
-        v13 = v4 + v13 * 0x19660d + (v12 < v6);
-        v1 = (v1 + 8) & 0xffffffff;
-    } while ((uint32_t)v1 != (uint32_t)v2);
-    int32_t v8 = 0;
-    v9 = (uintptr_t)(local_0);
-    uint32_t v10 = 0;
+        *(uint32_t *)i = v7;
+        *(uint32_t *)(i + 0x4) = v8;
+        uint32_t v2 = ((uint64_t)v7 * 0x19660d >> 32) + v8 * 0x19660d;
+        uint32_t v3 = v7 * 0x19660d;
+        v7 = v3 + 0x3c6ef35f;
+        v8 = v2 + (v7 < v3);
+        i += 8;
+    } while (i != (uintptr_t)(values + 0x40));
+    int32_t v4 = 0;
+    uintptr_t v5 = (uintptr_t)((uint8_t *)&values);
+    uint32_t v6 = 0;
     do {
-        v10 = *(uint32_t *)((v9 + 4) & 0xffffffff) ^ v10;
-        v8 = *(uint32_t *)(uintptr_t)(uint32_t)v9 ^ v8;
-        v9 = (v9 + 8) & 0xffffffff;
-    } while ((uint32_t)v9 != (uint32_t)v2);
-    return (uint32_t)v8 | (uint64_t)v10 << 32;
+        v6 ^= *(uint32_t *)(v5 + 0x4);
+        v4 ^= *(uint32_t *)v5;
+        v5 += 8;
+    } while (v5 != (uintptr_t)(values + 0x40));
+    return (uint32_t)v4 | (uint64_t)v6 << 32;
 }

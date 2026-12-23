@@ -68,7 +68,10 @@ pub(super) fn arguments(
     {
         return BTreeMap::new();
     }
-    let mut ir = kept_in_variables(FunctionIr::new(isa, convention, blocks.to_vec()));
+    let mut ir = kept_in_variables(FunctionIr {
+        big_endian: high_first,
+        ..FunctionIr::new(isa, convention, blocks.to_vec())
+    });
     let mut uses = Uses {
         high_first,
         ..Uses::default()
@@ -150,9 +153,13 @@ pub(super) fn result(
     convention: Convention,
     blocks: &[Block],
     [low, high]: [u16; 2],
+    high_first: bool,
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> Option<Precision> {
-    let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
+    let mut ir = FunctionIr {
+        big_endian: high_first,
+        ..FunctionIr::new(isa, convention, blocks.to_vec())
+    };
     for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
         if let StmtKind::Ret { value, .. } = &mut stmt.kind {
             *value = super::join(Expr::reg(low, 64), Expr::reg(high, 64));
@@ -339,7 +346,14 @@ fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
 /// too where it mixes an argument word with something else.
 fn moved(expr: &Expr, held: &Copies) -> Option<Halves> {
     match expr {
-        Expr::Reg { index, .. } => held.get(index).copied(),
+        Expr::Reg { index, width } => {
+            let [low, high] = *held.get(index)?;
+            match width {
+                64.. => Some([low, high]),
+                32 => Some([low, Half::Zero]),
+                _ => None,
+            }
+        }
         Expr::Const(value, _) => Some([*value as u32, (*value >> 32) as u32].map(|half| {
             if half == 0 {
                 Half::Zero
@@ -648,7 +662,14 @@ mod tests {
                 (0x20, returning(other)),
             ]
             .map(|(start, stmts)| Block { start, stmts });
-            super::result(Isa::Arm32, Convention::Aapcs32, &blocks, [0, 1], &|_| None)
+            super::result(
+                Isa::Arm32,
+                Convention::Aapcs32,
+                &blocks,
+                [0, 1],
+                false,
+                &|_| None,
+            )
         };
         assert_eq!(of(&float), Some(Precision::Single));
         assert_eq!(of(&constant), Some(Precision::Single));

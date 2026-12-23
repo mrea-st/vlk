@@ -5,6 +5,8 @@
 0x201d0 52 sum_arr symtab,dwarf
 /* vlk prelude */
 #include <stdint.h>
+
+struct pair { int a; int b; };
 /* end vlk prelude */
 
 == 0x20150 sum3
@@ -23,14 +25,12 @@ int helper(int x) {
     }
     uint64_t v1 = ((uint64_t)(uint32_t)x - 1) * ((uint32_t)x - 2);
     uint32_t v2 = v1;
-    uint32_t v3 = (v2 & 0xfffffffe) + (v2 >> 1 | v1 >> 32 << 31);
-    return x + (v2 * ((uint32_t)x - 3) >> 1) * 0x55555556 + v3 - 1;
+    return x + (v2 * ((uint32_t)x - 3) >> 1) * 0x55555556 + ((v2 & 0xfffffffe) + (v2 >> 1 | v1 >> 32 << 31)) - 1;
 }
 
 == 0x201c0 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x201c0 */
-struct pair { int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->b + p->a;
 }
@@ -38,16 +38,16 @@ int pair_sum(struct pair *p) {
 == 0x201d0 sum_arr
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x201d0 */
-int sum_arr(int *p, int n) {
+int sum_arr(const int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    int *v1 = (int *)((uint8_t *)p + (int32_t)((uint64_t)n << 2));
+    const int *v1 = p + n;
     int32_t v2 = 0;
     do {
         uint32_t v3 = *p;
         ++p;
-        v2 = v3 + v2;
+        v2 += v3;
     } while (p != v1);
     return v2;
 }

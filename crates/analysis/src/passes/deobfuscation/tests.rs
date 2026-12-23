@@ -2,7 +2,7 @@ use super::*;
 use crate::passes::simplify::algebraic;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Cond, RegRef, VARIABLE_BASE};
-use vlk_smt::smt::{self, Proofs, raw_bin};
+use vlk_smt::smt::{self, Proofs};
 
 #[test]
 fn identities_are_proved_at_every_integer_width() {
@@ -12,29 +12,29 @@ fn identities_are_proved_at_every_integer_width() {
     let mut proofs = Proofs::default();
     for bits in [8, 16, 32, 64] {
         let x = Expr::reg(0, bits);
-        let mut identities = vec![raw_bin(
+        let mut identities = vec![Expr::unfolded(
             BinOp::And,
             x.clone(),
-            raw_bin(BinOp::Xor, x.clone(), Expr::number(u64::MAX)),
+            Expr::unfolded(BinOp::Xor, x.clone(), Expr::number(u64::MAX)),
         )];
         for op in [BinOp::Add, BinOp::Sub] {
             for offset in [1, 3, u64::MAX] {
-                let product = raw_bin(
+                let product = Expr::unfolded(
                     BinOp::Mul,
                     x.clone(),
-                    raw_bin(op, x.clone(), Expr::number(offset)),
+                    Expr::unfolded(op, x.clone(), Expr::number(offset)),
                 );
-                identities.push(raw_bin(BinOp::And, product.clone(), Expr::number(1)));
-                identities.push(raw_bin(BinOp::ModU, product, Expr::number(2)));
+                identities.push(Expr::unfolded(BinOp::And, product.clone(), Expr::number(1)));
+                identities.push(Expr::unfolded(BinOp::ModU, product, Expr::number(2)));
             }
         }
         for op in [BinOp::Add, BinOp::Sub] {
-            let odd = raw_bin(BinOp::Or, Expr::reg(1, 64), Expr::number(1));
-            let product = raw_bin(BinOp::Mul, x.clone(), raw_bin(op, x.clone(), odd));
+            let odd = Expr::unfolded(BinOp::Or, Expr::reg(1, 64), Expr::number(1));
+            let product = Expr::unfolded(BinOp::Mul, x.clone(), Expr::unfolded(op, x.clone(), odd));
             for (reduction, divisor) in [(BinOp::And, 1), (BinOp::ModU, 2)] {
                 proofs.expression(
                     format!("constant-predicate/{bits}/{op:?}/{reduction:?}/odd-offset"),
-                    &raw_bin(reduction, product.clone(), Expr::number(divisor)),
+                    &Expr::unfolded(reduction, product.clone(), Expr::number(divisor)),
                     &Expr::number(0),
                     64,
                 );
@@ -66,12 +66,12 @@ fn identities_are_proved_at_every_integer_width() {
 fn uncertain_or_faulting_expressions_remain() {
     let x = Expr::reg(0, 32);
     for offset in [0, 2, 4] {
-        let bit = raw_bin(
+        let bit = Expr::unfolded(
             BinOp::And,
-            raw_bin(
+            Expr::unfolded(
                 BinOp::Mul,
                 x.clone(),
-                raw_bin(BinOp::Add, x.clone(), Expr::number(offset)),
+                Expr::unfolded(BinOp::Add, x.clone(), Expr::number(offset)),
             ),
             Expr::number(1),
         );
@@ -83,12 +83,12 @@ fn uncertain_or_faulting_expressions_remain() {
             width: 4,
             signed: false,
         },
-        raw_bin(BinOp::DivU, x.clone(), Expr::number(0)),
-        raw_bin(BinOp::ModS, x, Expr::number(0)),
+        Expr::unfolded(BinOp::DivU, x.clone(), Expr::number(0)),
+        Expr::unfolded(BinOp::ModS, x, Expr::number(0)),
     ] {
-        let complement = raw_bin(BinOp::Xor, value.clone(), Expr::number(u64::MAX));
+        let complement = Expr::unfolded(BinOp::Xor, value.clone(), Expr::number(u64::MAX));
         assert_ne!(
-            algebraic(raw_bin(BinOp::And, value, complement)),
+            algebraic(Expr::unfolded(BinOp::And, value, complement)),
             Expr::number(0)
         );
     }

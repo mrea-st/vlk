@@ -4,10 +4,12 @@
 0x180001070 52 saved_xmm symtab,dwarf,unwind
 0x1800010b0 52 make_triple symtab,dwarf,unwind
 0x1800010f0 87 stack_arguments symtab,dwarf,unwind
-0x180001150 16 __chkstk symtab,plt
+0x180001150 16 __chkstk plt,symtab
 0x180001160 6 imported_value plt
 /* vlk prelude */
 #include <stdint.h>
+
+struct triple { unsigned long long a; unsigned long long b; unsigned long long c; };
 
 uint64_t imported_value();
 /* end vlk prelude */
@@ -17,7 +19,7 @@ uint64_t imported_value();
 /* vlk pseudo-C: call_import @ 0x180001000 */
 /* ref: 0x1800020a0 .rdata */
 int call_import(int value) {
-    return ((uint32_t)(imported_value(value & 0xffffffff))) + 3;
+    return (uint32_t)imported_value(value) + 3;
 }
 -- references
 0x1800020a0 .rdata
@@ -29,8 +31,7 @@ int large_frame(int index) {
     _Alignas(16) uint8_t local_0[0x2008]; /* [sp-2008] */
 
     *(uint32_t *)(local_0 + 0x2004) = index;
-    uint16_t v1 = index;
-    *(uint8_t *)((uintptr_t)(local_0 + 0x4) + (v1 & 0x1fff)) = v1;
+    *(uint8_t *)((uintptr_t)(local_0 + 0x4) + (index & 0x1fff)) = index;
     return (int8_t)*(uint8_t *)((uintptr_t)(local_0 + 0x4) + (*(uint32_t *)(local_0 + 0x2004) & 0x1fff));
 }
 
@@ -39,11 +40,9 @@ int large_frame(int index) {
 /* vlk pseudo-C: saved_xmm @ 0x180001070 */
 /* ref: 0x1800020a0 .rdata */
 double saved_xmm(double value) {
-    double local_0; /* [sp-10] */
-
-    local_0 = value;
+    double v2 = value;
     uint32_t v1 = imported_value(7);
-    return local_0 + (int32_t)v1;
+    return v2 + (int32_t)v1;
 }
 -- references
 0x1800020a0 .rdata
@@ -51,11 +50,6 @@ double saved_xmm(double value) {
 == 0x1800010b0 make_triple
 -- decompile
 /* vlk pseudo-C: make_triple @ 0x1800010b0 */
-struct triple {
-    __attribute__((aligned(8))) unsigned long long a;
-    unsigned long long b;
-    unsigned long long c;
-};
 struct triple make_triple(unsigned long long value) {
     struct triple result = {0};
 

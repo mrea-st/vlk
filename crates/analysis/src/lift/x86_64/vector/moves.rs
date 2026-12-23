@@ -296,7 +296,7 @@ fn test_bits(lifter: &mut Lifter, a: &[Expr], b: &[Expr]) {
             })
             .reduce(|a, b| Expr::bin(BinOp::Or, a, b))
             .unwrap_or(Expr::number(0));
-        Expr::truth(Cond::Eq, value, Expr::number(0))
+        Expr::holds(Cond::Eq, 64, value, Expr::number(0))
     };
     let byte = Expr::bin(
         BinOp::Or,

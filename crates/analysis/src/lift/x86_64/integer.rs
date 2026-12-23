@@ -89,7 +89,7 @@ pub(super) fn lift_exchange(lifter: &mut Lifter, instruction: &Instruction) -> O
             let expected = Lifter::read_reg(RAX, width);
             let old = hold(lifter, current);
             let select = |then: Expr, els: Expr| {
-                Expr::choice(Cond::Eq, old.clone(), expected.clone(), then, els)
+                Expr::select(Cond::Eq, width, old.clone(), expected.clone(), then, els)
             };
             // The flags compare the accumulator with the old value.
             lifter.set_flags(Flags::difference(width, expected.clone(), old.clone()));
@@ -116,7 +116,14 @@ pub(super) fn write_accumulator(lifter: &mut Lifter, old: Expr, expected: Expr, 
         lifter.assign(RAX, width, old);
         return;
     }
-    let accumulator = Expr::choice(Cond::Eq, old.clone(), expected, Expr::reg(RAX, 64), old);
+    let accumulator = Expr::select(
+        Cond::Eq,
+        width,
+        old.clone(),
+        expected,
+        Expr::reg(RAX, 64),
+        old,
+    );
     lifter.assign(RAX, 64, accumulator);
 }
 
@@ -127,8 +134,9 @@ pub(super) fn bit_string_word(address: Expr, bit: Expr, width: u8) -> Expr {
         value: Box::new(bit),
         width,
     };
-    let word = Expr::bin(
+    let word = Expr::op(
         BinOp::Sar,
+        64,
         signed,
         Expr::number(u64::from((width * 8).trailing_zeros())),
     );
@@ -417,7 +425,7 @@ pub(super) fn signed_product_lost(a: &Expr, b: &Expr, width: u8) -> Expr {
         return Expr::bin(
             BinOp::Xor,
             Expr::bin(BinOp::MulHighS, a.clone(), b.clone()),
-            Expr::bin(BinOp::Sar, product, Expr::number(63)),
+            Expr::op(BinOp::Sar, 64, product, Expr::number(63)),
         );
     }
     let extend = |value: Expr, bytes: u8| Expr::SignExtend {
@@ -573,9 +581,9 @@ fn minus(value: Expr, less: Expr) -> Expr {
     Expr::bin(BinOp::Sub, value, less)
 }
 
-/// `then`, or `els` where `count` is zero.
+/// `then`, or `els` where the count in the low byte `count` is zero.
 fn unless_zero(count: &Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Eq, count.clone(), Expr::number(0), els, then)
+    Expr::select(Cond::Eq, 8, count.clone(), Expr::number(0), els, then)
 }
 
 /// Leaves the destination as it was for a zero source (as processors do, though Intel
@@ -585,7 +593,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
     let (source, width) = (operand(instruction, 1)?, operand_width(instruction, 1)?);
     let count = |op| Expr::apply(op, vec![source.clone()]);
     let zero = || Expr::number(0);
-    let empty = Expr::truth(Cond::Eq, source.clone(), zero());
+    let empty = Expr::holds(Cond::Eq, width, source.clone(), zero());
     let (value, flags) = match instruction.mnemonic() {
         Mnemonic::Tzcnt | Mnemonic::Lzcnt => {
             let value = count(if instruction.mnemonic() == Mnemonic::Tzcnt {
@@ -624,7 +632,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
                     count(Operation::CountLeadingZeros(width)),
                 )
             };
-            let value = Expr::choice(Cond::Eq, source.clone(), zero(), old, found);
+            let value = Expr::select(Cond::Eq, width, source.clone(), zero(), old, found);
             lifter.set_flags(Flags::result(width, source.clone()).without(ALL & !ZERO));
             match whole {
                 Some(index) => lifter.assign(index, 64, value),
@@ -676,7 +684,6 @@ pub(super) fn with_carry(
     };
     let result = Expr::bin(BinOp::And, value.clone(), Expr::number(mask(width.into())));
     let bit = |value, shift| Expr::bin(BinOp::Shl, value, Expr::number(shift));
-    let truth = Expr::truth;
     let sign = |value| {
         Expr::bin(
             BinOp::And,
@@ -684,7 +691,7 @@ pub(super) fn with_carry(
             Expr::number(1),
         )
     };
-    let zero = truth(Cond::Eq, result.clone(), Expr::number(0));
+    let zero = Expr::holds(Cond::Eq, width, result.clone(), Expr::number(0));
     let adjust = Expr::bin(
         BinOp::And,
         Expr::bin(
@@ -788,8 +795,14 @@ pub(super) fn stack_reads_before(value: Expr, delta: u64) -> Expr {
             index: RSP,
             width: 64,
         } => Expr::bin(BinOp::Add, Lifter::read_reg(RSP, 64), Expr::number(delta)),
-        Expr::Bin { op, lhs, rhs, .. } => Expr::bin(
+        Expr::Bin {
             op,
+            width,
+            lhs,
+            rhs,
+        } => Expr::op(
+            op,
+            width,
             stack_reads_before(*lhs, delta),
             stack_reads_before(*rhs, delta),
         ),

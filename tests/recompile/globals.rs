@@ -68,7 +68,7 @@ fn printed_global_views_preserve_addresses_and_memory() {
                 store(
                     Expr::address(address),
                     write_width,
-                    Expr::bin(
+                    Expr::inferred(
                         op,
                         load(Expr::address(address), read_width, signed),
                         Expr::number(rhs),

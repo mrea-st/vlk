@@ -286,13 +286,6 @@ impl Stmt {
         .into()
     }
 
-    /// A branch by a comparison as wide as the wider of its operands.
-    #[must_use]
-    pub fn brif(cond: Cond, lhs: Expr, rhs: Expr, target: u64) -> Self {
-        let width = semantics::comparison_width(&lhs, &rhs);
-        Stmt::branch_if(cond, width, lhs, rhs, target)
-    }
-
     #[must_use]
     pub fn branch(target: u64) -> Self {
         StmtKind::Br { target }.into()

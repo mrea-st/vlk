@@ -13,44 +13,43 @@
 #include <stdio.h>
 #include <string.h>
 
-extern uint32_t g_24d4; /* address: 0x24d4 */
+extern uint32_t sink; /* address: 0x34ec */
 
-int32_t sub_139c();
-uint64_t sub_13cc();
+int32_t sub_139c(const char *a0, uint32_t a1);
+int32_t sub_13cc(uint32_t a0);
 /* end vlk prelude */
 
 == 0x1378 report
 -- decompile
 /* vlk pseudo-C: report @ 0x1378 */
 int32_t report(const char *s) {
-    int32_t s_2 = (uintptr_t)s;
+    uintptr_t s_2 = (uintptr_t)s;
     puts(s);
-    uint32_t len = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)s_2));
-    return ((uint32_t)(sub_139c(s_2, 3))) + len;
+    uint32_t len = strlen((const char *)s_2);
+    return (uint32_t)sub_139c((const char *)s_2, 3) + len;
 }
 
 == 0x139c -
 -- decompile
 /* vlk pseudo-C: sub_139c @ 0x139c */
-int32_t sub_139c(uint32_t a0, uint32_t a1) {
-    uintptr_t v4;
-    uintptr_t v5;
-
-    uint32_t v1 = *(uint8_t *)(uintptr_t)a0;
+/* ref: 0x34ec .bss */
+int32_t sub_139c(const char *a0, uint32_t a1) {
+    uint32_t v1 = (uint8_t)*a0;
     if (v1 == 0) {
         return 0;
     }
     int32_t v3 = 0;
-    v4 = g_24d4;
-    v5 = (uint64_t)a0 + 1;
-    do {
+    uintptr_t v5 = (uintptr_t)(a0 + 0x1);
+    while (v1 != 0) {
         v3 += a1 * v1;
-        *(uint32_t *)v4 = v3;
-        v1 = *(uint8_t *)(uintptr_t)(uint32_t)v5;
-        v5 = (uint64_t)(uint32_t)v5 + 1;
-    } while (v1 != 0);
+        sink = v3;
+        v1 = *(uint8_t *)v5;
+        ++v5;
+    }
     return v3;
 }
+-- references
+0x34ec .bss
 
 == 0x13c6 forward
 -- decompile
@@ -69,27 +68,36 @@ int32_t chain(uint32_t a0) {
 == 0x13cc -
 -- decompile
 /* vlk pseudo-C: sub_13cc @ 0x13cc */
+/* ref: 0x34ec .bss */
 int32_t sub_13cc(uint32_t a0) {
-    *(uint32_t *)(uintptr_t)g_24d4 = a0;
+    sink = a0;
     return a0 + 1;
 }
+-- references
+0x34ec .bss
 
 == 0x13dc copy
 -- decompile
 /* vlk pseudo-C: copy @ 0x13dc */
-int32_t copy(void *a0, const char *s) {
-    int32_t src = (uintptr_t)s;
-    int32_t dst = (uintptr_t)a0;
-    uint32_t len = (uint32_t)(strlen(s));
-    memcpy((void *)(uintptr_t)(uint32_t)dst, (const void *)(uintptr_t)(uint32_t)src, len + 1);
-    return sub_139c(dst, 1);
+int32_t copy(char *a0, const char *s) {
+    uintptr_t src = (uintptr_t)s;
+    uintptr_t dst = (uintptr_t)a0;
+    uint32_t len = strlen(s);
+    memcpy((void *)dst, (const void *)src, len + 1);
+    return sub_139c((const char *)dst, 1);
 }
 
 == 0x1430 puts
 -- decompile
+-- references
+0x34e0 .got.plt
 
 == 0x1440 strlen
 -- decompile
+-- references
+0x34e4 .got.plt
 
 == 0x1450 memcpy
 -- decompile
+-- references
+0x34e8 .got.plt

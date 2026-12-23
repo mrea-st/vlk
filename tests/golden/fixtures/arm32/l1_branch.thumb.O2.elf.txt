@@ -10,7 +10,7 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x200f4 */
 int classify(int x) {
-    return (x < 0 ? 0xffffffff : (x > 0 ? 1 : x));
+    return (x < 0 ? -1 : (x > 0 ? 1 : x));
 }
 
 == 0x20104 clamp
@@ -24,5 +24,5 @@ int clamp(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x20114 */
 int sign_of(int x) {
-    return (x < 0 ? 0xffffffff : (x > 0 ? 1 : x));
+    return (x < 0 ? -1 : (x > 0 ? 1 : x));
 }

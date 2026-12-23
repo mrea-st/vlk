@@ -7,26 +7,19 @@
 == 0x20160 dispatch
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x20160 */
-/* ref: 0x10148 .rodata */
 int dispatch(int x) {
-    uint32_t v1 = (uint32_t)x - 10;
-    if (v1 < 5) {
-        switch (v1 + 10) {
-        case 10:
-            return 1;
-        case 11:
-            return 3;
-        case 12:
-            return 7;
-        case 13:
-            return 9;
-        case 14:
-            return 11;
-        default:
-            break;
-        }
+    switch (x) {
+    case 10:
+        return 1;
+    case 11:
+        return 3;
+    case 12:
+        return 7;
+    case 13:
+        return 9;
+    case 14:
+        return 11;
+    default:
+        return 0;
     }
-    return 0;
 }
--- references
-0x10148 .rodata

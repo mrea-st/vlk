@@ -5,7 +5,6 @@
 0x20154 12 widen symtab,dwarf,unwind
 0x20160 24 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 #ifndef VLK_INT32_FROM_DOUBLE_SAT
@@ -22,20 +21,19 @@ static inline int32_t vlk_int32_from_double_sat(double x) {
 == 0x20104 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20104 */
-double average(double *values, int n) {
-    if (n >= 1) {
-        double v1 = 0.0;
-        uint32_t v2 = n;
-        while (true) {
-            double v3 = *values;
-            ++values;
-            --v2;
-            v1 = v1 + v3;
-            if (v2 == 0) break;
-        }
-        return v1 / (uint32_t)n;
+double average(const double *values, int n) {
+    if (n < 1) {
+        return 0.0;
     }
-    return 0.0;
+    double v1 = 0.0;
+    uint32_t v2 = n;
+    while (v2 != 0) {
+        double v3 = *values;
+        ++values;
+        --v2;
+        v1 = v1 + v3;
+    }
+    return v1 / (uint32_t)n;
 }
 
 == 0x2013c lerp
@@ -56,7 +54,8 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x20154 */
 double widen(float x) {
-    return x + (double)x;
+    double v1 = x;
+    return v1 + v1;
 }
 
 == 0x20160 compare_doubles

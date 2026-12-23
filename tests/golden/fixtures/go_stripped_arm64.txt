@@ -1,4 +1,4 @@
-# go_stripped_arm64: elf aarch64 0x75830, 1269 functions, 0 lift failures, 3 unsupported, 64 gotos
+# go_stripped_arm64: elf aarch64 0x75830, 1270 functions, 0 lift failures, 4 unsupported, 40 gotos
 0x11000 144 internal/abi.Kind.String pclntab
 0x11090 192 internal/abi.Name.IsBlank pclntab
 0x11150 208 internal/abi.Name.Name pclntab
@@ -1251,7 +1251,8 @@
 0x76f70 80 type:.eq.runtime.traceBuf pclntab
 0x76fc0 64 type:.eq.runtime.mOS pclntab
 0x77000 144 type:.eq.runtime.gTraceState pclntab
-0x77090 208 type:.eq.runtime.errorAddressString pclntab
+0x77090 128 type:.eq.runtime.errorAddressString pclntab
+0x77110 80 type:.eq.runtime.untracedG·4 pclntab
 0x77160 160 type:.eq.runtime.TypeAssertionError pclntab
 0x77200 144 type:.eq.runtime.piController pclntab
 0x77290 400 type:.eq.[2]runtime.Frame pclntab
@@ -1267,14 +1268,14 @@
 0x77620 528 internal/runtime/exithook.Run pclntab
 0x77830 16 internal/runtime/exithook.Run.deferwrap2 pclntab
 0x77840 16 internal/runtime/exithook.Run.deferwrap1 pclntab
-0x77850 100 internal/runtime/exithook.Run.func1 pclntab
+0x77850 96 internal/runtime/exithook.Run.func1 pclntab
 /* vlk prelude */
 #include <stdint.h>
 
 struct go_string { uint8_t * ptr; int64_t len; };
 
-uint64_t main_add();
-uint64_t main_twice();
+int64_t main_add(uint64_t a0, uint64_t a1);
+int64_t main_twice(int64_t a0);
 uint64_t runtime_gwrite();
 void runtime_printint();
 void runtime_printlock();
@@ -1286,7 +1287,7 @@ void runtime_printunlock();
 -- decompile
 /* vlk pseudo-C: runtime.printstring @ 0x40bd0 */
 void runtime_printstring(const void *a0, int64_t a1) {
-    struct go_string string = { .ptr = (uint8_t *)a0, .len = a1 };
+    struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
     runtime_gwrite(string.ptr, string.len, string.len);
 }

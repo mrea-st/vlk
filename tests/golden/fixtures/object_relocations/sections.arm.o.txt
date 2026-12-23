@@ -1,0 +1,101 @@
+# object_relocations/sections.arm.o: elf arm32 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x0 32 begins symtab,unwind
+0x20 16 calls symtab,unwind
+0x30 8 leaves symtab,unwind
+0x38 16 maybe symtab,unwind
+0x48 16 address symtab,unwind
+0x58 20 through symtab,unwind
+0x6c 20 stores symtab,unwind
+0xb8 8 once symtab,unwind
+0xc0 40 twice symtab,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t first; /* address: 0xf8 */
+extern uint32_t handlers[]; /* address: 0x100 */
+extern uint32_t second; /* address: 0xfc */
+
+int32_t once(uint32_t a0);
+int32_t twice(uint32_t a0);
+/* end vlk prelude */
+
+== 0x0 begins
+-- decompile
+/* vlk pseudo-C: begins @ 0x0 */
+/* ref: 0xf8 .bss */
+int32_t begins(int32_t a0) {
+    first = a0;
+    return (uint32_t)once(a0) + 7;
+}
+-- references
+0xf8 .bss
+
+== 0x20 calls
+-- decompile
+/* vlk pseudo-C: calls @ 0x20 */
+int32_t calls(int32_t a0) {
+    return (uint32_t)twice(a0) + 1;
+}
+
+== 0x30 leaves
+-- decompile
+/* vlk pseudo-C: leaves @ 0x30 */
+int32_t leaves(uint32_t a0) {
+    return twice(a0 + 3);
+}
+
+== 0x38 maybe
+-- decompile
+/* vlk pseudo-C: maybe @ 0x38 */
+int32_t maybe(int32_t a0) {
+    if (a0 < 10) {
+        return 5;
+    }
+    return twice(a0);
+}
+
+== 0x48 address
+-- decompile
+/* vlk pseudo-C: address @ 0x48 */
+int32_t address(void) {
+    return (uintptr_t)twice;
+}
+
+== 0x58 through
+-- decompile
+/* vlk pseudo-C: through @ 0x58 */
+/* ref: 0x104 .data */
+int32_t through(int32_t a0) {
+    return ((uint32_t (*)())(uintptr_t)handlers[1])(a0); /* pointer at 0x104, at first twice */
+}
+-- references
+0x104 .data
+
+== 0x6c stores
+-- decompile
+/* vlk pseudo-C: stores @ 0x6c */
+/* ref: 0xfc .bss */
+int32_t stores(int32_t a0) {
+    second = a0;
+    return a0;
+}
+-- references
+0xfc .bss
+
+== 0xb8 once
+-- decompile
+/* vlk pseudo-C: once @ 0xb8 */
+int32_t once(uint32_t a0) {
+    return a0 + 1;
+}
+
+== 0xc0 twice
+-- decompile
+/* vlk pseudo-C: twice @ 0xc0 */
+/* ref: 0xfc .bss */
+int32_t twice(uint32_t a0) {
+    second += a0;
+    return a0 << 1;
+}
+-- references
+0xfc .bss

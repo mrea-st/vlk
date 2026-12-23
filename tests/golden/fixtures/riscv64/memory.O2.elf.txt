@@ -16,15 +16,16 @@ extern int grid[]; /* address: 0x122b8 */
 == 0x1124c copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x1124c */
-void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
-    if (n != 0) {
-        unsigned char *v1 = dst + n;
-        do {
-            *dst = *src;
-            ++dst;
-            ++src;
-        } while (dst != v1);
+void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
+    if (n == 0) {
+        return;
     }
+    unsigned char *v1 = dst + n;
+    do {
+        *dst = *src;
+        ++dst;
+        ++src;
+    } while (dst != v1);
 }
 
 == 0x11262 fill_bytes
@@ -41,7 +42,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
 == 0x1126a string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1126a */
-unsigned long string_length(char *s) {
+unsigned long string_length(const char *s) {
     for (;;) {
     }
 }
@@ -69,14 +70,14 @@ void grid_set(int row, int col, int value) {
 == 0x1129e pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x1129e */
-long pointer_distance(int *begin, int *end) {
+long pointer_distance(const int *begin, const int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x112a6 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x112a6 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

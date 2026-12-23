@@ -21,18 +21,18 @@ static inline int32_t vlk_int32_from_double_sat(double x) {
 == 0x20150 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20150 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    double *v1 = (double *)((uint8_t *)values + (int32_t)((uint64_t)n << 3));
-    double v3 = 0.0;
+    const double *v1 = values + n;
+    double v2 = 0.0;
     do {
-        double v4 = *values;
+        double v3 = *values;
         ++values;
-        v3 = v3 + v4;
+        v2 = v2 + v3;
     } while (values != v1);
-    return v3 / n;
+    return v2 / n;
 }
 
 == 0x20190 lerp
@@ -53,7 +53,8 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x201b0 */
 double widen(float x) {
-    return x + (double)x;
+    double v1 = x;
+    return v1 + v1;
 }
 
 == 0x201bc compare_doubles

@@ -1,0 +1,51 @@
+# codeview/types.O0.dll: pe x86_64 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x180001000 61 use dynamic,codeview
+0x180001040 11 level_of dynamic,codeview
+/* vlk prelude */
+#include <stdint.h>
+
+struct bits { uint8_t gap_0x0[0x1]; };
+union cell { int32_t number; float real; };
+struct holder {
+    int32_t level;
+    union cell cell;
+    struct bits bits[2];
+    uint8_t gap_0xa[0x6];
+    int32_t (*handler)(int32_t, void *);
+    uint8_t gap_0x18[0x4];
+    uint8_t gap_0x1c[0x4];
+    int64_t tail;
+    uint8_t gap_0x28[0x4];
+    uint8_t gap_0x2c[0x4];
+    const int8_t **names;
+};
+
+extern int32_t calls; /* address: 0x180003008 */
+extern int32_t counter; /* address: 0x180003000 */
+extern uint32_t g_18000302c; /* address: 0x18000302c */
+/* end vlk prelude */
+
+== 0x180001000 use
+-- decompile
+/* vlk pseudo-C: use @ 0x180001000 */
+/* ref: 0x180003000 .data */
+/* ref: 0x180003008 .data */
+/* ref: 0x18000302c .data */
+int32_t use(struct holder *holder, int32_t level) {
+    calls += 1U;
+    return (uint32_t)holder->cell.number + level + counter + calls + g_18000302c;
+}
+-- references
+0x180003000 .data
+0x180003008 .data
+0x18000302c .data
+
+== 0x180001040 level_of
+-- decompile
+/* vlk pseudo-C: level_of @ 0x180001040 */
+int32_t level_of(union cell cell) {
+    uint64_t cell_bits = 0;
+    __builtin_memcpy(&cell_bits, &cell, 4);
+
+    return cell_bits;
+}

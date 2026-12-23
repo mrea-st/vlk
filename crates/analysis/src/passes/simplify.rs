@@ -587,7 +587,8 @@ fn applied(expr: Expr) -> Expr {
     }
 }
 
-/// Each term of the Or-tree is `x & m` with contiguous `m`, or `((x >> k) & m) << k`;
+/// Each term of the Or-tree is `x & m` with contiguous `m`, the low part of a register, or
+/// `((x >> k) & m) << k`;
 /// disjoint terms covering bits 0 up to some width make the tree `x` within that width.
 fn reassembled(expr: &Expr) -> Option<Expr> {
     let mut terms = Vec::new();
@@ -616,6 +617,9 @@ fn reassembled(expr: &Expr) -> Option<Expr> {
     };
     let field = |term: &Expr| -> Option<(Expr, u32, u32)> {
         match term {
+            Expr::Reg { index, width } if *width < 64 => {
+                Some((Expr::reg(*index, 64), 0, u32::from(*width)))
+            }
             Expr::Bin {
                 op: BinOp::And,
                 lhs,

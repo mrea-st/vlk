@@ -16,9 +16,9 @@
 
 extern uint64_t g_2206f0[]; /* address: 0x2206f0 */
 
-uint64_t sub_210454();
-uint64_t sub_2104a0();
-uint64_t sub_2104ec();
+int32_t sub_210454(uint32_t a0);
+int32_t sub_2104a0(uint32_t a0);
+int64_t sub_2104ec(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
 /* end vlk prelude */
 
 == 0x21031c -
@@ -47,7 +47,7 @@ uint64_t sub_210350(int32_t a0) {
 /* vlk pseudo-C: sub_21037c @ 0x21037c */
 /* ref: 0x2206f0 .data.rel.ro */
 int64_t sub_21037c(uint32_t a0, int32_t a1) {
-    return ((uint64_t (*)())(g_2206f0[a0 % 3]))(a1 & 0xffffffff);
+    return ((uint64_t (*)())(g_2206f0[a0 % 3]))(a1);
 }
 -- references
 0x2206f0 .data.rel.ro
@@ -56,40 +56,37 @@ int64_t sub_21037c(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_2103c4 @ 0x2103c4 */
 int32_t sub_2103c4(void *a0, int32_t a1) {
-    return ((uint32_t)(((uint64_t (*)())a0)(a1 & 0xffffffff))) + 1;
+    return (uint32_t)((uint64_t (*)())a0)(a1) + 1;
 }
 
 == 0x2103f4 -
 -- decompile
 /* vlk pseudo-C: sub_2103f4 @ 0x2103f4 */
 int32_t sub_2103f4(int32_t a0) {
-    if (a0 > 1) {
-        uint32_t v4 = a0 * ((uint32_t)(sub_2103f4((uint32_t)a0 - 1)));
-        return v4;
+    if (a0 <= 1) {
+        return 1;
     }
-    return 1;
+    return a0 * (uint32_t)sub_2103f4((uint32_t)a0 - 1);
 }
 
 == 0x210454 -
 -- decompile
 /* vlk pseudo-C: sub_210454 @ 0x210454 */
 int32_t sub_210454(uint32_t a0) {
-    if (a0 != 0) {
-        uint32_t v4 = sub_2104a0((uint64_t)a0 - 1);
-        return v4;
+    if (a0 == 0) {
+        return 0;
     }
-    return 0;
+    return sub_2104a0(a0 - 1);
 }
 
 == 0x2104a0 -
 -- decompile
 /* vlk pseudo-C: sub_2104a0 @ 0x2104a0 */
 int32_t sub_2104a0(uint32_t a0) {
-    if (a0 != 0) {
-        uint32_t v4 = sub_210454((uint64_t)a0 - 1);
-        return v4;
+    if (a0 == 0) {
+        return 1;
     }
-    return 1;
+    return sub_210454(a0 - 1);
 }
 
 == 0x2104ec -
@@ -112,12 +109,14 @@ int64_t sub_210564(int64_t a0) {
 int32_t sub_2105b0(int32_t a0, ...) {
     va_list varargs;
     va_start(varargs, a0);
+    uint32_t local_0; /* [sp-14] */
     uint32_t result; /* [sp-3c] */
     int32_t i; /* [sp-40] */
 
+    local_0 = a0;
     result = 0;
-    for (i = 0; i < a0; i++) {
-        result += va_arg(varargs, int);
+    for (i = 0; i < a0; i += 1U) {
+        result += (int32_t)va_arg(varargs, int);
     }
     va_end(varargs);
     return result;

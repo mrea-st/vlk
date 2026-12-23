@@ -1,0 +1,283 @@
+# i386/l5_switch.O0.elf: elf i386 no entry, 18 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401380 260 dense symtab,dwarf,unwind
+0x401490 32 c0 symtab,dwarf,unwind
+0x4014b0 32 c1 symtab,dwarf,unwind
+0x4014d0 32 c2 symtab,dwarf,unwind
+0x4014f0 32 c3 symtab,dwarf,unwind
+0x401510 32 c4 symtab,dwarf,unwind
+0x401530 32 c5 symtab,dwarf,unwind
+0x401550 32 c6 symtab,dwarf,unwind
+0x401570 32 c7 symtab,dwarf,unwind
+0x401590 32 c8 symtab,dwarf,unwind
+0x4015b0 32 c9 symtab,dwarf,unwind
+0x4015d0 32 c10 symtab,dwarf,unwind
+0x4015f0 32 c11 symtab,dwarf,unwind
+0x401610 32 c12 symtab,dwarf,unwind
+0x401630 32 c13 symtab,dwarf,unwind
+0x401650 32 c14 symtab,dwarf,unwind
+0x401670 32 c15 symtab,dwarf,unwind
+0x401690 86 sparse symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern volatile int g_sink; /* address: 0x4026f4 */
+
+void c0(void);
+void c1(void);
+void c10(void);
+void c11(void);
+void c12(void);
+void c13(void);
+void c14(void);
+void c15(void);
+void c2(void);
+void c3(void);
+void c4(void);
+void c5(void);
+void c6(void);
+void c7(void);
+void c8(void);
+void c9(void);
+/* end vlk prelude */
+
+== 0x401380 dense
+-- decompile
+/* vlk pseudo-C: dense @ 0x401380 */
+/* ref: 0x4000d4 .rodata */
+/* ref: 0x4026f4 .bss */
+int dense(int x) {
+    switch (x) {
+    case 10:
+        c0();
+        break;
+    case 11:
+        c1();
+        break;
+    case 12:
+        c2();
+        break;
+    case 13:
+        c3();
+        break;
+    case 14:
+        c4();
+        break;
+    case 15:
+        c5();
+        break;
+    case 16:
+        c6();
+        break;
+    case 17:
+        c7();
+        break;
+    case 18:
+        c8();
+        break;
+    case 19:
+        c9();
+        break;
+    case 20:
+        c10();
+        break;
+    case 21:
+        c11();
+        break;
+    case 22:
+        c12();
+        break;
+    case 23:
+        c13();
+        break;
+    case 24:
+        c14();
+        break;
+    case 25:
+        c15();
+        break;
+    default:
+        g_sink = 0;
+        break;
+    }
+    return g_sink;
+}
+-- references
+0x4000d4 .rodata
+0x4026f4 .bss
+
+== 0x401490 c0
+-- decompile
+/* vlk pseudo-C: c0 @ 0x401490 */
+/* ref: 0x4026f4 .bss */
+void c0(void) {
+    g_sink += 11U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4014b0 c1
+-- decompile
+/* vlk pseudo-C: c1 @ 0x4014b0 */
+/* ref: 0x4026f4 .bss */
+void c1(void) {
+    g_sink ^= 0x12;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4014d0 c2
+-- decompile
+/* vlk pseudo-C: c2 @ 0x4014d0 */
+/* ref: 0x4026f4 .bss */
+void c2(void) {
+    g_sink -= 25U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4014f0 c3
+-- decompile
+/* vlk pseudo-C: c3 @ 0x4014f0 */
+/* ref: 0x4026f4 .bss */
+void c3(void) {
+    g_sink |= 0x20;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401510 c4
+-- decompile
+/* vlk pseudo-C: c4 @ 0x401510 */
+/* ref: 0x4026f4 .bss */
+void c4(void) {
+    g_sink += 39U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401530 c5
+-- decompile
+/* vlk pseudo-C: c5 @ 0x401530 */
+/* ref: 0x4026f4 .bss */
+void c5(void) {
+    g_sink ^= 0x2e;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401550 c6
+-- decompile
+/* vlk pseudo-C: c6 @ 0x401550 */
+/* ref: 0x4026f4 .bss */
+void c6(void) {
+    g_sink -= 53U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401570 c7
+-- decompile
+/* vlk pseudo-C: c7 @ 0x401570 */
+/* ref: 0x4026f4 .bss */
+void c7(void) {
+    g_sink |= 0x3c;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401590 c8
+-- decompile
+/* vlk pseudo-C: c8 @ 0x401590 */
+/* ref: 0x4026f4 .bss */
+void c8(void) {
+    g_sink += 67U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4015b0 c9
+-- decompile
+/* vlk pseudo-C: c9 @ 0x4015b0 */
+/* ref: 0x4026f4 .bss */
+void c9(void) {
+    g_sink ^= 0x4a;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4015d0 c10
+-- decompile
+/* vlk pseudo-C: c10 @ 0x4015d0 */
+/* ref: 0x4026f4 .bss */
+void c10(void) {
+    g_sink -= 81U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x4015f0 c11
+-- decompile
+/* vlk pseudo-C: c11 @ 0x4015f0 */
+/* ref: 0x4026f4 .bss */
+void c11(void) {
+    g_sink |= 0x58;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401610 c12
+-- decompile
+/* vlk pseudo-C: c12 @ 0x401610 */
+/* ref: 0x4026f4 .bss */
+void c12(void) {
+    g_sink += 95U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401630 c13
+-- decompile
+/* vlk pseudo-C: c13 @ 0x401630 */
+/* ref: 0x4026f4 .bss */
+void c13(void) {
+    g_sink ^= 0x66;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401650 c14
+-- decompile
+/* vlk pseudo-C: c14 @ 0x401650 */
+/* ref: 0x4026f4 .bss */
+void c14(void) {
+    g_sink -= 109U;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401670 c15
+-- decompile
+/* vlk pseudo-C: c15 @ 0x401670 */
+/* ref: 0x4026f4 .bss */
+void c15(void) {
+    g_sink |= 0x74;
+}
+-- references
+0x4026f4 .bss
+
+== 0x401690 sparse
+-- decompile
+/* vlk pseudo-C: sparse @ 0x401690 */
+int sparse(int x) {
+    int32_t v1 = x;
+    if (v1 == 1) {
+        return 100;
+    }
+    if (v1 == 50) {
+        return 7;
+    }
+    if (v1 == 300) {
+        return 300;
+    }
+    return -1;
+}

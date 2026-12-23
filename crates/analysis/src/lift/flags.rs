@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::semantics::{comparison_width, mask, width};
+use vlk_ir::ir::semantics::{mask, width};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
 
@@ -375,12 +375,13 @@ impl Flags {
         flags
     }
 
-    /// These flags unless `count` is zero, where they stay as `earlier` has them.
+    /// These flags unless the count in the low byte `count` is zero, where they stay as
+    /// `earlier` has them.
     pub fn unless_zero(self, count: Expr, earlier: Option<&Flags>) -> Option<Self> {
         Some(Self {
             chosen: Some(Choice {
                 cond: Cond::Ne,
-                width: comparison_width(&count, &Expr::number(0)),
+                width: 8,
                 lhs: count,
                 rhs: Expr::number(0),
                 otherwise: Box::new(earlier?.clone()),
@@ -451,9 +452,9 @@ impl Flags {
         Self::of_bits(Source::Fixed(nzcv), Expr::number(0), Expr::number(0))
     }
 
-    /// Flags kept as bits, whose width decides nothing.
+    /// Flags kept as bits, with zeros above them.
     fn of_bits(source: Source, lhs: Expr, rhs: Expr) -> Self {
-        Self::new(source, comparison_width(&lhs, &rhs), lhs, rhs)
+        Self::new(source, 64, lhs, rhs)
     }
 
     /// The flags an operation of `width` bits sets.
@@ -504,24 +505,15 @@ impl Flags {
         (template, values)
     }
 
-    /// Every expression the flags read, with its width: a constant has that of the
-    /// operation or the comparison.
+    /// Every expression the flags read, with how many of its low bits they read.
     pub fn operands_mut(&mut self) -> Vec<(&mut Expr, u8)> {
-        fn pair<'a>(lhs: &'a mut Expr, rhs: &'a mut Expr, compared: u8) -> [(&'a mut Expr, u8); 2] {
-            [lhs, rhs].map(|operand| {
-                let width = match vlk_ir::ir::semantics::width(operand) {
-                    0 => compared,
-                    width => width as u8,
-                };
-                (operand, width)
-            })
-        }
         let mut operands = Vec::new();
         if !matches!(self.source, Source::Fixed(_)) {
-            operands.extend(pair(&mut self.lhs, &mut self.rhs, self.width));
+            operands.extend([&mut self.lhs, &mut self.rhs].map(|operand| (operand, self.width)));
         }
         if let Some(choice) = &mut self.chosen {
-            operands.extend(pair(&mut choice.lhs, &mut choice.rhs, choice.width));
+            operands
+                .extend([&mut choice.lhs, &mut choice.rhs].map(|operand| (operand, choice.width)));
             operands.extend(choice.otherwise.operands_mut());
         }
         // A flag is zero or one.
@@ -738,9 +730,9 @@ fn carry_is_borrow(isa: Isa) -> bool {
     matches!(isa, Isa::I386 | Isa::X86_64)
 }
 
-/// A comparison of a few bits, or of a truth value, whose width decides nothing.
+/// A comparison of a few bits, or of a truth value, with zeros above them.
 pub(super) fn compared(cond: Cond, lhs: Expr, rhs: Expr) -> Test {
-    Test::Compare(cond, comparison_width(&lhs, &rhs), lhs, rhs)
+    Test::Compare(cond, 64, lhs, rhs)
 }
 
 fn bit_set(value: &Expr, bit: u64) -> Test {
@@ -1079,7 +1071,7 @@ pub(super) fn borrow_out(a: &Expr, b: &Expr, borrow: Expr, width: u8) -> Expr {
 }
 
 fn choose(bit: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Ne, bit, Expr::number(0), then, els)
+    Expr::select(Cond::Ne, 64, bit, Expr::number(0), then, els)
 }
 
 fn truth(test: Test) -> Expr {

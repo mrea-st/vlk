@@ -6,6 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct S1_e24 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
     struct state_fill_s1 *f_0;
     uint8_t *f_8;
@@ -13,7 +14,7 @@ struct S1 {
     int32_t f_18;
     int32_t f_1c;
     int32_t f_20;
-    uint8_t gap_0x24[0x40];
+    struct S1_e24 f_24[16];
     uint16_t f_64;
     uint8_t gap_0x66[0x2];
     int32_t f_68;
@@ -23,18 +24,17 @@ struct S1 {
 struct S2 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
 struct state_fill_s1 { uint8_t *f_0; int32_t f_8; };
 
-int32_t state_fill();
-int32_t state_step();
-void state_tally();
+int32_t state_fill(struct S1 *a0, int32_t a1);
+int32_t state_step(struct S1 *a0, int64_t a1);
+void state_tally(struct S1 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x20210 state_tally
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x20210 */
 void state_tally(struct S1 *a0, int32_t a1) {
-    uint16_t *v1 = (uint16_t *)((uint8_t *)a0 + ((a1 & 0xf) << 2));
-    v1[18] = v1[18] + 1;
-    a0->f_10 += 1;
+    ++a0->f_24[a1 & 0xf].f_0;
+    ++a0->f_10;
 }
 
 == 0x20238 state_fill
@@ -47,21 +47,20 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
     }
     struct state_fill_s1 *v2 = a0->f_0;
     uint32_t v3 = v2->f_8;
-    while (v3 != 0) {
+    while (v1 < 4) {
+        if (v3 == 0) {
+            return a1;
+        }
         uint8_t *v4 = v2->f_0;
         v2->f_0 = v4 + 0x1;
-        int32_t v6 = a0->f_20 + v1;
-        a0->f_8[v6 & 0xffffffff] = *v4;
+        a0->f_8[(int32_t)(a0->f_20 + v1) & 0xffffffff] = *v4;
         v2 = a0->f_0;
         v3 = (uint32_t)v2->f_8 - 1;
         v2->f_8 = v3;
         v1 = (uint32_t)a0->f_1c + 1;
         a0->f_1c = v1;
-        if (v1 >= 4) {
-            return 0;
-        }
     }
-    return a1;
+    return 0;
 }
 
 == 0x202b8 state_step
@@ -69,21 +68,20 @@ int32_t state_fill(struct S1 *a0, int32_t a1) {
 /* vlk pseudo-C: state_step @ 0x202b8 */
 int32_t state_step(struct S1 *a0, int64_t a1) {
     int64_t v2 = state_fill(a0, a1);
-    int32_t result = -1;
-    if (v2 == 0 && a0->f_1c != 0) {
-        int32_t v4 = a0->f_8[(uint32_t)a0->f_20];
-        state_tally(a0, v4);
-        int32_t v6 = (uint32_t)a0->f_20 + 1;
-        a0->f_20 = v6;
-        a0->f_1c -= 1;
-        uint16_t v8 = a0->f_64;
-        a0->f_64 = a0->f_18 & 0x1 | v8 << 1;
-        if (a0->f_70 < 0) {
-            a0->f_70 = v6 & 0xffffffff;
-        }
-        result = a0->f_68;
+    int32_t v3 = -1;
+    if (v2 != 0 || a0->f_1c == 0) {
+        return v3;
     }
-    return result;
+    state_tally(a0, a0->f_8[(uint32_t)a0->f_20]);
+    uint32_t v4 = (uint32_t)a0->f_20 + 1;
+    a0->f_20 = v4;
+    a0->f_1c -= 1U;
+    a0->f_64 = a0->f_18 & 0x1 | a0->f_64 << 1;
+    if (a0->f_70 < 0) {
+        a0->f_70 = (int32_t)v4 & 0xffffffff;
+    }
+    int32_t v5 = a0->f_68;
+    return v5;
 }
 
 == 0x20368 stream_run

@@ -6,28 +6,16 @@
 0x1000005ec 12 _getgrgid_r plt
 0x1000005f8 12 _wcslen plt
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
-#include <iconv.h>
+#include <grp.h>
 #include <stdint.h>
-
-struct group {
-    __attribute__((aligned(8))) char *gr_name;
-    char *gr_passwd;
-    unsigned int gr_gid;
-    uint8_t gap_0x14[0x4];
-    char **gr_mem;
-};
-
-size_t (wcslen)(const int *);
-struct group; int (getgrgid_r)(unsigned int, struct group *, char *, size_t, struct group **);
+#include <wchar.h>
 /* end vlk prelude */
 
 == 0x100000568 _library_group
 -- decompile
 /* vlk pseudo-C: _library_group @ 0x100000568 */
 int32_t library_group(struct group *resultbuf) {
-    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    getgrgid_r(7, resultbuf, 0, 0, 0);
     return resultbuf->gr_gid;
 }
 
@@ -42,7 +30,7 @@ size_t library_wide_length(const int *s) {
 -- decompile
 /* vlk pseudo-C: _library_group_at @ 0x1000005a4 */
 int32_t library_group_at(struct group *resultbuf, int64_t a1) {
-    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    getgrgid_r(7, resultbuf, 0, 0, 0);
     return resultbuf[a1].gr_gid;
 }
 

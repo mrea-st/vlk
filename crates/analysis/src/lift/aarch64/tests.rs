@@ -1038,6 +1038,18 @@ fn carry_chains_and_conditional_compares_decide_as_the_architecture_does() {
 }
 
 #[test]
+fn a_compared_operand_kept_past_a_write_keeps_the_bits_its_shift_moved_up() {
+    // cmp x0, w1, uxth #3; mov w1, #0; cset w0, lt
+    let ir = lifted(&[0xeb21_2c1f, 0x5280_0001, 0x1a9f_a7e0, RET]);
+    let outcome = eval::run(&ir, &setup(&[(0, 5), (1, 0x2000)]));
+    assert!(
+        matches!(outcome, Outcome::Return { value: 1, .. }),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
+}
+
+#[test]
 fn a_subtract_with_carry_after_a_compare_compares_the_whole_pair() {
     use vlk_ir::ir::Cond;
     // cmp x0, x2; sbcs xzr, x1, x3; cset w0, <cond>; ret.

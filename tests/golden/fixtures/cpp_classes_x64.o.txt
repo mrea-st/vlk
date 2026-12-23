@@ -18,9 +18,9 @@ int32_t total_area(uint64_t *a0, int32_t a1) {
         return 0;
     }
     int32_t v4 = 0;
-    for (int64_t i = 0; i < (uint32_t)a1; i++) {
-        uint64_t *v5 = (uint64_t *)a0[i];
-        v4 += ((uint32_t)(((uint64_t (*)())(*(uint64_t *)(*v5 + 0x10)))(v5)));
+    for (int64_t v3 = 0; (uint32_t)a1 != v3; v3 += 1ULL) {
+        uint64_t *v5 = (uint64_t *)a0[v3];
+        v4 += (uint32_t)((uint64_t (*)())(*(uint64_t *)(*v5 + 0x10)))(v5);
     }
     return v4;
 }
@@ -52,5 +52,5 @@ int32_t dot_sum(struct S1 *a0, struct S1 *a1) {
 -- decompile
 /* vlk pseudo-C: increment(int&) @ 0xb0 */
 void increment(uint32_t *a0) {
-    *a0 += 1;
+    ++*a0;
 }

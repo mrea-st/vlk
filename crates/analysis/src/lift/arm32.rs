@@ -103,19 +103,22 @@ fn divide(left: Expr, right: Expr, signed: bool) -> Expr {
         }
     };
     let right = operand(right);
-    Expr::choice(
+    Expr::select(
         Cond::Eq,
+        32,
         right.clone(),
         Expr::number(0),
         Expr::number(0),
-        Expr::bin(
+        Expr::op(
             if signed { BinOp::DivS } else { BinOp::DivU },
+            64,
             operand(left),
             right,
         ),
     )
 }
 
+/// The carry after `value` is shifted by the byte `amount`.
 fn shifted_carry(value: Expr, shift: Shift, amount: &Expr, old: Option<Expr>) -> Option<Expr> {
     if shift == Shift::RotateExtend {
         return Some(Expr::bin(BinOp::And, value, Expr::number(1)));
@@ -131,7 +134,7 @@ fn shifted_carry(value: Expr, shift: Shift, amount: &Expr, old: Option<Expr>) ->
         };
         let last = Expr::bin(BinOp::Sub, amount.clone(), Expr::number(1));
         let within = |then: Expr, beyond: Expr| {
-            Expr::choice(Cond::Ls, amount.clone(), Expr::number(32), then, beyond)
+            Expr::select(Cond::Ls, 8, amount.clone(), Expr::number(32), then, beyond)
         };
         let out = match shift {
             Shift::Left => within(
@@ -142,8 +145,9 @@ fn shifted_carry(value: Expr, shift: Shift, amount: &Expr, old: Option<Expr>) ->
             Shift::ArithmeticRight => within(bit(last), bit(Expr::number(31))),
             _ => bit(Expr::bin(BinOp::And, last, Expr::number(31))),
         };
-        return Some(Expr::choice(
+        return Some(Expr::select(
             Cond::Eq,
+            8,
             amount.clone(),
             Expr::number(0),
             old,
@@ -165,7 +169,7 @@ fn shifted_carry(value: Expr, shift: Shift, amount: &Expr, old: Option<Expr>) ->
     ))
 }
 
-/// `value`, a word, shifted by any `amount`; a rotation that brings in the
+/// `value`, a word, shifted by any byte `amount`; a rotation that brings in the
 /// carry is not one of these.
 fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
     let value = if shift == Shift::ArithmeticRight {
@@ -182,7 +186,7 @@ fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
     match op {
         Some(op) => {
             let beyond = if shift == Shift::ArithmeticRight {
-                Expr::bin(BinOp::Sar, value.clone(), Expr::number(31))
+                Expr::op(BinOp::Sar, 64, value.clone(), Expr::number(31))
             } else {
                 Expr::number(0)
             };
@@ -190,15 +194,16 @@ fn shift_value(value: Expr, shift: Shift, amount: Expr) -> Expr {
                 return if count >= 32 {
                     beyond
                 } else {
-                    Expr::bin(op, value, amount)
+                    Expr::op(op, 64, value, amount)
                 };
             }
-            Expr::choice(
+            Expr::select(
                 Cond::Cs,
+                8,
                 amount.clone(),
                 Expr::number(32),
                 beyond,
-                Expr::bin(op, value, amount),
+                Expr::op(op, 64, value, amount),
             )
         }
         None => super::rotate(value, amount, 32, /* right */ true),

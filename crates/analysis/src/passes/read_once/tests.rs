@@ -322,7 +322,11 @@ fn a_folded_value_keeps_the_widths_its_assignment_and_readers_gave_it() {
             Isa::X86_64,
             vec![
                 narrow(load(1, true)),
-                ret(Expr::bin(BinOp::Sar, Expr::reg(V1, 64), Expr::number(1))),
+                ret(Expr::inferred(
+                    BinOp::Sar,
+                    Expr::reg(V1, 64),
+                    Expr::number(1),
+                )),
             ],
         ),
         vec![(7, address)],

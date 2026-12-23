@@ -1,0 +1,38 @@
+# i386/l0_arith.O2.elf: elf i386 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401120 13 add3 symtab,dwarf,unwind
+0x401130 17 scale symtab,dwarf,unwind
+0x401150 14 pick symtab,dwarf,unwind
+0x401160 7 negate symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x401120 add3
+-- decompile
+/* vlk pseudo-C: add3 @ 0x401120 */
+int add3(int a, int b, int c) {
+    return (uint32_t)b + a + c;
+}
+
+== 0x401130 scale
+-- decompile
+/* vlk pseudo-C: scale @ 0x401130 */
+int scale(int x) {
+    return (uint32_t)x * 7 + 3;
+}
+
+== 0x401150 pick
+-- decompile
+/* vlk pseudo-C: pick @ 0x401150 */
+int pick(int a, int b) {
+    int32_t v1 = b;
+    int32_t v2 = a;
+    return (v2 > v1 ? v2 : v1);
+}
+
+== 0x401160 negate
+-- decompile
+/* vlk pseudo-C: negate @ 0x401160 */
+int negate(int x) {
+    return -(uint32_t)x;
+}

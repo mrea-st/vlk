@@ -5,6 +5,10 @@
 0x10000024b 140 item_last_key symtab
 /* vlk prelude */
 #include <stdint.h>
+
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
+struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
+struct S3 { uint32_t f_0; uint32_t f_4; uint8_t gap_0x8[0x4]; };
 /* end vlk prelude */
 
 == 0x1000001a9 __wasm_call_ctors
@@ -16,29 +20,26 @@ void __wasm_call_ctors(void) {
 == 0x1000001ac item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x1000001ac */
-int32_t item_weight(uint32_t a0, uint32_t a1) {
-    return *(int16_t *)((uint64_t)(a0 + a1 * 12) + 0x8) * *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x4);
+int32_t item_weight(struct S1 *a0, uint32_t a1) {
+    return a0[(int32_t)a1].f_8 * a0[(int32_t)a1].f_4;
 }
 
 == 0x1000001ee cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x1000001ee */
-void cell_set(uint32_t a0, uint32_t a1, uint32_t a2) {
-    *(uint32_t *)(uintptr_t)(a0 + a1 * 12) = a2;
-    *(uint32_t *)((uint64_t)(a0 + a1 * 12) + 0x8) = a2 + 1;
+void cell_set(struct S2 *a0, uint32_t a1, uint32_t a2) {
+    a0[(int32_t)a1].f_0 = a2;
+    a0[(int32_t)a1].f_8 = a2 + 1;
 }
 
 == 0x10000024b item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x10000024b */
-int32_t item_last_key(int32_t a0, int32_t a1) {
-    uint32_t result; /* [sp-c] */
-    int32_t i; /* [sp-10] */
-
-    result = 0;
-    for (i = 0; i < a1; i++) {
-        if (*(int32_t *)((uint64_t)(a0 + (uint32_t)i * 12) + 0x4) > 0) {
-            result = *(uint32_t *)(uintptr_t)(a0 + (uint32_t)i * 12);
+int32_t item_last_key(struct S3 *a0, int32_t a1) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < a1; i++) {
+        if ((int32_t)a0[i].f_4 > 0) {
+            result = a0[i].f_0;
         }
     }
     return result;

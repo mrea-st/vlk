@@ -778,6 +778,140 @@ fn a_conditional_jump_out_of_an_object_is_a_call() {
     }
 }
 
+/// The linker fills in where a branch to another section goes: to a function, to a label
+/// after its start, or to a function of another module.
+#[test]
+fn a_conditional_branch_to_another_section_goes_where_its_relocation_says() {
+    // The branch on a first argument of zero, how a function returns a number, and what
+    // comes first in the file.
+    let cases = [
+        ("aarch64-linux-gnu", "cbz w0, {}", "mov w0, #{}; ret", ""),
+        (
+            "aarch64-linux-gnu",
+            "tbz w0, #3, {}",
+            "mov w0, #{}; ret",
+            "",
+        ),
+        (
+            "aarch64_be-linux-gnu",
+            "cmp w0, #0; b.eq {}",
+            "mov w0, #{}; ret",
+            "",
+        ),
+        (
+            "armv7-linux-gnueabi",
+            "cmp r0, #0; beq {}",
+            "mov r0, #{}; bx lr",
+            ".syntax unified; .arm",
+        ),
+        (
+            "armv7-linux-gnueabi",
+            "cmp r0, #0; beq.w {}",
+            "movs r0, #{}; bx lr",
+            ".syntax unified; .thumb",
+        ),
+        (
+            "riscv64-linux-gnu",
+            "beqz a0, {}",
+            "li a0, {}; ret",
+            ".option norelax; .option norvc",
+        ),
+        (
+            "riscv32-linux-gnu",
+            "beqz a0, {}",
+            "li a0, {}; ret",
+            ".option norelax; .option norvc",
+        ),
+        (
+            "powerpc-linux-gnu",
+            "cmpwi 3, 0; beq {}",
+            "li 3, {}; blr",
+            "",
+        ),
+        (
+            "powerpc64le-linux-gnu",
+            "cmpwi 3, 0; beq {}",
+            "li 3, {}; blr",
+            "",
+        ),
+        (
+            "mips-linux-gnu",
+            "beqz $4, {}; nop",
+            "li $2, {}; jr $31; nop",
+            ".set noreorder",
+        ),
+        (
+            "mipsel-linux-gnu",
+            "beqzl $4, {}; nop",
+            "li $2, {}; jr $31; nop",
+            ".set noreorder; .set mips2",
+        ),
+        (
+            "mips64-linux-gnuabi64",
+            "beqz $4, {}; nop",
+            "li $2, {}; jr $31; nop",
+            ".set noreorder",
+        ),
+        (
+            "mipsisa32r6-linux-gnu",
+            "beqzc $4, {}; nop",
+            "li $2, {}; jr $31; nop",
+            ".set noreorder",
+        ),
+        (
+            "x86_64-linux-gnu",
+            "test %edi, %edi; je {}",
+            "mov ${}, %eax; ret",
+            "",
+        ),
+    ];
+    for (target, branch, returned, first) in cases {
+        let kind = if target.starts_with("arm") { "%" } else { "@" };
+        let thumb = if first.contains(".thumb") {
+            ".thumb_func"
+        } else {
+            ""
+        };
+        let function = |name: &str, body: &str| {
+            format!(
+                ".section .text.{name},\"ax\",{kind}progbits\n.globl {name}\n\
+                 .type {name},{kind}function\n{thumb}\n{name}:\n{body}\n"
+            )
+        };
+        let returned = |value: &str| returned.replace("{}", value);
+        let branching = |name: &str, goal: &str| {
+            let body = format!("{}\n{}", branch.replace("{}", goal), returned("1"));
+            function(name, &body)
+        };
+        let text = [
+            format!("{first}\n"),
+            branching("near", "two"),
+            branching("within", ".Llabel"),
+            branching("far", "outside"),
+            function(
+                "two",
+                &format!("{}\n.Llabel:\n{}", returned("2"), returned("3")),
+            ),
+        ]
+        .concat()
+        .replace("; ", "\n");
+        let mut binary = common::compiler::assembled("branch-to-section", target, &text);
+        for (name, goal) in [
+            ("near", "two("),
+            ("within", "return 3;"),
+            ("far", "outside("),
+        ] {
+            let code = common::printed(&mut binary, name);
+            let body = &code[code.find("vlk pseudo-C").unwrap()..];
+            assert!(body.contains(goal), "{target} {branch} {name}: {code}");
+            assert!(
+                body.contains("return 1;"),
+                "{target} {branch} {name}: {code}"
+            );
+        }
+    }
+}
+
 /// The code of a shared library starts low, yet a function's address takes a whole
 /// pointer once the library is loaded. Skipped for a target the compiler does not have.
 #[test]

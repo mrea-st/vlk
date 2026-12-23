@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g; /* address: 0x180003000 */
+extern volatile int g; /* address: 0x180003000 */
 /* end vlk prelude */
 
 == 0x180001000 d7
@@ -12,92 +12,89 @@ extern uint32_t g; /* address: 0x180003000 */
 /* ref: 0x180002000 .rdata */
 /* ref: 0x180003000 .data */
 int d7(int x) {
-    int32_t v3;
+    int32_t v4;
 
-    if ((uint32_t)x > 9) {
-        v3 = -1;
-    } else {
-        switch (x) {
-        case 0:
-            v3 = g;
-            break;
-        case 1:
-            g = g;
-            v3 = g + 1;
-            break;
-        case 2:
-            g = g;
-            g += 1;
-            v3 = g + 2;
-            break;
-        case 3:
-            g = g;
-            g += 1;
-            g += 2;
-            v3 = g + 3;
-            break;
-        case 4:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            v3 = g + 4;
-            break;
-        case 5:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            v3 = g + 5;
-            break;
-        case 6:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            v3 = g + 6;
-            break;
-        case 7:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            v3 = g + 7;
-            break;
-        case 8:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            g += 7;
-            v3 = g + 8;
-            break;
-        case 9:
-            g = g;
-            g += 1;
-            g += 2;
-            g += 3;
-            g += 4;
-            g += 5;
-            g += 6;
-            g += 7;
-            g += 8;
-            v3 = g + 9;
-            break;
-        default:
-            __builtin_unreachable();
-        }
+    switch (x & 0xffffffff) {
+    case 0:
+        v4 = g;
+        break;
+    case 1:
+        g = g;
+        v4 = (uint32_t)g + 1;
+        break;
+    case 2:
+        g = g;
+        g += 1U;
+        v4 = (uint32_t)g + 2;
+        break;
+    case 3:
+        g = g;
+        g += 1U;
+        g += 2U;
+        v4 = (uint32_t)g + 3;
+        break;
+    case 4:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        v4 = (uint32_t)g + 4;
+        break;
+    case 5:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        g += 4U;
+        v4 = (uint32_t)g + 5;
+        break;
+    case 6:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        g += 4U;
+        g += 5U;
+        v4 = (uint32_t)g + 6;
+        break;
+    case 7:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        g += 4U;
+        g += 5U;
+        g += 6U;
+        v4 = (uint32_t)g + 7;
+        break;
+    case 8:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        g += 4U;
+        g += 5U;
+        g += 6U;
+        g += 7U;
+        v4 = (uint32_t)g + 8;
+        break;
+    case 9:
+        g = g;
+        g += 1U;
+        g += 2U;
+        g += 3U;
+        g += 4U;
+        g += 5U;
+        g += 6U;
+        g += 7U;
+        g += 8U;
+        v4 = (uint32_t)g + 9;
+        break;
+    default:
+        v4 = -1;
+        break;
     }
-    g = v3;
+    g = v4;
     return g;
 }
 -- references

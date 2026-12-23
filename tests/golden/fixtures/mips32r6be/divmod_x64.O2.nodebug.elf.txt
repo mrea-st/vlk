@@ -29,8 +29,7 @@ extern uint32_t g_3046c; /* address: 0x3046c */
 /* vlk pseudo-C: l3 @ 0x20150 */
 /* ref: 0x30468 .got */
 int32_t l3(int32_t a0, int32_t a1) {
-    int32_t v1 = g_30468;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 0, 3);
+    return ((uint32_t (*)())(uintptr_t)g_30468)(a0, a1, 0, 3);
 }
 -- references
 0x30468 .got
@@ -40,8 +39,7 @@ int32_t l3(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: l10 @ 0x20180 */
 /* ref: 0x30468 .got */
 int32_t l10(int32_t a0, int32_t a1) {
-    int32_t v1 = g_30468;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 0, 10);
+    return ((uint32_t (*)())(uintptr_t)g_30468)(a0, a1, 0, 10);
 }
 -- references
 0x30468 .got
@@ -49,56 +47,58 @@ int32_t l10(int32_t a0, int32_t a1) {
 == 0x201b0 h3
 -- decompile
 /* vlk pseudo-C: h3 @ 0x201b0 */
-uint32_t h3(uint32_t a0, uint32_t a1) {
-    uint32_t v1 = a1 + a0;
-    uint32_t v10 = v1 + (v1 < a1);
-    uint32_t v3 = (uint64_t)v10 * 0xaaaaaaab >> 32;
-    uint32_t v11 = v10 - ((v3 & 0xfffffffe) + (v3 >> 1));
-    uint32_t v12 = a1 - v11;
-    return ((uint64_t)v12 * 0xaaaaaaab >> 32) + v12 * 0xaaaaaaaa + (a0 - (a1 < v11)) * 0xaaaaaaab;
+uint64_t h3(uint64_t a0) {
+    uint32_t v4 = a0;
+    uint32_t v5 = a0 >> 32;
+    uint32_t v1 = v4 + v5;
+    uint32_t v6 = (v1 + (v1 < v4)) % 3;
+    uint32_t v3 = v4 - v6;
+    return v3 * 0xaaaaaaab | (((uint64_t)v3 * 0xaaaaaaab >> 32) + v3 * 0xaaaaaaaa + (v5 - (v4 < v6)) * 0xaaaaaaab) << 32;
 }
 
 == 0x20208 h10
 -- decompile
 /* vlk pseudo-C: h10 @ 0x20208 */
-uint32_t h10(uint32_t a0, uint32_t a1) {
-    uint32_t v1 = a1 >> 1 | a0 << 31;
-    uint32_t v2 = a0 >> 1;
+uint64_t h10(uint64_t a0) {
+    uint32_t v6 = a0 >> 32;
+    uint32_t v1 = (a0 & 0xffffffff) >> 1 | v6 << 31;
+    uint32_t v2 = v6 >> 1;
     uint32_t v3 = v1 + v2;
-    uint32_t v12 = v3 + (v3 < v1);
-    uint32_t v5 = (uint64_t)v12 * 0xcccccccd >> 32;
-    uint32_t v13 = v12 - ((v5 & 0xfffffffc) + (v5 >> 2));
-    uint32_t v14 = v1 - v13;
-    return ((uint64_t)v14 * 0xcccccccd >> 32) + v14 * 0xcccccccc + (v2 - (v1 < v13)) * 0xcccccccd;
+    uint32_t v7 = (v3 + (v3 < v1)) % 5;
+    uint32_t v5 = v1 - v7;
+    return v5 * 0xcccccccd | (((uint64_t)v5 * 0xcccccccd >> 32) + v5 * 0xcccccccc + (v2 - (v1 < v7)) * 0xcccccccd) << 32;
 }
 
 == 0x20270 u64
 -- decompile
 /* vlk pseudo-C: u64 @ 0x20270 */
 uint32_t u64(uint32_t a0) {
-    return (uint64_t)a0 * 0xaaaaaaab >> 32 >> 1;
+    return a0 / 3;
 }
 
 == 0x20284 sdiv16x
 -- decompile
 /* vlk pseudo-C: sdiv16x @ 0x20284 */
 int32_t sdiv16x(int32_t a0) {
-    return (int32_t)(a0 + ((uint32_t)(a0 >> 31) >> 28)) >> 4;
+    return a0 / 16;
 }
 
 == 0x20298 ldiv16x
 -- decompile
 /* vlk pseudo-C: ldiv16x @ 0x20298 */
-int32_t ldiv16x(int32_t a0, int32_t a1) {
-    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 28) < a1)) >> 4;
+uint64_t ldiv16x(uint64_t a0) {
+    uint32_t v4 = a0;
+    int32_t v5 = a0 >> 32;
+    uint32_t v1 = v4 + ((uint32_t)(v5 >> 31) >> 28);
+    uint32_t v3 = (uint32_t)v5 + (v1 < v4);
+    return v1 >> 4 | v3 << 28 | (uint64_t)((int32_t)v3 >> 4) << 32;
 }
 
 == 0x202c0 umod3x
 -- decompile
 /* vlk pseudo-C: umod3x @ 0x202c0 */
 uint32_t umod3x(uint32_t a0) {
-    uint32_t v1 = (uint64_t)a0 * 0xaaaaaaab >> 32;
-    return a0 - ((v1 & 0xfffffffe) + (v1 >> 1));
+    return a0 % 3;
 }
 
 == 0x202e4 smod3x
@@ -119,22 +119,29 @@ int32_t pmod8x(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x20310 */
 int32_t pmod8s(int32_t a0) {
-    return a0 - (a0 + ((uint32_t)(a0 >> 31) >> 29) & 0xfffffff8);
+    return a0 % 8;
 }
 
 == 0x2032c pmod16l
 -- decompile
 /* vlk pseudo-C: pmod16l @ 0x2032c */
-int32_t pmod16l(int32_t a0, uint32_t a1) {
-    uint32_t v1 = a1 + ((uint32_t)(a0 >> 31) >> 28);
-    return a0 - ((uint32_t)a0 + (v1 < a1)) - (a1 < (v1 & 0xfffffff0));
+uint64_t pmod16l(uint64_t a0) {
+    uint32_t v3 = a0;
+    uint32_t v4 = a0 >> 32;
+    uint32_t v1 = v3 + ((uint32_t)((int32_t)v4 >> 31) >> 28);
+    uint32_t v2 = v1 & 0xfffffff0;
+    return v3 - v2 | (uint64_t)(v4 - (v4 + (v1 < v3)) - (v3 < v2)) << 32;
 }
 
 == 0x2035c pdiv16l
 -- decompile
 /* vlk pseudo-C: pdiv16l @ 0x2035c */
-int32_t pdiv16l(int32_t a0, int32_t a1) {
-    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 28) < a1)) >> 4;
+uint64_t pdiv16l(uint64_t a0) {
+    uint32_t v4 = a0;
+    int32_t v5 = a0 >> 32;
+    uint32_t v1 = v4 + ((uint32_t)(v5 >> 31) >> 28);
+    uint32_t v3 = (uint32_t)v5 + (v1 < v4);
+    return v1 >> 4 | v3 << 28 | (uint64_t)((int32_t)v3 >> 4) << 32;
 }
 
 == 0x20384 lmod10x
@@ -142,8 +149,7 @@ int32_t pdiv16l(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: lmod10x @ 0x20384 */
 /* ref: 0x3046c .got */
 int32_t lmod10x(int32_t a0, int32_t a1) {
-    int32_t v1 = g_3046c;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)(a0, a1, 0, 10);
+    return ((uint32_t (*)())(uintptr_t)g_3046c)(a0, a1, 0, 10);
 }
 -- references
 0x3046c .got
@@ -159,14 +165,18 @@ int32_t umod10x(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: pdiv64 @ 0x20404 */
 int32_t pdiv64(int32_t a0) {
-    return (int32_t)(a0 + ((uint32_t)(a0 >> 31) >> 26)) >> 6;
+    return a0 / 64;
 }
 
 == 0x20418 qdiv64
 -- decompile
 /* vlk pseudo-C: qdiv64 @ 0x20418 */
-int32_t qdiv64(int32_t a0, int32_t a1) {
-    return (int32_t)((uint32_t)a0 + (a1 + ((uint32_t)(a0 >> 31) >> 26) < a1)) >> 6;
+uint64_t qdiv64(uint64_t a0) {
+    uint32_t v4 = a0;
+    int32_t v5 = a0 >> 32;
+    uint32_t v1 = v4 + ((uint32_t)(v5 >> 31) >> 26);
+    uint32_t v3 = (uint32_t)v5 + (v1 < v4);
+    return v1 >> 6 | v3 << 26 | (uint64_t)((int32_t)v3 >> 6) << 32;
 }
 
 == 0x20440 pdiv10

@@ -46,41 +46,37 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x20158 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    uint8_t v1 = -k;
-    return x >> (v1 & 0x1f) | x << (32 - v1 & 0x1f);
+    uint32_t t1 = -k & 0x1f;
+    return x >> t1 | x << (32 - t1 & 0x1f);
 }
 
 == 0x20160 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x20160 */
 int popcount(unsigned int x) {
-    if (x != 0) {
-        uint32_t v1 = x;
-        int32_t v2 = 1;
-        while (true) {
-            uint32_t v3 = v1 - 1;
-            uint32_t v5 = v1 & v3;
-            if ((v1 & v3) == 0) break;
-            uint32_t v14 = v5 - 2;
-            uint32_t v15 = v5 & v14;
-            if ((v5 & v14) == 0) {
-                return (uint32_t)v2 + 1;
-            }
-            uint32_t v16 = v15 - 2;
-            uint32_t v17 = v15 & v16;
-            if ((v15 & v16) == 0) {
-                return (uint32_t)v2 + 2;
-            }
-            uint32_t v18 = v17 - 2;
-            v1 = v17 & v18;
-            v2 = (uint32_t)v2 + 4;
-            if ((v17 & v18) == 0) {
-                return (uint32_t)v2 - 1;
-            }
-        }
-        return v2;
+    if (x == 0) {
+        return 0;
     }
-    return 0;
+    uint32_t v1 = x;
+    int32_t v2 = 1;
+    while (true) {
+        v1 &= v1 - 1;
+        if (v1 == 0) break;
+        v1 &= v1 - 2;
+        if (v1 == 0) {
+            return (uint32_t)v2 + 1;
+        }
+        v1 &= v1 - 2;
+        if (v1 == 0) {
+            return (uint32_t)v2 + 2;
+        }
+        v1 &= v1 - 2;
+        v2 += 4U;
+        if (v1 == 0) {
+            return (uint32_t)v2 - 1;
+        }
+    }
+    return v2;
 }
 
 == 0x20198 byte_swap

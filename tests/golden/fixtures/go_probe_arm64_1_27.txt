@@ -1,4 +1,4 @@
-# go_probe_arm64_1_27: elf aarch64 0x86760, 1447 functions, 0 lift failures, 6 unsupported, 82 gotos
+# go_probe_arm64_1_27: elf aarch64 0x86760, 1445 functions, 0 lift failures, 5 unsupported, 44 gotos
 0x11000 224 internal/abi.BoundsDecode pclntab
 0x110e0 128 internal/abi.Kind.String pclntab
 0x11160 192 internal/abi.Name.IsBlank pclntab
@@ -1444,23 +1444,22 @@
 0x87fd0 48 main.sumSlice pclntab
 0x88000 112 main.kindName pclntab
 0x88070 224 main.main pclntab
-0x88150 16 go:textfipsstart pclntab
-0x88160 20 go:textfipsend pclntab
 /* vlk prelude */
 #include <stdint.h>
 
 struct go_string { uint8_t * ptr; int64_t len; };
 struct vlk_results2 { int64_t r0; int64_t r1; };
 
+extern uint8_t g_97e18; /* address: 0x97e18 */
 extern uint8_t type_int; /* address: 0x120778 */
 extern uint8_t type_string; /* address: 0x120538 */
 
-struct vlk_results2 main_divmod();
-uint64_t main_add();
-uint64_t main_kindName();
-uint64_t main_sumSlice();
+int32_t main_kindName(uint32_t *a0, int64_t a1);
+int64_t main_add(uint64_t a0, uint64_t a1);
+int64_t main_sumSlice(uint64_t *a0, int64_t a1);
+struct vlk_results2 main_divmod(int64_t a0, int64_t a1);
 uint64_t runtime_gwrite();
-uint64_t runtime_panicdivide();
+_Noreturn uint64_t runtime_panicdivide();
 void runtime_printint();
 void runtime_printlock();
 void runtime_printnl();
@@ -1471,8 +1470,8 @@ void runtime_printunlock();
 == 0x51390 runtime.printstring
 -- decompile
 /* vlk pseudo-C: runtime.printstring @ 0x51390 */
-void runtime_printstring(const void *a0, int64_t a1) {
-    struct go_string string = { .ptr = (uint8_t *)a0, .len = a1 };
+void runtime_printstring(void *a0, int64_t a1) {
+    struct go_string string = { .ptr = (uint8_t *)a0, .len = (int64_t)a1 };
 
     runtime_gwrite(string.ptr, string.len, string.len);
 }
@@ -1488,10 +1487,10 @@ int64_t main_add(uint64_t a0, uint64_t a1) {
 -- decompile
 /* vlk pseudo-C: main.divmod @ 0x87f70 */
 struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
-    if (a1 == 0) {
-        runtime_panicdivide();
+    if (a1 != 0) {
+        return (struct vlk_results2){ (int64_t)((__int128)a0 / a1), (int64_t)((__int128)a0 % a1) };
     }
-    return (struct vlk_results2){ (int64_t)((__int128)a0 / a1), (int64_t)((__int128)a0 % a1) };
+    runtime_panicdivide();
 }
 
 == 0x87fd0 main.sumSlice
@@ -1500,7 +1499,7 @@ struct vlk_results2 main_divmod(int64_t a0, int64_t a1) {
 int64_t main_sumSlice(uint64_t *a0, int64_t a1) {
     int64_t result = 0;
     for (int64_t v1 = 0; a1 > v1; v1++) {
-        result = a0[v1] + result;
+        result += a0[v1];
     }
     return result;
 }
@@ -1515,16 +1514,21 @@ int32_t main_kindName(uint32_t *a0, int64_t a1) {
         return 0;
     }
     int32_t v1 = a0[4];
-    if (v1 != 0x348ca892) {
-        if (v1 != 0xf88732b8 || (uintptr_t)a0 != (uintptr_t)(&type_string)) {
-            return 0;
+    switch (v1) {
+    case 881633426:
+        if ((uintptr_t)a0 == (uintptr_t)&type_int) {
+            return 1;
         }
-        return 2;
+        break;
+    case -125357384:
+        if ((uintptr_t)a0 == (uintptr_t)&type_string) {
+            return 2;
+        }
+        break;
+    default:
+        break;
     }
-    if ((uintptr_t)a0 != (uintptr_t)(&type_int)) {
-        return 0;
-    }
-    return 1;
+    return 0;
 }
 -- references
 0x120538 .go.type
@@ -1562,7 +1566,7 @@ void main_main(void) {
     runtime_printint(local_1);
     runtime_printnl();
     runtime_printunlock();
-    local_3 = main_kindName((&type_int), 0x97e18);
+    local_3 = main_kindName(&type_int, &g_97e18);
     runtime_printlock();
     runtime_printint(local_3);
     runtime_printnl();

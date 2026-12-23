@@ -691,6 +691,16 @@ impl Model {
         Expr::apply(Operation::String(function), arguments)
     }
 
+    /// The bits of what the call returns: a place or a length, or the `int` of a
+    /// comparison.
+    fn width(&self) -> u8 {
+        if self.target.is_some() || self.sources.len() == 1 {
+            64
+        } else {
+            32
+        }
+    }
+
     fn name(&self) -> &'static str {
         match (self.sources.len(), &self.target, &self.count) {
             (1, None, _) => "strlen",
@@ -1234,8 +1244,9 @@ fn chosen(model: &Model, values: &[(Class, Expr)], iteration: u16) -> Option<Exp
         return None;
     }
     let select = |cond: Cond, then: &Expr, els: &Expr| {
-        Expr::choice(
+        Expr::select(
             cond,
+            model.width(),
             call.clone(),
             Expr::number(0),
             then.clone(),
@@ -1398,7 +1409,7 @@ fn replacement(
                     model.target.is_some(),
                 )?;
                 last.push(Node::If {
-                    width: vlk_ir::ir::semantics::comparison_width(&model.call(), &Expr::number(0)),
+                    width: model.width(),
                     cond,
                     lhs: model.call(),
                     rhs: Expr::number(0),

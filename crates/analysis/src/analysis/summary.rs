@@ -1627,6 +1627,7 @@ fn compute(
     let further = if runtime.is_none() && !image.go_code(addr) && !complete {
         super::variadic::further_arguments(
             image.isa,
+            crate::lift::pairs32::high_first(image),
             (convention == vlk_types::types::Convention::AppleArm64).then(|| {
                 let registers = convention.arguments();
                 let stacked = !signature.stack.is_empty();

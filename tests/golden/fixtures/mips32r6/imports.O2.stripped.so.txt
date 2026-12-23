@@ -12,8 +12,8 @@
 
 extern uint32_t sink; /* address: 0x204c0 */
 
-int32_t sub_10364();
-uint64_t sub_10408();
+int32_t sub_10364(const char *a0, uint32_t a1);
+int32_t sub_10408(uint32_t a0);
 /* end vlk prelude */
 
 == 0x102f0 report
@@ -21,11 +21,11 @@ uint64_t sub_10408();
 /* vlk pseudo-C: report @ 0x102f0 */
 /* ref: 0x204b0 .got */
 /* ref: 0x204b4 .got */
-int32_t report(const char *a0) {
-    int32_t v1 = (uintptr_t)a0;
-    puts(a0);
-    uint32_t v4 = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)v1));
-    return ((uint32_t)(sub_10364(v1, 3))) + v4;
+int32_t report(const char *s) {
+    uintptr_t s_2 = (uintptr_t)s;
+    puts(s);
+    uint32_t len = strlen((const char *)s_2);
+    return (uint32_t)sub_10364((const char *)s_2, 3) + len;
 }
 -- references
 0x204b0 .got
@@ -35,21 +35,19 @@ int32_t report(const char *a0) {
 -- decompile
 /* vlk pseudo-C: sub_10364 @ 0x10364 */
 /* ref: 0x204c0 .bss */
-int32_t sub_10364(uint32_t a0, uint32_t a1) {
-    uintptr_t v2;
-
-    int32_t v1 = *(uint8_t *)(uintptr_t)a0;
+int32_t sub_10364(const char *a0, uint32_t a1) {
+    int32_t v1 = (uint8_t)*a0;
     if (v1 == 0) {
         return 0;
     }
-    v2 = (uint64_t)a0 + 1;
+    uintptr_t v2 = (uintptr_t)(a0 + 0x1);
     int32_t v3 = 0;
-    do {
-        v3 = a1 * (int8_t)v1 + v3;
+    while (v1 != 0) {
+        v3 += a1 * (int8_t)v1;
         sink = v3;
-        v1 = *(uint8_t *)(uintptr_t)(uint32_t)v2;
-        v2 = (v2 + 1) & 0xffffffff;
-    } while (v1 != 0);
+        v1 = *(uint8_t *)v2;
+        ++v2;
+    }
     return v3;
 }
 -- references
@@ -59,8 +57,8 @@ int32_t sub_10364(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: forward @ 0x103b0 */
 /* ref: 0x204b0 .got */
-int forward(const char *a0) {
-    return puts(a0);
+int forward(const char *s) {
+    return puts(s);
 }
 -- references
 0x204b0 .got
@@ -88,11 +86,11 @@ int32_t sub_10408(uint32_t a0) {
 /* vlk pseudo-C: copy @ 0x10424 */
 /* ref: 0x204b4 .got */
 /* ref: 0x204bc .got */
-int32_t copy(void *a0, const char *a1) {
-    int32_t v2 = (uintptr_t)a0;
-    uint32_t v4 = (uint32_t)(strlen(a1));
-    memcpy((void *)(uintptr_t)(uint32_t)v2, a1, v4 + 1);
-    return sub_10364(v2, 1);
+int32_t copy(char *a0, const char *s) {
+    uintptr_t dst = (uintptr_t)a0;
+    uint32_t len = strlen(s);
+    memcpy((void *)dst, s, len + 1);
+    return sub_10364((const char *)dst, 1);
 }
 -- references
 0x204b4 .got

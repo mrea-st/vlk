@@ -1,0 +1,20 @@
+# i386/tail_indirect.O2.nodebug.elf: elf i386 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401100 19 via_ptr symtab,unwind
+0x401120 16 after_ptr symtab,unwind
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x401100 via_ptr
+-- decompile
+/* vlk pseudo-C: via_ptr @ 0x401100 */
+int32_t via_ptr(uint32_t a0, uint32_t a1) {
+    return ((uint32_t (*)())(uintptr_t)a0)(a1 + 1);
+}
+
+== 0x401120 after_ptr
+-- decompile
+/* vlk pseudo-C: after_ptr @ 0x401120 */
+int32_t after_ptr(uint32_t a0) {
+    return a0 + 5;
+}

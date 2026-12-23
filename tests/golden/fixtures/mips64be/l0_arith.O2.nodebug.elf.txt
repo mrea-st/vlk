@@ -10,15 +10,15 @@
 == 0x20210 add3
 -- decompile
 /* vlk pseudo-C: add3 @ 0x20210 */
-int32_t add3(int32_t a0, int32_t a1, int32_t a2) {
-    return (uint32_t)a1 + a0 + a2;
+int32_t add3(uint32_t a0, uint32_t a1, uint32_t a2) {
+    return a1 + a0 + a2;
 }
 
 == 0x20220 scale
 -- decompile
 /* vlk pseudo-C: scale @ 0x20220 */
-int32_t scale(int32_t a0) {
-    return (uint32_t)a0 * 7 + 3;
+int32_t scale(uint32_t a0) {
+    return a0 * 7 + 3;
 }
 
 == 0x20230 pick
@@ -31,6 +31,6 @@ int32_t pick(int64_t a0, int64_t a1) {
 == 0x20240 negate
 -- decompile
 /* vlk pseudo-C: negate @ 0x20240 */
-int32_t negate(int32_t a0) {
-    return -(uint32_t)a0;
+int32_t negate(uint32_t a0) {
+    return -a0;
 }

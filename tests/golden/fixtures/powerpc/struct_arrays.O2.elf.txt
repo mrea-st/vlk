@@ -5,16 +5,16 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct cell;
-struct item;
 struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct cell { int x; int y; int z; };
+struct item { int32_t key; int count; short kind; uint8_t gap_0xa[0x2]; };
 /* end vlk prelude */
 
 == 0x10010128 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x10010128 */
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)items + (int32_t)((uint32_t)i * 12));
+    struct S1 *v1 = (struct S1 *)(items + i);
     return v1->f_4 * v1->f_8;
 }
 
@@ -23,29 +23,25 @@ int item_weight(struct item *items, int i) {
 /* vlk pseudo-C: cell_set @ 0x10010140 */
 void cell_set(struct cell *cells, int32_t i, int v) {
     int32_t v1 = (uint32_t)i * 12;
-    *(uint32_t *)((uintptr_t)((uint8_t *)cells + v1) & 0xffffffff) = v;
-    *(uint32_t *)((uintptr_t)((uint8_t *)cells + (uint32_t)v1 + 0x8) & 0xffffffff) = (uint32_t)v + 1;
+    *(uint32_t *)((uint8_t *)cells + v1) = v;
+    *(uint32_t *)((uint8_t *)cells + v1 + 0x8) = (uint32_t)v + 1;
 }
 
 == 0x10010154 item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x10010154 */
 int32_t item_last_key(struct item *items, int n) {
-    uintptr_t v1;
-
     if (n <= 0) {
         return 0;
     }
-    v1 = (uintptr_t)((uint8_t *)items - 0x8);
+    uintptr_t v1 = (uintptr_t)&items[-1].count;
     int32_t v2 = 0;
-    uint32_t i = n;
-    do {
-        int32_t v4 = *(uint32_t *)((v1 + 12) & 0xffffffff);
-        v1 = (uint64_t)(uint32_t)v1 + 12;
+    for (uint32_t i = n; i != 0; i--) {
+        int32_t v4 = *(uint32_t *)(v1 + 0xc);
+        v1 += 12;
         if (v4 > 0) {
-            v2 = *(uint32_t *)((v1 - 4) & 0xffffffff);
+            v2 = *(uint32_t *)(v1 - 0x4);
         }
-        --i;
-    } while (i != 0);
+    }
     return v2;
 }

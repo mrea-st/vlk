@@ -195,7 +195,11 @@ fn a_folded_copy_reads_as_the_assigned_register_did() {
         ] {
             rows.push((
                 format!("a signed {op:?} by {rhs:?} of a sign-extended byte"),
-                with_copy(stack_load(1, true), 32, returns(Expr::bin(op, v(64), rhs))),
+                with_copy(
+                    stack_load(1, true),
+                    32,
+                    returns(Expr::inferred(op, v(64), rhs)),
+                ),
                 all,
                 stack,
                 vec![0x80],

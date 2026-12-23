@@ -37,6 +37,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     let from = |stmts: Vec<Stmt>| {
         super::further_arguments(
             Isa::Mips32,
+            false,
             None,
             Convention::O32,
             &[Block {
@@ -62,6 +63,7 @@ fn an_o32_function_that_saves_its_last_registers_takes_further_arguments() {
     let later = |second: Vec<Stmt>| {
         super::further_arguments(
             Isa::Mips32,
+            false,
             None,
             Convention::O32,
             &[
@@ -717,7 +719,15 @@ fn a_powerpc_argument_saved_from_its_copy_is_a_saved_argument() {
 fn a_function_that_saves_its_registers_names_the_ones_before() {
     use vlk_types::types::Convention;
     let from = |ir: &FunctionIr| {
-        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads).from
+        super::further_arguments(
+            ir.isa,
+            ir.big_endian,
+            None,
+            ir.convention,
+            &ir.blocks,
+            &ir.landing_pads,
+        )
+        .from
     };
     let mut ir = saves_from_register(3);
     let sp = vlk_arch::arch::stack_pointer(Isa::AArch64);
@@ -776,7 +786,15 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
                 Stmt::ret(word(read)),
             ],
         );
-        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads).from
+        super::further_arguments(
+            ir.isa,
+            ir.big_endian,
+            None,
+            ir.convention,
+            &ir.blocks,
+            &ir.landing_pads,
+        )
+        .from
     };
     assert_eq!(from(8, 4), 1);
     assert_eq!(from(12, 8), 2);
@@ -793,8 +811,14 @@ fn a_list_of_stack_arguments_starts_after_the_last_one_read() {
             Stmt::ret(word(4)),
         ],
     );
-    let further =
-        super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
+    let further = super::further_arguments(
+        ir.isa,
+        ir.big_endian,
+        None,
+        ir.convention,
+        &ir.blocks,
+        &ir.landing_pads,
+    );
     assert_eq!(further.from, 1);
 }
 
@@ -917,8 +941,14 @@ fn a_list_whose_count_of_a_kind_is_unread_takes_none_from_registers() {
             }
             ir.blocks[0].stmts = stmts;
         }
-        let found =
-            super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
+        let found = super::further_arguments(
+            ir.isa,
+            ir.big_endian,
+            None,
+            ir.convention,
+            &ir.blocks,
+            &ir.landing_pads,
+        );
         assert_eq!(found.from, 1);
         (found.skips_integers, found.skips_floats)
     };
@@ -955,7 +985,14 @@ fn a_function_that_saves_no_floats_takes_none_among_its_further_arguments() {
     ));
     stmts.push(Stmt::ret(Expr::reg(0, 64)));
     let ir = FunctionIr::single_block(Isa::AArch64, stmts);
-    let found = super::further_arguments(ir.isa, None, ir.convention, &ir.blocks, &ir.landing_pads);
+    let found = super::further_arguments(
+        ir.isa,
+        ir.big_endian,
+        None,
+        ir.convention,
+        &ir.blocks,
+        &ir.landing_pads,
+    );
     assert_eq!(found.from, 1);
     assert!(found.skips_floats && !found.skips_integers);
 }
@@ -970,6 +1007,7 @@ fn an_apple_list_starts_where_the_caller_keeps_the_stack_arguments() {
         let ir = FunctionIr::single_block(Isa::AArch64, stmts);
         super::further_arguments(
             ir.isa,
+            ir.big_endian,
             Some((named, false)),
             ir.convention,
             &ir.blocks,
@@ -1066,6 +1104,7 @@ fn a_local_a_landing_pad_passes_on_is_no_apple_list() {
     let pads = [(0x20, vec![(8, 12)])];
     let found = super::further_arguments(
         Isa::AArch64,
+        false,
         Some((1, false)),
         Convention::Aapcs64,
         &blocks,
@@ -1113,6 +1152,7 @@ fn an_apple_function_that_reads_its_first_further_argument_takes_a_list() {
         stmts.push(Stmt::ret(Expr::reg(8, 64)));
         super::further_arguments(
             Isa::AArch64,
+            false,
             Some((1, stacked)),
             Convention::AppleArm64,
             &[Block { start: 0, stmts }],

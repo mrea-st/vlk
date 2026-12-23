@@ -10,17 +10,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct flags;
-struct record;
-struct S1 { uint32_t f_0; uint32_t f_4; };
-struct S2 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct big { int32_t a; int32_t b; int32_t c; int32_t d; };
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+struct point { int x; int y; };
+struct record { char tag; uint8_t gap_0x1[0x3]; int32_t value; short count; uint8_t gap_0xa[0x2]; };
+struct rect { struct point min; struct point max; };
+union word { unsigned int u; float f; unsigned char bytes[4]; };
 /* end vlk prelude */
 
 == 0x1001018c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x1001018c */
-struct point { int x; int y; };
-struct rect { struct point min; struct point max; };
 int rect_area(struct rect *r) {
     return ((uint32_t)r->max.y - r->min.y) * ((uint32_t)r->max.x - r->min.x);
 }
@@ -29,39 +29,35 @@ int rect_area(struct rect *r) {
 -- decompile
 /* vlk pseudo-C: record_total @ 0x100101ac */
 int32_t record_total(struct record *items, int n) {
-    uintptr_t v4;
-    uintptr_t v10;
-
-    uint8_t v1 = n == 1;
     if (n < 1) {
         return 0;
     }
     uint32_t v2 = 0;
     int32_t v3 = 0;
-    if (v1 == 0) {
+    if (n != 1) {
         v2 = n & 0x7ffffffe;
-        v4 = (uintptr_t)((uint8_t *)items - 0x14) & 0xffffffff;
+        uintptr_t v4 = (uintptr_t)&items[-2].value;
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
-        do {
-            uint32_t v8 = *(uint32_t *)((v4 + 24) & 0xffffffff);
-            v4 = (v4 + 24) & 0xffffffff;
-            v5 = v8 * *(int16_t *)((v4 + 4) & 0xffffffff) + v5;
-            v7 = *(uint32_t *)((v4 + 12) & 0xffffffff) * *(int16_t *)((v4 + 16) & 0xffffffff) + v7;
+        while (v6 != 0) {
+            uint32_t v8 = *(uint32_t *)(v4 + 0x18);
+            v4 += 24;
+            v5 += v8 * *(int16_t *)(v4 + 0x4);
+            v7 += *(uint32_t *)(v4 + 0xc) * *(int16_t *)(v4 + 0x10);
             --v6;
-        } while (v6 != 0);
+        }
         v3 = v7 + v5;
         if (n == v2) {
             return v3;
         }
     }
-    v10 = (uintptr_t)((uint8_t *)items + (uint64_t)v2 * 0xc - 0x8) & 0xffffffff;
+    uintptr_t v9 = (uintptr_t)&items[(int32_t)v2 - 1].value;
     uint32_t i = n - v2;
     do {
-        uint32_t v12 = *(uint32_t *)((v10 + 12) & 0xffffffff);
-        v10 = (v10 + 12) & 0xffffffff;
-        v3 = v12 * *(int16_t *)((v10 + 4) & 0xffffffff) + v3;
+        uint32_t v11 = *(uint32_t *)(v9 + 0xc);
+        v9 += 12;
+        v3 += v11 * *(int16_t *)(v9 + 0x4);
         --i;
     } while (i != 0);
     return v3;
@@ -70,44 +66,52 @@ int32_t record_total(struct record *items, int n) {
 == 0x10010248 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x10010248 */
-int32_t point_add(struct S1 *a0, struct S1 *a1, struct S1 *a2) {
-    uint32_t v3 = a1->f_4;
-    uint32_t v4 = a2->f_4;
-    a0->f_0 = a2->f_0 + a1->f_0;
-    a0->f_4 = v4 + v3;
-    return (uintptr_t)a0;
+struct point point_add(struct point a, struct point b) {
+    struct point result = {0};
+
+    uint32_t v3 = a.y;
+    uint32_t v4 = b.y;
+    result.x = (uint32_t)b.x + a.x;
+    result.y = v4 + v3;
+    return result;
 }
 
 == 0x1001026c big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x1001026c */
-int32_t big_make(struct S2 *a0, uint32_t a1) {
-    a0->f_0 = a1;
-    a0->f_4 = a1 + 1;
-    a0->f_8 = a1 << 1;
-    a0->f_c = a1 * 3;
-    return (uintptr_t)a0;
+struct big big_make(int32_t seed) {
+    struct big result = {0};
+
+    result.a = seed;
+    result.b = (uint32_t)seed + 1;
+    result.c = (uint64_t)seed << 1;
+    result.d = (uint32_t)seed * 3;
+    return result;
 }
 
 == 0x1001028c big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x1001028c */
-int32_t big_sum(struct S2 *a0) {
-    return a0->f_4 + a0->f_0 + a0->f_8 + a0->f_c;
+int32_t big_sum(struct big value) {
+    return (uint32_t)value.b + value.a + value.c + value.d;
 }
 
 == 0x100102ac word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x100102ac */
-unsigned char word_low_byte(int32_t a0) {
-    return *(uint8_t *)(uintptr_t)(uint32_t)a0;
+unsigned char word_low_byte(union word w) {
+    uint8_t *w_address = (uint8_t *)&w;
+
+    return *(uint8_t *)__builtin_memcpy((uint8_t[1]){0}, w_address, 1);
 }
 
 == 0x100102b4 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x100102b4 */
-unsigned int flags_level(int32_t a0) {
-    int32_t v1 = *(uint8_t *)(uintptr_t)(uint32_t)a0;
+unsigned int flags_level(struct flags f) {
+    uint8_t *f_address = (uint8_t *)&f;
+
+    int32_t v1 = *(uint8_t *)__builtin_memcpy((uint8_t[1]){0}, f_address, 1);
     if ((int8_t)v1 < 0) {
         return v1 & 0xf;
     }

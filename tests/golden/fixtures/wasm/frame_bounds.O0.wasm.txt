@@ -15,20 +15,22 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x100000189 */
 int64_t frame_bounds(int64_t a0) {
-    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; uint8_t gap_8[0x4]; uint32_t f_c; uint8_t gap_10[0x208]; int64_t f_218; } local_0; /* [sp-220] */
+    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x208]; int64_t f_208; } local_0; /* [sp-210] */
+    uint64_t *local_1; /* [sp-214] */
+    int64_t result; /* [sp-220] */
 
-    local_0.f_218 = a0;
-    local_0.f_c = (uintptr_t)(local_0.gap_10);
+    local_0.f_208 = a0;
+    local_1 = (uint64_t *)(local_0.gap_0);
     do {
-        *(uint64_t *)(uintptr_t)local_0.f_c = local_0.f_218;
-        local_0.f_218 = (uint64_t)local_0.f_218 * 0x19660d + 0x3c6ef35f;
-        local_0.f_c += 8;
-    } while (local_0.f_c != (uintptr_t)(local_0.gap_10 + 0x200));
-    local_0.f_0 = 0;
-    local_0.f_c = (uintptr_t)(local_0.gap_10);
+        *local_1 = local_0.f_208;
+        local_0.f_208 = (uint64_t)local_0.f_208 * 0x19660d + 0x3c6ef35f;
+        ++local_1;
+    } while (local_1 != (void *)(local_0.gap_0 + 0x200));
+    result = 0;
+    local_1 = (uint64_t *)(local_0.gap_0);
     do {
-        local_0.f_0 ^= *(uint64_t *)(uintptr_t)local_0.f_c;
-        local_0.f_c += 8;
-    } while (local_0.f_c != (uintptr_t)(local_0.gap_10 + 0x200));
-    return local_0.f_0;
+        result ^= *local_1;
+        ++local_1;
+    } while (local_1 != (void *)(local_0.gap_0 + 0x200));
+    return result;
 }

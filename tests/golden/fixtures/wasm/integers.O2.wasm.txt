@@ -55,7 +55,8 @@ int32_t in_range(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x100000254 */
 int32_t rotate_left(uint32_t a0, int32_t a1) {
-    return a0 << (a1 & 0x1f) | a0 >> (32 - (uint32_t)a1 & 0x1f);
+    uint32_t t1 = a1 & 0x1f;
+    return a0 << t1 | a0 >> (32 - t1 & 0x1f);
 }
 
 == 0x10000025c popcount

@@ -62,20 +62,20 @@ fn narrow_alu(op: Alu, a: Expr, b: Expr) -> Expr {
         Alu::Add => Expr::bin(BinOp::Add, a, b),
         Alu::Sub => Expr::bin(BinOp::Sub, a, b),
         Alu::ShiftLeft => Expr::bin(BinOp::Shl, a, count),
-        Alu::Less => Expr::truth(Cond::Lt, a, b),
-        Alu::LessUnsigned => Expr::truth(Cond::Cc, a, b),
+        Alu::Less => Expr::holds(Cond::Lt, 32, a, b),
+        Alu::LessUnsigned => Expr::holds(Cond::Cc, 32, a, b),
         Alu::Xor => Expr::bin(BinOp::Xor, a, b),
         Alu::ShiftRight => Expr::bin(BinOp::Shr, a, count),
-        Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, a, count),
+        Alu::ShiftRightArithmetic => Expr::op(BinOp::Sar, 32, a, count),
         Alu::Or => Expr::bin(BinOp::Or, a, b),
         Alu::And => Expr::bin(BinOp::And, a, b),
         Alu::Multiply => Expr::bin(BinOp::Mul, a, b),
         Alu::MultiplyHigh => high(Expr::bin(BinOp::Mul, extend(a), extend(b))),
         Alu::MultiplyHighSignedUnsigned => high(Expr::bin(BinOp::Mul, extend(a), b)),
         Alu::MultiplyHighUnsigned => high(Expr::bin(BinOp::Mul, a, b)),
-        Alu::Divide => Expr::bin(BinOp::DivS, a, b),
+        Alu::Divide => Expr::op(BinOp::DivS, 32, a, b),
         Alu::DivideUnsigned => Expr::bin(BinOp::DivU, a, b),
-        Alu::Remainder => Expr::bin(BinOp::ModS, a, b),
+        Alu::Remainder => Expr::op(BinOp::ModS, 32, a, b),
         Alu::RemainderUnsigned => Expr::bin(BinOp::ModU, a, b),
     }
 }
@@ -159,7 +159,12 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    /// Where a jump or branch at `pc` goes.
+    /// Where the jump or branch at `pc` goes: in an object, where its relocation says.
+    fn target_of(&self, pc: u64, offset: i64) -> u64 {
+        let relocated = self.image.relocations.get(&pc);
+        relocated.map_or_else(|| self.destination(pc, offset), |target| *target)
+    }
+
     fn destination(&self, pc: u64, offset: i64) -> u64 {
         destination(self.xlen, pc, offset)
     }
@@ -210,7 +215,7 @@ impl<'a> Lifter<'a> {
     fn alu(&self, op: Alu, word: bool, a: Expr, b: Expr) -> Expr {
         if word {
             let count = || Expr::bin(BinOp::And, b.clone(), Expr::number(31));
-            let narrow = |op, a: Expr, b: Expr| sign_extend_word(Expr::bin(op, a, b));
+            let narrow = |op, a, b| sign_extend_word(super::operation(op, 32, a, b));
             return match op {
                 Alu::Add => narrow(BinOp::Add, a, b),
                 Alu::Sub => narrow(BinOp::Sub, a, b),
@@ -219,7 +224,9 @@ impl<'a> Lifter<'a> {
                 Alu::ShiftRight => narrow(BinOp::Shr, low(a), count()),
                 // Shifting the sign-extended word keeps the shift from
                 // depending on the width of the count.
-                Alu::ShiftRightArithmetic => narrow(BinOp::Sar, sign_extend_word(a), count()),
+                Alu::ShiftRightArithmetic => {
+                    sign_extend_word(Expr::op(BinOp::Sar, 64, sign_extend_word(a), count()))
+                }
                 Alu::Divide => narrow(BinOp::DivS, low(a), low(b)),
                 Alu::DivideUnsigned => narrow(BinOp::DivU, low(a), low(b)),
                 Alu::Remainder => narrow(BinOp::ModS, low(a), low(b)),
@@ -238,11 +245,11 @@ impl<'a> Lifter<'a> {
             Alu::Add => Expr::bin(BinOp::Add, a, b),
             Alu::Sub => Expr::bin(BinOp::Sub, a, b),
             Alu::ShiftLeft => Expr::bin(BinOp::Shl, a, b),
-            Alu::Less => Expr::truth(Cond::Lt, a, b),
-            Alu::LessUnsigned => Expr::truth(Cond::Cc, a, b),
+            Alu::Less => Expr::holds(Cond::Lt, 64, a, b),
+            Alu::LessUnsigned => Expr::holds(Cond::Cc, 64, a, b),
             Alu::Xor => Expr::bin(BinOp::Xor, a, b),
             Alu::ShiftRight => Expr::bin(BinOp::Shr, a, b),
-            Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, a, b),
+            Alu::ShiftRightArithmetic => Expr::op(BinOp::Sar, 64, a, b),
             Alu::Or => Expr::bin(BinOp::Or, a, b),
             Alu::And => Expr::bin(BinOp::And, a, b),
             Alu::Multiply => Expr::bin(BinOp::Mul, a, b),
@@ -253,11 +260,11 @@ impl<'a> Lifter<'a> {
             Alu::MultiplyHighSignedUnsigned => Expr::bin(
                 BinOp::Sub,
                 Expr::bin(BinOp::MulHigh, a.clone(), b.clone()),
-                Expr::bin(BinOp::And, Expr::bin(BinOp::Sar, a, Expr::number(63)), b),
+                Expr::bin(BinOp::And, Expr::op(BinOp::Sar, 64, a, Expr::number(63)), b),
             ),
-            Alu::Divide => Expr::bin(BinOp::DivS, a, b),
+            Alu::Divide => Expr::op(BinOp::DivS, 64, a, b),
             Alu::DivideUnsigned => Expr::bin(BinOp::DivU, a, b),
-            Alu::Remainder => Expr::bin(BinOp::ModS, a, b),
+            Alu::Remainder => Expr::op(BinOp::ModS, 64, a, b),
             Alu::RemainderUnsigned => Expr::bin(BinOp::ModU, a, b),
         }
     }
@@ -559,10 +566,7 @@ impl<'a> Lifter<'a> {
         } = step.instruction;
         let next = pc.wrapping_add(u64::from(length));
         if op == Op::Jal {
-            let target = match self.image.relocations.get(&pc) {
-                Some(target) => *target,
-                None => self.destination(pc, imm),
-            };
+            let target = self.target_of(pc, imm);
             if rd == 0 {
                 // A jump the linker has yet to fill in encodes its own address, and is a
                 // tail call; any other to itself is an endless loop.
@@ -693,11 +697,12 @@ impl<'a> Lifter<'a> {
                     Branch::LessUnsigned => Cond::Cc,
                     Branch::GreaterEqualUnsigned => Cond::Cs,
                 };
-                self.out.stmts.push(Stmt::brif(
+                self.out.stmts.push(Stmt::branch_if(
                     cond,
+                    if self.narrow() { 32 } else { 64 },
                     self.operand(rs1),
                     self.operand(rs2),
-                    self.destination(pc, imm),
+                    self.target_of(pc, imm),
                 ));
                 return true;
             }
@@ -807,16 +812,6 @@ impl<'a> Lifter<'a> {
     }
 }
 
-fn branch_target(xlen: Xlen, step: &Step, pc: u64) -> Option<u64> {
-    let instruction = &step.instruction;
-    match instruction.op {
-        Op::Jal if instruction.rd == 0 => Some(destination(xlen, pc, instruction.imm)),
-        Op::Jalr if instruction.rd == 0 => step.far,
-        Op::Branch(_) => Some(destination(xlen, pc, instruction.imm)),
-        _ => None,
-    }
-}
-
 pub(super) fn decode_known(
     bytes: &[u8],
     addr: u64,
@@ -892,12 +887,13 @@ impl Machine for Lifter<'_> {
     }
 
     fn branch_target(&self, step: &Step, pc: u64) -> Option<u64> {
-        if let Some(target) = self.image.relocations.get(&pc)
-            && matches!(step.instruction.op, Op::Jal if step.instruction.rd == 0)
-        {
-            return Some(*target);
+        let instruction = &step.instruction;
+        match instruction.op {
+            Op::Jal if instruction.rd == 0 => Some(self.target_of(pc, instruction.imm)),
+            Op::Jalr if instruction.rd == 0 => step.far,
+            Op::Branch(_) => Some(self.target_of(pc, instruction.imm)),
+            _ => None,
         }
-        branch_target(self.xlen, step, pc)
     }
 
     fn step(&mut self, instruction: &Step, pc: u64) -> bool {

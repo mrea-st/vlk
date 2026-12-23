@@ -6,8 +6,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; };
+struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
 struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
+struct S3 { uint32_t f_0; uint32_t f_4; uint8_t gap_0x8[0x4]; };
 /* end vlk prelude */
 
 == 0x1000001a9 __wasm_call_ctors
@@ -19,16 +20,16 @@ void __wasm_call_ctors(void) {
 == 0x1000001ac item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x1000001ac */
-int32_t item_weight(uint32_t *a0, uint32_t a1) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)a0 + (int32_t)(a1 * 12));
+int32_t item_weight(struct S1 *a0, uint32_t a1) {
+    struct S1 *v1 = a0 + (int32_t)a1;
     return v1->f_4 * v1->f_8;
 }
 
 == 0x1000001c2 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x1000001c2 */
-void cell_set(uint32_t *a0, uint32_t a1, int32_t a2) {
-    struct S2 *v2 = (struct S2 *)((uint8_t *)a0 + (int32_t)(a1 * 12));
+void cell_set(struct S2 *a0, uint32_t a1, int32_t a2) {
+    struct S2 *v2 = a0 + (int32_t)a1;
     v2->f_8 = (uint32_t)a2 + 1;
     v2->f_0 = a2;
 }
@@ -36,49 +37,46 @@ void cell_set(uint32_t *a0, uint32_t a1, int32_t a2) {
 == 0x1000001de item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x1000001de */
-int32_t item_last_key(uint32_t *a0, int32_t a1) {
-    uintptr_t v7;
-    uintptr_t v9;
-
-    int32_t v1 = (uintptr_t)a0;
-    if (a1 >= 1) {
-        uint32_t v3 = a1 & 0x3;
-        int32_t v4 = 0;
-        int32_t v5 = 0;
-        if ((uint32_t)a1 >= 4) {
-            int32_t v6 = a1 & 0x7ffffffc;
-            v4 = 0;
-            v7 = (uint32_t)v1;
-            v5 = 0;
-            do {
-                if (*(int32_t *)((v7 + 4) & 0xffffffff) >= 1) {
-                    v5 = *(uint32_t *)v7;
-                }
-                if (*(int32_t *)((v7 + 16) & 0xffffffff) >= 1) {
-                    v5 = *(uint32_t *)((v7 + 12) & 0xffffffff);
-                }
-                if (*(int32_t *)((v7 + 28) & 0xffffffff) >= 1) {
-                    v5 = *(uint32_t *)((v7 + 24) & 0xffffffff);
-                }
-                if (*(int32_t *)((v7 + 40) & 0xffffffff) >= 1) {
-                    v5 = *(uint32_t *)((v7 + 36) & 0xffffffff);
-                }
-                v7 = (v7 + 48) & 0xffffffff;
-                v4 = (uint32_t)v4 + 4;
-            } while (v6 != v4);
-            if (v3 == 0) {
-                return v5;
-            }
-        }
-        v9 = v1 + (uint32_t)v4 * 12;
-        do {
-            if (*(int32_t *)((v9 + 4) & 0xffffffff) >= 1) {
-                v5 = *(uint32_t *)v9;
-            }
-            v9 = (v9 + 12) & 0xffffffff;
-            --v3;
-        } while (v3 != 0);
-        return v5;
+int32_t item_last_key(struct S3 *a0, int32_t a1) {
+    uintptr_t v1 = (uintptr_t)a0;
+    if (a1 < 1) {
+        return 0;
     }
-    return 0;
+    uint32_t v3 = a1 & 0x3;
+    int32_t v4 = 0;
+    int32_t v5 = 0;
+    if ((uint32_t)a1 >= 4) {
+        int32_t v6 = a1 & 0x7ffffffc;
+        v4 = 0;
+        struct S3 *v7 = (struct S3 *)v1;
+        v5 = 0;
+        do {
+            if ((int32_t)v7->f_4 >= 1) {
+                v5 = v7->f_0;
+            }
+            if ((int32_t)v7[1].f_4 >= 1) {
+                v5 = v7[1].f_0;
+            }
+            if ((int32_t)v7[2].f_4 >= 1) {
+                v5 = v7[2].f_0;
+            }
+            if ((int32_t)v7[3].f_4 >= 1) {
+                v5 = v7[3].f_0;
+            }
+            v7 += 0x4;
+            v4 += 4U;
+        } while (v6 != v4);
+        if (v3 == 0) {
+            return v5;
+        }
+    }
+    struct S3 *v9 = (struct S3 *)(v1 + (int64_t)v4 * 12);
+    do {
+        if ((int32_t)v9->f_4 >= 1) {
+            v5 = v9->f_0;
+        }
+        ++v9;
+        --v3;
+    } while (v3 != 0);
+    return v5;
 }

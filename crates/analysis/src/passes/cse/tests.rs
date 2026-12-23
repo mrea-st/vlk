@@ -348,7 +348,7 @@ fn cse_binds_out_of_an_arm_only_what_cannot_fault() {
     type Row<'a> = (String, FunctionIr, Vec<Expr>, Vec<&'a [(u16, u64)]>);
     let mut rows: Vec<Row<'_>> = Vec::new();
     for op in [BinOp::DivS, BinOp::DivU, BinOp::ModS, BinOp::ModU] {
-        let operation = Expr::bin(op, Expr::reg(6, 64), Expr::reg(1, 64));
+        let operation = Expr::inferred(op, Expr::reg(6, 64), Expr::reg(1, 64));
         rows.push((
             format!("{op:?} in the arm a nonzero condition selects"),
             function(choose(Expr::number(ANSWER), twice(operation.clone()))),
@@ -547,14 +547,14 @@ fn cse_binds_values_at_the_width_their_uses_read() {
         let operand = Expr::bin(op, Expr::reg(6, 16), Expr::reg(1, 32));
         rows.push((
             format!("{op:?} of mixed narrow widths under a signed division"),
-            twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, 32))),
+            twice(Expr::inferred(BinOp::DivS, operand, Expr::reg(2, 32))),
             vec![(6, left), (1, right), (2, 2)],
             vec![32],
         ));
     }
     rows.push((
         "a signed division of a constant expression".into(),
-        twice(Expr::bin(
+        twice(Expr::inferred(
             BinOp::DivS,
             Expr::bin(BinOp::Add, Expr::number(0xffff_ffff), Expr::number(0)),
             Expr::reg(2, 32),
@@ -580,7 +580,7 @@ fn cse_binds_values_at_the_width_their_uses_read() {
         let operand = Expr::bin(BinOp::And, Expr::reg(6, 64), Expr::number(mask));
         rows.push((
             format!("a {bits}-bit mask under a {bits}-bit signed division"),
-            twice(Expr::bin(BinOp::DivS, operand, Expr::reg(2, bits))),
+            twice(Expr::inferred(BinOp::DivS, operand, Expr::reg(2, bits))),
             vec![(6, input), (2, 2)],
             vec![bits],
         ));

@@ -1,0 +1,100 @@
+# object_relocations/sections.x86_64.o: elf x86_64 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x0 17 begins symtab
+0x20 10 calls symtab
+0x30 8 leaves symtab
+0x40 15 maybe symtab
+0x50 8 address symtab
+0x60 9 through symtab
+0x70 7 stores symtab
+0x80 4 once symtab
+0x90 10 twice symtab
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t first; /* address: 0x9c */
+extern uint32_t second; /* address: 0xa0 */
+extern uint64_t handlers[]; /* address: 0xb0 */
+
+int32_t once(uint32_t a0);
+int32_t twice(uint32_t a0);
+/* end vlk prelude */
+
+== 0x0 begins
+-- decompile
+/* vlk pseudo-C: begins @ 0x0 */
+/* ref: 0x9c .bss */
+int32_t begins(int32_t a0) {
+    first = a0;
+    return (uint32_t)once(a0) + 7;
+}
+-- references
+0x9c .bss
+
+== 0x20 calls
+-- decompile
+/* vlk pseudo-C: calls @ 0x20 */
+int32_t calls(int64_t a0) {
+    return (uint32_t)twice(a0) + 1;
+}
+
+== 0x30 leaves
+-- decompile
+/* vlk pseudo-C: leaves @ 0x30 */
+int32_t leaves(uint32_t a0) {
+    return twice(a0 + 3);
+}
+
+== 0x40 maybe
+-- decompile
+/* vlk pseudo-C: maybe @ 0x40 */
+int32_t maybe(int32_t a0) {
+    if (a0 < 10) {
+        return 5;
+    }
+    return twice(a0);
+}
+
+== 0x50 address
+-- decompile
+/* vlk pseudo-C: address @ 0x50 */
+uint64_t address(void) {
+    return (uintptr_t)twice;
+}
+
+== 0x60 through
+-- decompile
+/* vlk pseudo-C: through @ 0x60 */
+/* ref: 0xb8 .data */
+int64_t through(int64_t a0) {
+    return ((uint64_t (*)())handlers[1])(a0); /* pointer at 0xb8, at first twice */
+}
+-- references
+0xb8 .data
+
+== 0x70 stores
+-- decompile
+/* vlk pseudo-C: stores @ 0x70 */
+/* ref: 0xa0 .bss */
+void stores(int32_t a0) {
+    second = a0;
+}
+-- references
+0xa0 .bss
+
+== 0x80 once
+-- decompile
+/* vlk pseudo-C: once @ 0x80 */
+int32_t once(uint32_t a0) {
+    return a0 + 1;
+}
+
+== 0x90 twice
+-- decompile
+/* vlk pseudo-C: twice @ 0x90 */
+/* ref: 0xa0 .bss */
+int32_t twice(uint32_t a0) {
+    second += a0;
+    return a0 * 2;
+}
+-- references
+0xa0 .bss

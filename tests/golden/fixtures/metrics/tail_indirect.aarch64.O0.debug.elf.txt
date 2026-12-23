@@ -16,5 +16,8 @@ int via_ptr(int (*f)(int), int x) {
 -- decompile
 /* vlk pseudo-C: after_ptr @ 0x2101ac */
 int after_ptr(int x) {
-    return (uint32_t)x + 5;
+    volatile uint32_t y; /* [sp-8] */
+
+    y = (uint32_t)x + 5;
+    return y;
 }

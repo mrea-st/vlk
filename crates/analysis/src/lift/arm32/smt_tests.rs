@@ -129,7 +129,7 @@ fn carry_arithmetic_is_symbolic() {
             Expr::number(0),
             Expr::number(1),
         );
-        let without_carry = smt::raw_bin(
+        let without_carry = vlk_ir::ir::Expr::unfolded(
             if opcode == Alu::AddCarry {
                 BinOp::Add
             } else {
@@ -155,9 +155,9 @@ fn carry_arithmetic_is_symbolic() {
         let adjustment = if opcode == Alu::AddCarry {
             incoming.clone()
         } else {
-            smt::raw_bin(BinOp::Xor, incoming.clone(), Expr::number(1))
+            vlk_ir::ir::Expr::unfolded(BinOp::Xor, incoming.clone(), Expr::number(1))
         };
-        let exact_value = smt::raw_bin(
+        let exact_value = vlk_ir::ir::Expr::unfolded(
             if opcode == Alu::AddCarry {
                 BinOp::Add
             } else {
@@ -166,7 +166,8 @@ fn carry_arithmetic_is_symbolic() {
             without_carry.clone(),
             adjustment,
         );
-        let expected = smt::raw_bin(BinOp::And, exact_value.clone(), Expr::number(0xffff_ffff));
+        let expected =
+            vlk_ir::ir::Expr::unfolded(BinOp::And, exact_value.clone(), Expr::number(0xffff_ffff));
         let mut statements = lifter.out.stmts.clone();
         statements.push(Stmt::ret(Expr::reg(2, 64)));
         proofs.program(
@@ -174,7 +175,8 @@ fn carry_arithmetic_is_symbolic() {
             &[Stmt::ret(expected.clone())],
             &statements,
         );
-        let wrong = smt::raw_bin(BinOp::And, without_carry, Expr::number(0xffff_ffff));
+        let wrong =
+            vlk_ir::ir::Expr::unfolded(BinOp::And, without_carry, Expr::number(0xffff_ffff));
         proofs.counterexample(
             format!("missing incoming carry or borrow/{opcode:?}"),
             &smt::term(&expected),

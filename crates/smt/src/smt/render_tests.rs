@@ -18,9 +18,9 @@ fn wrapping_arithmetic_avoids_c_overflow() {
     if !clang_available() {
         return;
     }
-    let value = raw_bin(
+    let value = Expr::unfolded(
         BinOp::And,
-        raw_bin(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
+        Expr::unfolded(BinOp::Add, Expr::reg(7, 32), Expr::reg(6, 32)),
         Expr::number(0xff),
     );
     let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(value)]);
@@ -35,11 +35,11 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         })
         .collect();
     let code = vlk_render::render::render(&ir, &[], &vlk_render::render::Symbols::default(), &[]);
-    let index = raw_bin(BinOp::Add, Expr::reg(6, 64), Expr::number(2));
-    let address = raw_bin(
+    let index = Expr::unfolded(BinOp::Add, Expr::reg(6, 64), Expr::number(2));
+    let address = Expr::unfolded(
         BinOp::Add,
         Expr::reg(7, 64),
-        raw_bin(BinOp::Mul, index, Expr::number(8)),
+        Expr::unfolded(BinOp::Mul, index, Expr::number(8)),
     );
     let mut indexed = FunctionIr::single_block(
         Isa::X86_64,
@@ -66,7 +66,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         vlk_render::render::render(&indexed, &[], &vlk_render::render::Symbols::default(), &[]);
     let mut negated = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::ret(raw_bin(
+        vec![Stmt::ret(Expr::unfolded(
             BinOp::Sub,
             Expr::number(0),
             Expr::reg(7, 64),
@@ -85,7 +85,7 @@ fn wrapping_arithmetic_avoids_c_overflow() {
         for (name, op) in [("quotient", BinOp::DivS), ("remainder", BinOp::ModS)] {
             let mut divided = FunctionIr::single_block(
                 Isa::X86_64,
-                vec![Stmt::ret(raw_bin(
+                vec![Stmt::ret(Expr::unfolded(
                     op,
                     Expr::reg(7, bits),
                     Expr::reg(6, bits),
@@ -201,8 +201,8 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                 let y = Expr::reg(6, read);
                 let mut cases = vec![
                     x.clone(),
-                    raw_bin(BinOp::Sub, Expr::number(0), x.clone()),
-                    raw_bin(BinOp::Sub, Expr::number(0), Expr::number(1)),
+                    Expr::unfolded(BinOp::Sub, Expr::number(0), x.clone()),
+                    Expr::unfolded(BinOp::Sub, Expr::number(0), Expr::number(1)),
                 ];
                 for width in [8, 16, 32, 64] {
                     for op in [
@@ -220,34 +220,38 @@ fn compiled_scalar_c_is_equivalent_to_ir() {
                     BinOp::Or,
                     BinOp::Xor,
                 ] {
-                    cases.push(raw_bin(op, x.clone(), y.clone()));
-                    cases.push(raw_bin(op, x.clone(), Expr::number(u64::MAX)));
+                    cases.push(Expr::unfolded(op, x.clone(), y.clone()));
+                    cases.push(Expr::unfolded(op, x.clone(), Expr::number(u64::MAX)));
                 }
                 for op in [BinOp::DivU, BinOp::ModU, BinOp::DivS, BinOp::ModS] {
-                    cases.push(raw_bin(op, x.clone(), Expr::number(3)));
+                    cases.push(Expr::unfolded(op, x.clone(), Expr::number(3)));
                     for divisor in [1, u64::MAX, 1 << (read - 1)] {
-                        cases.push(raw_bin(op, x.clone(), Expr::number(divisor)));
+                        cases.push(Expr::unfolded(op, x.clone(), Expr::number(divisor)));
                         if op == BinOp::DivS {
                             cases.push(Expr::SignExtend {
-                                value: Box::new(raw_bin(op, x.clone(), Expr::number(divisor))),
+                                value: Box::new(Expr::unfolded(
+                                    op,
+                                    x.clone(),
+                                    Expr::number(divisor),
+                                )),
                                 width: read / 8,
                             });
                         }
                     }
                 }
                 for op in [BinOp::MulHigh, BinOp::MulHighS] {
-                    cases.push(raw_bin(op, x.clone(), Expr::number(3)));
+                    cases.push(Expr::unfolded(op, x.clone(), Expr::number(3)));
                 }
                 for op in [BinOp::Shl, BinOp::Shr, BinOp::Sar] {
-                    cases.push(raw_bin(op, x.clone(), y.clone()));
+                    cases.push(Expr::unfolded(op, x.clone(), y.clone()));
                     for amount in [0, 1, 31, 63, 64] {
-                        cases.push(raw_bin(op, x.clone(), Expr::number(amount)));
+                        cases.push(Expr::unfolded(op, x.clone(), Expr::number(amount)));
                     }
                 }
                 for mask in [0xff, 0xffff, 0xffff_ffff, u64::MAX] {
-                    cases.push(raw_bin(
+                    cases.push(Expr::unfolded(
                         BinOp::And,
-                        raw_bin(BinOp::Add, x.clone(), y.clone()),
+                        Expr::unfolded(BinOp::Add, x.clone(), y.clone()),
                         Expr::number(mask),
                     ));
                 }
@@ -334,7 +338,11 @@ fn rendered_c_with_undefined_or_different_results_is_refuted() {
         return;
     }
     let sum = Expr::SignExtend {
-        value: Box::new(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::reg(6, 64))),
+        value: Box::new(Expr::unfolded(
+            BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::reg(6, 64),
+        )),
         width: 4,
     };
     let registers: BTreeMap<u16, String> = [7, 6]
@@ -409,14 +417,14 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
             let mask = vlk_ir::ir::semantics::mask(u32::from(bits));
             let mut expressions = vec![
                 x.clone(),
-                raw_bin(BinOp::Add, x.clone(), y.clone()),
-                raw_bin(BinOp::Sub, x.clone(), y.clone()),
-                raw_bin(BinOp::Mul, x.clone(), Expr::number(3)),
+                Expr::unfolded(BinOp::Add, x.clone(), y.clone()),
+                Expr::unfolded(BinOp::Sub, x.clone(), y.clone()),
+                Expr::unfolded(BinOp::Mul, x.clone(), Expr::number(3)),
             ];
             for op in [BinOp::Add, BinOp::Sub, BinOp::Xor] {
-                expressions.push(raw_bin(
+                expressions.push(Expr::unfolded(
                     BinOp::And,
-                    raw_bin(op, Expr::reg(3, bits), x.clone()),
+                    Expr::unfolded(op, Expr::reg(3, bits), x.clone()),
                     Expr::number(mask),
                 ));
             }
@@ -439,10 +447,10 @@ fn compiled_assignments_and_return_conversions_are_equivalent() {
                                 },
                                 expression.clone(),
                             ),
-                            Stmt::ret(raw_bin(
+                            Stmt::ret(Expr::unfolded(
                                 BinOp::Add,
                                 Expr::reg(3, bits),
-                                raw_bin(BinOp::Shr, Expr::reg(3, bits), Expr::number(1)),
+                                Expr::unfolded(BinOp::Shr, Expr::reg(3, bits), Expr::number(1)),
                             )),
                         ]
                     } else {
@@ -510,12 +518,12 @@ fn integer_addresses_read_memory_without_casts_to_their_sign() {
             let ty = CType::int(bits / 8, signed);
             let x = Expr::reg(7, 64);
             let y = Expr::reg(6, 64);
-            let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
+            let sum = Expr::unfolded(BinOp::Add, x.clone(), y.clone());
             let addresses = [
                 sum.clone(),
-                raw_bin(BinOp::Add, sum, Expr::number(8)),
-                raw_bin(BinOp::Add, x.clone(), Expr::number(u64::MAX - 7)),
-                raw_bin(BinOp::Sub, x, y),
+                Expr::unfolded(BinOp::Add, sum, Expr::number(8)),
+                Expr::unfolded(BinOp::Add, x.clone(), Expr::number(u64::MAX - 7)),
+                Expr::unfolded(BinOp::Sub, x, y),
             ];
             for (index, address) in addresses.into_iter().enumerate() {
                 for width in [1, 2, 4, 8] {

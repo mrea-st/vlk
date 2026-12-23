@@ -16,16 +16,9 @@ extern int grid[]; /* address: 0x123cc */
 == 0x1124c copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x1124c */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t i; /* [sp-18] */
-
-    local_0 = (uintptr_t)dst;
-    local_1 = (uintptr_t)src;
-    for (i = 0; i < n; i++) {
-        int32_t v1 = i;
-        *(uint8_t *)(uintptr_t)(local_0 + v1) = *(uint8_t *)(uintptr_t)(local_1 + v1);
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        dst[(int32_t)i] = src[(int32_t)i];
     }
 }
 
@@ -33,22 +26,18 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x1128e */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    uint32_t local_0; /* [sp-c] */
-    uint32_t i; /* [sp-18] */
-
-    local_0 = (uintptr_t)dst;
-    for (i = 0; i < n; i++) {
-        *(uint8_t *)(uintptr_t)(local_0 + i) = value;
+    for (uint32_t i = 0; i < n; i++) {
+        dst[(int32_t)i] = value;
     }
 }
 
 == 0x112ce string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x112ce */
-uint32_t string_length(char *s) {
-    uint32_t i; /* [sp-10] */
+uint32_t string_length(const char *s) {
+    int32_t i;
 
-    for (i = 0; *(uint8_t *)((uintptr_t)(s + i) & 0xffffffff) != 0; i++) {
+    for (i = 0; s[i] != 0; i += 1U) {
     }
     return i;
 }
@@ -58,7 +47,7 @@ uint32_t string_length(char *s) {
 /* vlk pseudo-C: grid_get @ 0x112fe */
 /* ref: 0x123cc .bss */
 int grid_get(int row, int col) {
-    return *(uint32_t *)(uintptr_t)(0x123cc + ((row & 0x3) << 5) + ((col & 0x7) << 2));
+    return grid[(row & 0x3) * 8 + (col & 0x7)];
 }
 -- references
 0x123cc .bss
@@ -76,14 +65,14 @@ void grid_set(int row, int col, int value) {
 == 0x11362 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x11362 */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x1137e read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x1137e */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 
@@ -91,9 +80,7 @@ int read_volatile(int *p) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x113a2 */
 void swap_ints(int *a, int *b) {
-    uint32_t local_0; /* [sp-14] */
-
-    local_0 = *a;
+    int32_t v1 = *a;
     *a = *b;
-    *b = local_0;
+    *b = v1;
 }

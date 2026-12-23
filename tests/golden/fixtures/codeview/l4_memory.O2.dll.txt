@@ -6,10 +6,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct point { int32_t x; int32_t y; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
-extern uint32_t g_180003008; /* address: 0x180003008 */
-extern uint64_t g_180003000; /* address: 0x180003000 */
+extern int32_t g_counter; /* address: 0x180003008 */
+extern uint64_t banner; /* address: 0x180003000 */
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -30,7 +31,6 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x180001000 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x180001000 */
-struct point { __attribute__((aligned(4))) int32_t x; int32_t y; };
 int32_t point_dot(struct point *a, struct point *b) {
     return (uint32_t)b->y * a->y + (uint32_t)b->x * a->x;
 }
@@ -38,30 +38,28 @@ int32_t point_dot(struct point *a, struct point *b) {
 == 0x180001020 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x180001020 */
-int32_t array_sum(int32_t *a, int32_t n) {
+int32_t array_sum(const int32_t *a, int32_t n) {
     int64_t v2;
     int32_t v3;
 
     if (n <= 0) {
         return 0;
     }
-    uint64_t v1 = n & 0xffffffff;
     if ((uint32_t)n >= 8) {
-        v2 = v1 & 0x7ffffff8;
-        int64_t v4 = v1 >> 3 << 5;
+        v2 = n & 0x7ffffff8;
+        int64_t v4 = (uint64_t)((n & 0xffffffff) >> 3) << 5;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-        int64_t v7 = 0;
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
-        do {
+        for (int64_t v7 = 0; v4 != v7; v7 += 32ULL) {
             vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(a + v7 / 4));
             vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(a + (int64_t)((uint64_t)(v7 / 4) + 0x2)));
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(a + (int64_t)((uint64_t)(v7 / 4) + 0x4)));
             vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(a + (int64_t)((uint64_t)(v7 / 4) + 0x6)));
-            v7 = (uint64_t)v7 + 32;
-        } while (v4 != v7);
-        uint64_t v17 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
-        v3 = vlk_add_lanes32(v17 >> 32 | v17 >> 32 << 32, v17);
-        if ((uint32_t)v2 == v1) {
+        }
+        uint64_t v11 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
+        uint32_t t1 = v11 >> 32;
+        v3 = vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v11);
+        if ((uint32_t)v2 == (uint32_t)n) {
             return v3;
         }
     } else {
@@ -69,9 +67,9 @@ int32_t array_sum(int32_t *a, int32_t n) {
         v3 = 0;
     }
     do {
-        v3 = (uint32_t)v3 + a[v2];
-        v2 = (uint64_t)v2 + 1;
-    } while (v1 != v2);
+        v3 += (uint32_t)a[v2];
+        v2 += 1ULL;
+    } while ((uint32_t)n != v2);
     return v3;
 }
 
@@ -80,7 +78,7 @@ int32_t array_sum(int32_t *a, int32_t n) {
 /* vlk pseudo-C: bump @ 0x1800010b0 */
 /* ref: 0x180003008 .data */
 void bump(void) {
-    g_180003008 += 1;
+    g_counter += 1U;
 }
 -- references
 0x180003008 .data
@@ -90,7 +88,7 @@ void bump(void) {
 /* vlk pseudo-C: banner_first @ 0x1800010c0 */
 /* ref: 0x180003000 -> 0x180002000 "test ladder" */
 int32_t banner_first(void) {
-    return *(int8_t *)g_180003000;
+    return *(int8_t *)banner;
 }
 -- references
 0x180003000 -> 0x180002000 "test ladder"

@@ -331,7 +331,7 @@ fn condition(truths: [bool; 4], args: &[Expr]) -> (Cond, Expr) {
         // Ordered.
         _ => {
             let unordered = of(ExtendedOp::Unordered, a, b);
-            Expr::truth(Cond::Eq, unordered, Expr::number(0))
+            Expr::holds(Cond::Eq, 64, unordered, Expr::number(0))
         }
     };
     let cond = if negated { Cond::Eq } else { Cond::Ne };

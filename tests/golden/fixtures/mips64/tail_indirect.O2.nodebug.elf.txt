@@ -8,14 +8,13 @@
 == 0x20210 via_ptr
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x20210 */
-int32_t via_ptr(void *a0, int32_t a1) {
-    int32_t v3 = ((uint64_t (*)())a0)((int32_t)((uint32_t)a1 + 1));
-    return v3;
+int32_t via_ptr(void *a0, uint32_t a1) {
+    return ((uint64_t (*)())a0)((int32_t)(a1 + 1));
 }
 
 == 0x20238 after_ptr
 -- decompile
 /* vlk pseudo-C: after_ptr @ 0x20238 */
-int32_t after_ptr(int32_t a0) {
-    return (uint32_t)a0 + 5;
+int32_t after_ptr(uint32_t a0) {
+    return a0 + 5;
 }

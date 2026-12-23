@@ -16,7 +16,7 @@
 struct S1 { uint64_t f_0; uint64_t f_8; uint64_t f_10; };
 struct sub_201260_a2 { int64_t f_0; int64_t f_8; int64_t f_10; };
 struct sub_201290_a2 { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; };
-struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
+struct vlk_results_int64_double { int64_t r0; double r1; };
 /* end vlk prelude */
 
 == 0x201220 -
@@ -29,8 +29,8 @@ int64_t sub_201220(uint64_t a0, int64_t a1, uint64_t a2) {
 == 0x201230 -
 -- decompile
 /* vlk pseudo-C: sub_201230 @ 0x201230 */
-int64_t sub_201230(int64_t a0, int64_t a1, double a2, double a3) {
-    return a0 ^ a1;
+struct vlk_results_int64_double sub_201230(int64_t a0, int64_t a1, double a2, double a3) {
+    return (struct vlk_results_int64_double){ a0 ^ a1, a2 + a3 };
 }
 
 == 0x201240 -
@@ -49,27 +49,27 @@ void sub_201250(float a0, double a1, double a2) {
 == 0x201260 -
 -- decompile
 /* vlk pseudo-C: sub_201260 @ 0x201260 */
-double sub_201260(struct S1 *a0, double a1, struct sub_201260_a2 a2) {
-    a2.f_10 = ((union { double value; uint64_t bits; }){ .value = a1 + *(double *)&(a2.f_10) }).bits;
-    struct vlk_vector vector = { .low.f64 = *(double *)&(a2.f_0), .high.s64 = a2.f_8 };
-    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
-    a0->f_8 = vector.high.s64;
-    a0->f_10 = a2.f_10;
-    return vector.low.f64;
+struct S1 *sub_201260(struct S1 *result, double a1, struct sub_201260_a2 a2) {
+    a2.f_10 = ((union { double value; uint64_t bits; }){ .value = a1 + *(double *)&a2.f_10 }).bits;
+    int64_t v1 = a2.f_8;
+    result->f_0 = a2.f_0;
+    result->f_8 = v1;
+    result->f_10 = a2.f_10;
+    return result;
 }
 
 == 0x201290 -
 -- decompile
 /* vlk pseudo-C: sub_201290 @ 0x201290 */
-double sub_201290(double *a0, double a1, struct sub_201290_a2 a2) {
-    a2.f_18 = ((union { double value; uint64_t bits; }){ .value = a1 + *(double *)&(a2.f_18) }).bits;
+double *sub_201290(double *result, double a1, struct sub_201290_a2 a2) {
+    a2.f_18 = ((union { double value; uint64_t bits; }){ .value = a1 + *(double *)&a2.f_18 }).bits;
     int64_t v1 = a2.f_8;
-    *(uint64_t *)a0 = a2.f_0;
-    *(uint64_t *)(a0 + 0x1) = v1;
-    struct vlk_vector vector = { .low.f64 = *(double *)&(a2.f_10), .high.s64 = a2.f_18 };
-    a0[2] = vector.low.f64;
-    *(uint64_t *)(a0 + 0x3) = vector.high.s64;
-    return vector.low.f64;
+    *(uint64_t *)result = a2.f_0;
+    *(uint64_t *)(result + 0x1) = v1;
+    int64_t v3 = a2.f_18;
+    *(uint64_t *)(result + 0x2) = a2.f_10;
+    *(uint64_t *)(result + 0x3) = v3;
+    return result;
 }
 
 == 0x2012c0 -

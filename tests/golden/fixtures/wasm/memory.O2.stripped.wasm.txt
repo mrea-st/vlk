@@ -25,60 +25,48 @@ void __wasm_call_ctors(void) {
 == 0x10000021f copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10000021f */
-void copy_bytes(uint8_t *a0, uint8_t *a1, int32_t a2) {
-    uintptr_t v16;
-    uintptr_t v18;
-
-    int32_t v1 = (uintptr_t)a0;
-    int32_t v2 = (uintptr_t)a1;
-    if (a2 != 0) {
-        uint32_t v4 = a2 & 0x3;
-        int32_t i = 0;
-        if ((uint32_t)a2 >= 4) {
-            int32_t v6 = a2 & 0xfffffffc;
-            i = 0;
-            do {
-                struct S1 *v7 = (struct S1 *)((uint64_t)(uint32_t)v1 + (uint32_t)i);
-                struct S1 *v9 = (struct S1 *)((uint64_t)(uint32_t)v2 + (uint32_t)i);
-                v7->f_0 = v9->f_0;
-                v7->f_1 = v9->f_1;
-                v7->f_2 = v9->f_2;
-                v7->f_3 = v9->f_3;
-                i = (uint32_t)i + 4;
-            } while (v6 != i);
-            if (v4 == 0) {
-                return;
-            }
-        }
-        v16 = (uint32_t)v2 + i;
-        v18 = (uint32_t)v1 + i;
-        do {
-            *(uint8_t *)v18 = *(uint8_t *)v16;
-            v16 = (v16 + 1) & 0xffffffff;
-            v18 = (v18 + 1) & 0xffffffff;
-            --v4;
-        } while (v4 != 0);
+void copy_bytes(uint8_t *a0, uint8_t *a1, uint32_t a2) {
+    uintptr_t v1 = (uintptr_t)a0;
+    uintptr_t v2 = (uintptr_t)a1;
+    if (a2 == 0) {
+        return;
     }
+    uint32_t v4 = a2 & 0x3;
+    int32_t i = 0;
+    if (a2 >= 4) {
+        int32_t v6 = a2 & 0xfffffffc;
+        i = 0;
+        do {
+            struct S1 *v7 = (struct S1 *)(v1 + i);
+            struct S1 *v9 = (struct S1 *)(v2 + i);
+            v7->f_0 = v9->f_0;
+            v7->f_1 = v9->f_1;
+            v7->f_2 = v9->f_2;
+            v7->f_3 = v9->f_3;
+            i += 4U;
+        } while (v6 != i);
+        if (v4 == 0) {
+            return;
+        }
+    }
+    uintptr_t v12 = v2 + i;
+    uintptr_t v13 = v1 + i;
+    do {
+        *(uint8_t *)v13 = *(uint8_t *)v12;
+        ++v12;
+        ++v13;
+        --v4;
+    } while (v4 != 0);
 }
 
 == 0x1000002d7 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x1000002d7 */
 void fill_bytes(uint8_t *a0, int32_t a1, int32_t a2) {
-    uintptr_t v1;
-
-    v1 = (uintptr_t)a0;
-    uint32_t v3 = a2;
-    if (v3 == 0 || v3 == 0) {
-        return;
-    }
-    for (;;) {
-        if (v3 == 0) {
-            return;
-        }
-        *(uint8_t *)(uintptr_t)(uint32_t)v1 = a1;
-        v1 = (uint64_t)(uint32_t)v1 + 1;
-        --v3;
+    uintptr_t v1 = (uintptr_t)a0;
+    for (uint32_t i = a2; i != 0; i--) {
+        *(uint8_t *)v1 = a1;
+        ++v1;
     }
 }
 
@@ -86,7 +74,7 @@ void fill_bytes(uint8_t *a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1000002f0 */
 size_t string_length(const char *s) {
-    return (uint32_t)(strlen(s));
+    return (uint32_t)strlen(s);
 }
 
 == 0x1000002fb grid_get
@@ -121,11 +109,8 @@ int32_t read_volatile(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10000034c */
 void swap_ints(uint32_t *a0, uint32_t *a1) {
-    uintptr_t v1;
-    uintptr_t v2;
-
-    v1 = (uintptr_t)a0;
-    v2 = (uintptr_t)a1;
+    uintptr_t v1 = (uintptr_t)a0;
+    uintptr_t v2 = (uintptr_t)a1;
     int32_t v3 = *(uint32_t *)v1;
     *(uint32_t *)v1 = *(uint32_t *)v2;
     *(uint32_t *)v2 = v3;

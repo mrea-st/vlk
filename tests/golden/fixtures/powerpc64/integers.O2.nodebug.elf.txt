@@ -37,7 +37,7 @@ int64_t mixed_sign(uint64_t a0, uint64_t a1) {
 == 0x100102a0 in_range
 -- decompile
 /* vlk pseudo-C: in_range @ 0x100102a0 */
-int64_t in_range(int64_t a0, int64_t a1, int64_t a2) {
+int32_t in_range(int64_t a0, int64_t a1, int64_t a2) {
     return (((uint64_t)a0 - a1) >> 63 ^ 0x1) & (((uint64_t)a2 - a0) >> 63 ^ 0x1);
 }
 
@@ -45,20 +45,21 @@ int64_t in_range(int64_t a0, int64_t a1, int64_t a2) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x100102d0 */
 uint32_t rotate_left(uint32_t a0, int32_t a1) {
-    return a0 << (a1 & 0x1f) | a0 >> (32 - (uint32_t)a1 & 0x1f);
+    uint32_t t1 = a1 & 0x1f;
+    return a0 << t1 | a0 >> (32 - t1 & 0x1f);
 }
 
 == 0x100102f0 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x100102f0 */
-int32_t popcount(uint64_t a0) {
+int32_t popcount(int32_t a0) {
     return __builtin_popcount(a0);
 }
 
 == 0x10010310 byte_swap
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x10010310 */
-int64_t byte_swap(uint32_t a0) {
+int32_t byte_swap(uint32_t a0) {
     return a0 << 24 & 0xff000000 | (a0 >> 8 & 0xff00 | (a0 << 8 | a0 >> 24) & 0xffff00ff) & 0xffffffff00ffffff;
 }
 

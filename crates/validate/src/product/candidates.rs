@@ -4,7 +4,7 @@ use super::run::observable;
 use super::walk::{Graph, Walk, Way, walk};
 use super::{Application, Candidate};
 use crate::{determined, registers_read, shape};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{Cfg, backward};
 use vlk_ir::ir::semantics::mask;
 use vlk_ir::ir::visit::{for_each_write, reads_memory};
@@ -364,6 +364,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             }
         }
     }
+    copied_slots(application, &mut found, &mut seen);
     // Registers a copy or a renaming joins, on the two sides.
     let mut renamed: Vec<(u16, u16)> = found
         .iter()
@@ -786,12 +787,13 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     }
     for (register, kind, limit, low) in bounded {
         let within = || {
-            Expr::choice(
+            Expr::holds(
                 match kind {
                     UNSIGNED_AT_MOST => Cond::Ls,
                     AT_MOST => Cond::Le,
                     _ => Cond::Ge,
                 },
+                if low { 32 } else { 64 },
                 if low {
                     Expr::bin(
                         vlk_ir::ir::BinOp::And,
@@ -802,8 +804,6 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                     Expr::reg(register, 64)
                 },
                 Expr::number(limit),
-                Expr::number(1),
-                Expr::number(0),
             )
         };
         for pair in [(within(), Expr::number(1)), (Expr::number(1), within())] {
@@ -813,6 +813,50 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     (found, all)
+}
+
+/// A slot of the frame may hold what a register or another slot did, copied there earlier:
+/// an equation of the slot is offered of each of those too.
+fn copied_slots(
+    application: &Application,
+    found: &mut Vec<Candidate>,
+    seen: &mut FxHashSet<Candidate>,
+) {
+    let sp = Expr::reg(application.stack_entries.0, 64);
+    let copies = |blocks: &[Block]| {
+        let mut copies: FxHashMap<Expr, Vec<Expr>> = FxHashMap::default();
+        for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+            if let StmtKind::Store {
+                addr,
+                value: value @ (Expr::Reg { width: 64, .. } | Expr::Load { width: 8, .. }),
+                width: 8,
+            } = &stmt.kind
+                && *vlk_ir::ir::memory::split_offset(addr).0 == sp
+                && determined(value)
+            {
+                let held = copies.entry(Expr::load(addr.clone(), 8)).or_default();
+                if !held.contains(value) {
+                    held.push(value.clone());
+                }
+            }
+        }
+        copies
+    };
+    let (old, new) = (copies(&application.before), copies(&application.after));
+    let mut next = 0;
+    while let Some((a, b)) = found.get(next).cloned() {
+        next += 1;
+        let first = old.get(&a).into_iter().flatten();
+        let second = new.get(&b).into_iter().flatten();
+        let pairs = first
+            .map(|held| (held.clone(), b.clone()))
+            .chain(second.map(|held| (a.clone(), held.clone())));
+        for pair in pairs {
+            if seen.insert(pair.clone()) {
+                found.push(pair);
+            }
+        }
+    }
 }
 
 /// What may say why a branch goes the one way the rewritten side leaves it: the registers it

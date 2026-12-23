@@ -30,38 +30,34 @@ int32_t point_dot(struct S1 *a0, struct S1 *a1) {
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x1000001f1 */
 int32_t array_sum(uint32_t *a0, int32_t a1) {
-    uintptr_t v7;
-    uintptr_t v14;
-
-    int32_t v1 = (uintptr_t)a0;
-    if (a1 >= 1) {
-        uint32_t v3 = a1 & 0x3;
-        uint32_t v4 = 0;
-        int32_t v5 = 0;
-        if ((uint32_t)a1 >= 4) {
-            int32_t v6 = a1 & 0x7ffffffc;
-            v4 = 0;
-            v7 = (uint32_t)v1;
-            v5 = 0;
-            do {
-                uint32_t v10 = *(uint32_t *)((v7 + 4) & 0xffffffff) + (*(uint32_t *)v7 + v5);
-                v5 = *(uint32_t *)((v7 + 12) & 0xffffffff) + (*(uint32_t *)((v7 + 8) & 0xffffffff) + v10);
-                v7 = (v7 + 16) & 0xffffffff;
-                v4 += 4;
-            } while (v6 != v4);
-            if (v3 == 0) {
-                return v5;
-            }
-        }
-        v14 = v1 + (v4 << 2);
-        do {
-            v5 = *(uint32_t *)v14 + v5;
-            v14 = (v14 + 4) & 0xffffffff;
-            --v3;
-        } while (v3 != 0);
-        return v5;
+    uintptr_t v1 = (uintptr_t)a0;
+    if (a1 < 1) {
+        return 0;
     }
-    return 0;
+    uint32_t v3 = a1 & 0x3;
+    uint32_t v4 = 0;
+    int32_t v5 = 0;
+    if ((uint32_t)a1 >= 4) {
+        int32_t v6 = a1 & 0x7ffffffc;
+        v4 = 0;
+        uintptr_t v7 = v1;
+        v5 = 0;
+        do {
+            v5 = *(uint32_t *)(v7 + 0xc) + (*(uint32_t *)(v7 + 0x8) + (*(uint32_t *)(v7 + 0x4) + (*(uint32_t *)v7 + v5)));
+            v7 += 16;
+            v4 += 4;
+        } while (v6 != v4);
+        if (v3 == 0) {
+            return v5;
+        }
+    }
+    uintptr_t v9 = v1 + ((uint64_t)(int32_t)v4 << 2);
+    do {
+        v5 += *(uint32_t *)v9;
+        v9 += 4;
+        --v3;
+    } while (v3 != 0);
+    return v5;
 }
 
 == 0x1000002a0 bump
@@ -69,7 +65,7 @@ int32_t array_sum(uint32_t *a0, int32_t a1) {
 /* vlk pseudo-C: bump @ 0x1000002a0 */
 /* ref: 0x10010 memory */
 void bump(void) {
-    g_counter_10010 += 1;
+    ++g_counter_10010;
 }
 -- references
 0x10010 memory

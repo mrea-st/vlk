@@ -16,12 +16,9 @@ extern int grid[]; /* address: 0x30560 */
 == 0x20210 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x20210 */
-void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
-    uint64_t i; /* [sp-30] */
-
-    for (i = 0; i < n; i++) {
-        int64_t v1 = i;
-        dst[v1] = src[v1];
+void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
+    for (uint64_t i = 0; i < n; i++) {
+        dst[i] = src[i];
     }
 }
 
@@ -29,9 +26,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x20290 */
 void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
-    uint64_t i; /* [sp-30] */
-
-    for (i = 0; i < n; i++) {
+    for (uint64_t i = 0; i < n; i++) {
         dst[i] = value;
     }
 }
@@ -39,12 +34,8 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
 == 0x20310 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x20310 */
-unsigned long string_length(char *s) {
-    int64_t i; /* [sp-20] */
-
-    for (i = 0; s[i] != 0; i++) {
-    }
-    return i;
+unsigned long string_length(const char *s) {
+    return __builtin_strlen(s);
 }
 
 == 0x20378 grid_get
@@ -70,14 +61,14 @@ void grid_set(int row, int col, int value) {
 == 0x20450 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x20450 */
-long pointer_distance(int *begin, int *end) {
+long pointer_distance(const int *begin, const int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x20490 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20490 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 
@@ -85,9 +76,7 @@ int read_volatile(int *p) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x204e0 */
 void swap_ints(int *a, int *b) {
-    int32_t local_0; /* [sp-24] */
-
-    local_0 = *a;
+    int32_t v1 = *a;
     *a = *b;
-    *b = local_0;
+    *b = v1;
 }

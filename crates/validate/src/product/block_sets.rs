@@ -178,8 +178,9 @@ fn branches(stmt: &Stmt) -> bool {
 
 /// A branch to `target` that is always taken, or never.
 fn decided(target: u64, taken: bool) -> Stmt {
-    Stmt::brif(
+    Stmt::branch_if(
         if taken { Cond::Eq } else { Cond::Ne },
+        64,
         Expr::number(0),
         Expr::number(0),
         target,

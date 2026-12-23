@@ -7,14 +7,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-int tail_target(int);
+int tail_target(int x);
 /* end vlk prelude */
 
 == 0x2011e0 tail_target
 -- decompile
 /* vlk pseudo-C: tail_target @ 0x2011e0 */
 int tail_target(int x) {
-    return (uint32_t)x * 3 + 1;
+    volatile uint32_t y; /* [sp-10] */
+
+    y = (uint32_t)x * 3;
+    return y + 1;
 }
 
 == 0x201200 tail_direct

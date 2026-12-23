@@ -10,26 +10,29 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x20210 */
 int classify(int x) {
-    if (x >= 0) {
-        if (x != 0) {
-            return 1;
-        }
-        return 0;
+    if (x < 0) {
+        return -1;
     }
-    return -1;
+    if (x != 0) {
+        return 1;
+    }
+    return 0;
 }
 
 == 0x20298 clamp
 -- decompile
 /* vlk pseudo-C: clamp @ 0x20298 */
 int clamp(int x, int lo, int hi) {
-    if (x >= lo) {
-        if (hi >= x) {
-            return x;
-        }
-        return hi;
+    if (x < lo) {
+        int32_t v1 = lo;
+        return v1;
     }
-    return lo;
+    if (hi >= x) {
+        int32_t v2 = x;
+        return v2;
+    }
+    int32_t v3 = hi;
+    return v3;
 }
 
 == 0x20348 sign_of

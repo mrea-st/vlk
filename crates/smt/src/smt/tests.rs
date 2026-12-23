@@ -27,7 +27,7 @@ pub(super) fn check_rewrite(proofs: &mut Proofs, name: &str, before: &Expr, afte
         proofs.expression(format!("{name}/context/{cond:?}"), &original, actual, 64);
     }
     for amount in [0, 1] {
-        let original = raw_bin(BinOp::Sar, before.clone(), Expr::number(amount));
+        let original = Expr::unfolded(BinOp::Sar, before.clone(), Expr::number(amount));
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(original.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
         let StmtKind::Ret { value: actual, .. } = &ir.blocks[0].stmts[0].kind else {
@@ -51,10 +51,10 @@ fn constructors_and_simplification_are_equivalent() {
         let mut cases = Vec::new();
         let mut arbitrary = Expr::reg(0, bits);
         for part in 1..64 / bits {
-            arbitrary = raw_bin(
+            arbitrary = Expr::unfolded(
                 BinOp::Or,
                 arbitrary,
-                raw_bin(
+                Expr::unfolded(
                     BinOp::Shl,
                     Expr::reg(u16::from(part), bits),
                     Expr::number(u64::from(part) * u64::from(bits)),
@@ -63,20 +63,20 @@ fn constructors_and_simplification_are_equivalent() {
         }
         proofs.expression(
             format!("zero arithmetic shift/arbitrary value/{bits}"),
-            &raw_bin(BinOp::Sar, arbitrary.clone(), c(0)),
-            &Expr::bin(BinOp::Sar, arbitrary, c(0)),
+            &Expr::unfolded(BinOp::Sar, arbitrary.clone(), c(0)),
+            &Expr::inferred(BinOp::Sar, arbitrary, c(0)),
             64,
         );
         for op in [BinOp::Sub, BinOp::Xor] {
-            let divided = raw_bin(BinOp::DivU, x.clone(), y.clone());
+            let divided = Expr::unfolded(BinOp::DivU, x.clone(), y.clone());
             Proofs::kept(
                 format!("discard division/{bits}/{op:?}"),
-                &raw_bin(op, divided.clone(), divided.clone()),
+                &Expr::unfolded(op, divided.clone(), divided.clone()),
                 &Expr::bin(op, divided.clone(), divided),
             );
         }
         for (name, zero_first) in [("zero first", true), ("zero last", false)] {
-            let divided = raw_bin(BinOp::DivU, x.clone(), y.clone());
+            let divided = Expr::unfolded(BinOp::DivU, x.clone(), y.clone());
             let (a, b) = if zero_first {
                 (c(0), divided)
             } else {
@@ -84,7 +84,7 @@ fn constructors_and_simplification_are_equivalent() {
             };
             Proofs::kept(
                 format!("keep division/{bits}/{name}"),
-                &raw_bin(BinOp::Mul, a.clone(), b.clone()),
+                &Expr::unfolded(BinOp::Mul, a.clone(), b.clone()),
                 &Expr::bin(BinOp::Mul, a, b),
             );
         }
@@ -105,8 +105,8 @@ fn constructors_and_simplification_are_equivalent() {
                 (x.clone(), x.clone()),
                 (x.clone(), c(1)),
             ] {
-                let before = raw_bin(op, a.clone(), b.clone());
-                let after = Expr::bin(op, a, b);
+                let before = Expr::unfolded(op, a.clone(), b.clone());
+                let after = Expr::inferred(op, a, b);
                 check_rewrite(
                     &mut proofs,
                     &format!("constructor/{bits}/{op:?}/{before:?}"),
@@ -117,18 +117,26 @@ fn constructors_and_simplification_are_equivalent() {
             }
         }
         for k in [0, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 127, u64::MAX] {
-            let shifted = raw_bin(BinOp::Shl, x.clone(), c(k));
+            let shifted = Expr::unfolded(BinOp::Shl, x.clone(), c(k));
             cases.extend([
-                raw_bin(BinOp::Add, x.clone(), shifted.clone()),
-                raw_bin(BinOp::Sub, shifted.clone(), x.clone()),
-                raw_bin(BinOp::Mul, shifted, c(3)),
-                raw_bin(BinOp::Shl, raw_bin(BinOp::Mul, x.clone(), c(3)), c(k)),
-                raw_bin(
+                Expr::unfolded(BinOp::Add, x.clone(), shifted.clone()),
+                Expr::unfolded(BinOp::Sub, shifted.clone(), x.clone()),
+                Expr::unfolded(BinOp::Mul, shifted, c(3)),
+                Expr::unfolded(
+                    BinOp::Shl,
+                    Expr::unfolded(BinOp::Mul, x.clone(), c(3)),
+                    c(k),
+                ),
+                Expr::unfolded(
                     BinOp::Or,
                     x.clone(),
-                    raw_bin(
+                    Expr::unfolded(
                         BinOp::Shl,
-                        raw_bin(BinOp::And, raw_bin(BinOp::Shr, x.clone(), c(k)), c(mask)),
+                        Expr::unfolded(
+                            BinOp::And,
+                            Expr::unfolded(BinOp::Shr, x.clone(), c(k)),
+                            c(mask),
+                        ),
                         c(k),
                     ),
                 ),
@@ -138,9 +146,9 @@ fn constructors_and_simplification_are_equivalent() {
             for delta in [0, 1, 0x100, u64::MAX] {
                 for outer in [BinOp::Add, BinOp::Sub] {
                     for inner in [BinOp::Add, BinOp::Sub] {
-                        cases.push(raw_bin(
+                        cases.push(Expr::unfolded(
                             outer,
-                            raw_bin(inner, x.clone(), c(offset)),
+                            Expr::unfolded(inner, x.clone(), c(offset)),
                             c(delta),
                         ));
                     }
@@ -149,22 +157,26 @@ fn constructors_and_simplification_are_equivalent() {
         }
         for kept in [0, 1, 0x7f, 0xff, 0xffff, 0xffff_ffff, u64::MAX] {
             cases.extend([
-                raw_bin(BinOp::And, raw_bin(BinOp::And, x.clone(), c(kept)), c(mask)),
-                raw_bin(
+                Expr::unfolded(
                     BinOp::And,
-                    raw_bin(
+                    Expr::unfolded(BinOp::And, x.clone(), c(kept)),
+                    c(mask),
+                ),
+                Expr::unfolded(
+                    BinOp::And,
+                    Expr::unfolded(
                         BinOp::Or,
-                        raw_bin(BinOp::And, x.clone(), c(!mask)),
+                        Expr::unfolded(BinOp::And, x.clone(), c(!mask)),
                         y.clone(),
                     ),
                     c(kept),
                 ),
             ]);
         }
-        cases.push(raw_bin(
+        cases.push(Expr::unfolded(
             BinOp::Sub,
             c(0),
-            raw_bin(BinOp::Sub, c(0), x.clone()),
+            Expr::unfolded(BinOp::Sub, c(0), x.clone()),
         ));
         for op in [
             BinOp::Add,
@@ -174,18 +186,18 @@ fn constructors_and_simplification_are_equivalent() {
             BinOp::Or,
             BinOp::Xor,
         ] {
-            cases.push(raw_bin(
+            cases.push(Expr::unfolded(
                 BinOp::And,
-                raw_bin(
+                Expr::unfolded(
                     op,
-                    raw_bin(
+                    Expr::unfolded(
                         BinOp::And,
-                        raw_bin(BinOp::Add, x.clone(), c(1)),
+                        Expr::unfolded(BinOp::Add, x.clone(), c(1)),
                         c(0xffff_ffff),
                     ),
-                    raw_bin(
+                    Expr::unfolded(
                         BinOp::And,
-                        raw_bin(BinOp::Sub, y.clone(), c(1)),
+                        Expr::unfolded(BinOp::Sub, y.clone(), c(1)),
                         c(0xffff_ffff),
                     ),
                 ),
@@ -196,29 +208,29 @@ fn constructors_and_simplification_are_equivalent() {
             let low_mask = vlk_ir::ir::semantics::mask(u32::from(bytes) * 8);
             cases.push(Expr::SignExtend {
                 width: bytes,
-                value: Box::new(raw_bin(BinOp::And, x.clone(), c(low_mask))),
+                value: Box::new(Expr::unfolded(BinOp::And, x.clone(), c(low_mask))),
             });
             cases.push(Expr::SignExtend {
                 width: bytes,
-                value: Box::new(raw_bin(
+                value: Box::new(Expr::unfolded(
                     BinOp::Or,
-                    raw_bin(BinOp::And, Expr::reg(0, 64), c(!0xffff_ffff)),
+                    Expr::unfolded(BinOp::And, Expr::reg(0, 64), c(!0xffff_ffff)),
                     Expr::reg(1, 32),
                 )),
             });
             cases.push(Expr::SignExtend {
                 width: bytes,
-                value: Box::new(raw_bin(BinOp::And, x.clone(), c(0))),
+                value: Box::new(Expr::unfolded(BinOp::And, x.clone(), c(0))),
             });
             cases.push(Expr::SignExtend {
                 width: bytes,
-                value: Box::new(raw_bin(
+                value: Box::new(Expr::unfolded(
                     BinOp::Or,
-                    raw_bin(BinOp::And, x.clone(), c(!low_mask)),
+                    Expr::unfolded(BinOp::And, x.clone(), c(!low_mask)),
                     y.clone(),
                 )),
             });
-            cases.push(raw_bin(
+            cases.push(Expr::unfolded(
                 BinOp::And,
                 Expr::Load {
                     addr: Box::new(x.clone()),
@@ -287,7 +299,7 @@ fn lane_identities_and_bit_counts_are_equivalent() {
         }
     }
     for lane in [LaneOp::Sub, LaneOp::Equal] {
-        let divided = raw_bin(BinOp::DivU, Expr::reg(0, 64), Expr::reg(1, 64));
+        let divided = Expr::unfolded(BinOp::DivU, Expr::reg(0, 64), Expr::reg(1, 64));
         let before = Expr::apply(Operation::Lanes(lane, 8), vec![divided.clone(), divided]);
         let mut ir = FunctionIr::single_block(Isa::X86_64, vec![Stmt::ret(before.clone())]);
         vlk_analysis::passes::simplify::simplify(&mut ir);
@@ -338,10 +350,10 @@ fn lane_identities_and_bit_counts_are_equivalent() {
                 Expr::apply(Operation::PopCount(64), vec![Expr::reg(1, 64)]),
             );
             assert_eq!(after, &expected, "the two halves sum their own counts");
-            let sum = raw_bin(BinOp::Add, Expr::reg(0, 8), Expr::reg(1, 8));
+            let sum = Expr::unfolded(BinOp::Add, Expr::reg(0, 8), Expr::reg(1, 8));
             proofs.expression(
                 "two byte-count sums fit the widened result",
-                &raw_bin(BinOp::And, sum.clone(), Expr::number(0xffff)),
+                &Expr::unfolded(BinOp::And, sum.clone(), Expr::number(0xffff)),
                 &sum,
                 64,
             );
@@ -383,14 +395,14 @@ fn assignment_rewrites_preserve_truncation() {
                 Expr::number(1u64 << (bits - 1)),
                 Expr::number(u64::MAX),
                 Expr::reg(0, 64),
-                raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64)),
+                Expr::unfolded(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64)),
                 Expr::SignExtend {
                     value: Box::new(Expr::reg(0, 64)),
                     width: bits / 8,
                 },
             ];
             for op in [BinOp::Sar, BinOp::And, BinOp::Sub] {
-                values.push(raw_bin(op, Expr::reg(0, bits), Expr::number(1)));
+                values.push(Expr::unfolded(op, Expr::reg(0, bits), Expr::number(1)));
             }
             for (index, assigned) in values.into_iter().enumerate() {
                 for (name, pass) in passes {
@@ -403,7 +415,7 @@ fn assignment_rewrites_preserve_truncation() {
                     let reg = Expr::reg(register, read);
                     let mut uses = vec![reg.clone()];
                     for op in [BinOp::Add, BinOp::Sar, BinOp::DivS, BinOp::ModS] {
-                        uses.push(raw_bin(op, reg.clone(), Expr::number(3)));
+                        uses.push(Expr::unfolded(op, reg.clone(), Expr::number(3)));
                     }
                     for cond in CONDITIONS {
                         uses.push(select(
@@ -415,8 +427,8 @@ fn assignment_rewrites_preserve_truncation() {
                         ));
                     }
                     // A subtree read twice is shared.
-                    let twice = raw_bin(BinOp::Sar, reg.clone(), Expr::number(3));
-                    uses.push(raw_bin(BinOp::Mul, twice.clone(), twice));
+                    let twice = Expr::unfolded(BinOp::Sar, reg.clone(), Expr::number(3));
+                    uses.push(Expr::unfolded(BinOp::Mul, twice.clone(), twice));
                     for (use_index, value) in uses.into_iter().enumerate() {
                         let before = FunctionIr::single_block(
                             Isa::X86_64,
@@ -456,13 +468,14 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
         let sp = vlk_arch::arch::stack_pointer(isa);
         for first in [-512i64, -13, 0, 4, 256] {
             for second in [-32i64, 0, 12, 1024] {
-                let nested = raw_bin(
+                let nested = Expr::unfolded(
                     BinOp::Sub,
-                    raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(first as u64)),
+                    Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(first as u64)),
                     Expr::number(second as u64),
                 );
                 let offset = vlk_analysis::passes::frame_slots::frame_slot(&nested, 0, sp).unwrap();
-                let canonical = raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+                let canonical =
+                    Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
                 proofs.expression(
                     format!("frame offset/{isa:?}/{first}/{second}"),
                     &nested,
@@ -484,9 +497,13 @@ fn nested_frame_offsets_and_alias_differences_are_equivalent() {
                                 index: 1,
                                 width: 64,
                             },
-                            raw_bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(7)),
+                            Expr::unfolded(BinOp::Add, Expr::reg(sp, 64), Expr::number(7)),
                         ),
-                        Stmt::ret(raw_bin(BinOp::Sub, Expr::reg(0, 64), Expr::reg(1, 64))),
+                        Stmt::ret(Expr::unfolded(
+                            BinOp::Sub,
+                            Expr::reg(0, 64),
+                            Expr::reg(1, 64),
+                        )),
                     ],
                 );
                 let mut after = before.clone();
@@ -511,8 +528,12 @@ fn an_operation_names_a_long_argument_and_means_what_it_does_inline() {
     let count = |arg| apply(Operation::CountLeadingZeros(64), arg);
     // Each count repeats its argument for every bit: four inline would be
     // some 64^4 copies of the innermost.
-    let sum = raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64));
-    let nested = count(count(count(count(raw_bin(BinOp::Mul, sum.clone(), sum)))));
+    let sum = Expr::unfolded(BinOp::Add, Expr::reg(0, 64), Expr::reg(1, 64));
+    let nested = count(count(count(count(Expr::unfolded(
+        BinOp::Mul,
+        sum.clone(),
+        sum,
+    )))));
     assert!(term(&nested).len() < 100_000);
 
     if !Proofs::available() {
@@ -602,7 +623,7 @@ fn a_case_that_must_be_rewritten_fails_when_left_as_it_was() {
     proofs.expression(
         "rule/fired",
         &x,
-        &raw_bin(BinOp::Or, x.clone(), x.clone()),
+        &Expr::unfolded(BinOp::Or, x.clone(), x.clone()),
         64,
     );
     proofs.rewritten("rule/left", &x, &x, 64);
@@ -613,7 +634,7 @@ fn a_case_that_must_be_rewritten_fails_when_left_as_it_was() {
 #[should_panic(expected = "must leave this case as it is")]
 fn a_case_the_rule_must_keep_fails_when_rewritten() {
     let x = Expr::reg(0, 64);
-    Proofs::kept("keep", &x, &raw_bin(BinOp::Or, x.clone(), x.clone()));
+    Proofs::kept("keep", &x, &Expr::unfolded(BinOp::Or, x.clone(), x.clone()));
 }
 
 #[test]
@@ -634,9 +655,9 @@ fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
     };
     let store = |value| Stmt::store(y.clone(), value, 8);
     let function = |stmts| FunctionIr::single_block(Isa::X86_64, stmts);
-    let sum = raw_bin(BinOp::Add, x.clone(), y.clone());
-    let difference = raw_bin(BinOp::Sub, x.clone(), y.clone());
-    let quotient = raw_bin(BinOp::DivU, x.clone(), y.clone());
+    let sum = Expr::unfolded(BinOp::Add, x.clone(), y.clone());
+    let difference = Expr::unfolded(BinOp::Sub, x.clone(), y.clone());
+    let quotient = Expr::unfolded(BinOp::DivU, x.clone(), y.clone());
     type Obligation<'a> = Box<dyn Fn(&mut Proofs) + 'a>;
     let cases: [(&str, Obligation); 6] = [
         (
@@ -646,7 +667,7 @@ fn every_kind_of_obligation_refutes_a_wrong_rewrite() {
         (
             "expression low bits",
             Box::new(|proofs| {
-                let wrong = raw_bin(BinOp::Xor, sum.clone(), Expr::number(1 << 31));
+                let wrong = Expr::unfolded(BinOp::Xor, sum.clone(), Expr::number(1 << 31));
                 proofs.expression("wrong", &sum, &wrong, 32);
             }),
         ),
@@ -703,15 +724,15 @@ fn word_stores_join_where_addresses_wrap() {
     }
     let store = |addr, value, width| Stmt::store(addr, value, width);
     let word = |register| Expr::reg(register, 32);
-    let next = raw_bin(
+    let next = Expr::unfolded(
         BinOp::And,
-        raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::number(4)),
+        Expr::unfolded(BinOp::Add, Expr::reg(0, 64), Expr::number(4)),
         Expr::number(0xffff_ffff),
     );
     let pair = vec![store(Expr::reg(0, 64), word(1), 4), store(next, word(2), 4)];
-    let whole = raw_bin(
+    let whole = Expr::unfolded(
         BinOp::Or,
-        raw_bin(BinOp::Shl, word(2), Expr::number(32)),
+        Expr::unfolded(BinOp::Shl, word(2), Expr::number(32)),
         word(1),
     );
     let joined = vec![store(Expr::reg(0, 64), whole, 8)];
@@ -736,7 +757,7 @@ fn functions_read_and_write_memory_in_their_byte_order() {
     if !Proofs::available() {
         return;
     }
-    let at = |offset| raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::number(offset));
+    let at = |offset| Expr::unfolded(BinOp::Add, Expr::reg(0, 64), Expr::number(offset));
     let word = |register| Expr::reg(register, 32);
     let load = |offset, width| Expr::Load {
         addr: Box::new(at(offset)),
@@ -744,10 +765,10 @@ fn functions_read_and_write_memory_in_their_byte_order() {
         signed: false,
     };
     let joined = |high, low| {
-        let high = raw_bin(BinOp::Shl, word(high), Expr::number(32));
-        raw_bin(BinOp::Or, high, word(low))
+        let high = Expr::unfolded(BinOp::Shl, word(high), Expr::number(32));
+        Expr::unfolded(BinOp::Or, high, word(low))
     };
-    let half = |value| raw_bin(BinOp::And, value, Expr::number(0xffff));
+    let half = |value| Expr::unfolded(BinOp::And, value, Expr::number(0xffff));
     let words = |ret| {
         vec![
             Stmt::store(at(0), word(1), 4),

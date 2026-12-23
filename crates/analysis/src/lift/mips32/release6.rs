@@ -4,7 +4,7 @@
 
 use super::decode::{Compare, Extreme, FloatChoice, Instruction, Op};
 use super::steps::written_float;
-use super::{HELD, Lifter, SWAPPED, Step, WORD, low, precision, sign_extend, text};
+use super::{HELD, Lifter, SWAPPED, Step, WORD, low, precision, sign_extend};
 use crate::lift::float_bits::{self, by_key, choose, default_nan, layout, nan, unless_nan};
 use vlk_ir::ir::{BinOp, Cond, Expr, Operation, Stmt};
 use vlk_types::types::Precision;
@@ -24,7 +24,7 @@ fn signaling(p: Precision, value: &Expr) -> Expr {
     Expr::bin(
         BinOp::And,
         nan(p, value),
-        Expr::truth(Cond::Eq, quiet, Expr::number(0)),
+        Expr::holds(Cond::Eq, 64, quiet, Expr::number(0)),
     )
 }
 
@@ -57,11 +57,11 @@ fn extreme(p: Precision, extreme: Extreme, a: Expr, b: Expr) -> Expr {
 fn overflows(a: Expr, b: Expr, wide: bool) -> Expr {
     let word = |value: &Expr| sign_extend(low(value.clone()));
     let sum = Expr::bin(BinOp::Add, word(&a), word(&b));
-    let overflow = Expr::truth(Cond::Ne, sum.clone(), sign_extend(low(sum)));
+    let overflow = Expr::holds(Cond::Ne, 64, sum.clone(), sign_extend(low(sum)));
     if !wide {
         return overflow;
     }
-    let not_word = |value: &Expr| Expr::truth(Cond::Ne, value.clone(), word(value));
+    let not_word = |value: &Expr| Expr::holds(Cond::Ne, 64, value.clone(), word(value));
     Expr::bin(
         BinOp::Or,
         overflow,
@@ -128,8 +128,9 @@ impl Lifter<'_> {
                 self.write(rd, value);
             }
             Op::SelectZero { zero } => {
-                let value = Expr::choice(
+                let value = Expr::select(
                     if zero { Cond::Eq } else { Cond::Ne },
+                    self.width(),
                     self.read(rt),
                     Expr::number(0),
                     self.read(rs),
@@ -173,9 +174,10 @@ impl Lifter<'_> {
                     (true, false) => BinOp::ModU,
                 };
                 let value = if double {
-                    Expr::bin(op, self.read(rs), self.read(rt))
+                    super::super::operation(op, 64, self.read(rs), self.read(rt))
                 } else {
-                    let value = Expr::bin(op, self.read_word(rs), self.read_word(rt));
+                    let value =
+                        super::super::operation(op, 32, self.read_word(rs), self.read_word(rt));
                     if self.wide {
                         sign_extend(value)
                     } else {
@@ -257,7 +259,7 @@ impl Lifter<'_> {
                 let p = precision(double);
                 let test = self.float_condition(condition, p, fs, ft);
                 let test = if condition & 16 != 0 {
-                    Expr::truth(Cond::Eq, test, Expr::number(0))
+                    Expr::holds(Cond::Eq, 64, test, Expr::number(0))
                 } else {
                     test
                 };
@@ -327,20 +329,27 @@ impl Lifter<'_> {
         }
     }
 
-    fn compare(&self, compare: Compare, rs: u8, rt: u8) -> (Cond, Expr, Expr) {
+    fn compare(&self, compare: Compare, rs: u8, rt: u8) -> (Cond, u8, Expr, Expr) {
         let (a, b) = (self.operand(rs), self.operand(rt));
-        match compare {
-            Compare::Equal => (Cond::Eq, a, b),
-            Compare::NotEqual => (Cond::Ne, a, b),
-            Compare::Less => (Cond::Lt, a, b),
-            Compare::GreaterEqual => (Cond::Ge, a, b),
-            Compare::LessEqual => (Cond::Le, a, b),
-            Compare::Greater => (Cond::Gt, a, b),
-            Compare::Below => (Cond::Cc, a, b),
-            Compare::AboveEqual => (Cond::Cs, a, b),
-            Compare::Overflow => (Cond::Ne, overflows(a, b, self.wide), Expr::number(0)),
-            Compare::NoOverflow => (Cond::Eq, overflows(a, b, self.wide), Expr::number(0)),
-        }
+        let cond = match compare {
+            Compare::Equal => Cond::Eq,
+            Compare::NotEqual => Cond::Ne,
+            Compare::Less => Cond::Lt,
+            Compare::GreaterEqual => Cond::Ge,
+            Compare::LessEqual => Cond::Le,
+            Compare::Greater => Cond::Gt,
+            Compare::Below => Cond::Cc,
+            Compare::AboveEqual => Cond::Cs,
+            Compare::Overflow | Compare::NoOverflow => {
+                let cond = if compare == Compare::Overflow {
+                    Cond::Ne
+                } else {
+                    Cond::Eq
+                };
+                return (cond, 64, overflows(a, b, self.wide), Expr::number(0));
+            }
+        };
+        (cond, self.width(), a, b)
     }
 
     /// A compact branch. Returns whether it ends the block.
@@ -349,16 +358,16 @@ impl Lifter<'_> {
             unreachable!("a compact branch")
         };
         let next = pc.wrapping_add(4);
-        let Some(target) = text::target(instruction, pc) else {
+        let Some(goal) = self.goal(instruction, pc) else {
             return true;
         };
-        let (cond, lhs, rhs) = self.compare(compare, instruction.rs, instruction.rt);
+        let test = self.compare(compare, instruction.rs, instruction.rt);
         if link {
             self.write(31, Expr::address(next));
             let from = self.out.stmts.len();
-            return self.call_when(pc, next, (cond, lhs, rhs), from, target);
+            return self.call_when(pc, next, test, from, goal);
         }
-        self.out.stmts.push(Stmt::brif(cond, lhs, rhs, target));
+        self.go_when(pc, next, test, goal);
         true
     }
 
@@ -410,7 +419,7 @@ impl Lifter<'_> {
         let Op::FloatBitBranch { set } = step.instruction.op else {
             unreachable!("a float bit branch")
         };
-        let Some(target) = text::target(&step.instruction, pc) else {
+        let Some(goal) = self.goal(&step.instruction, pc) else {
             return;
         };
         let ft = i64::from(step.instruction.rt);
@@ -422,11 +431,12 @@ impl Lifter<'_> {
             tested
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt::brif(
-            if set { Cond::Ne } else { Cond::Eq },
-            lhs,
-            Expr::number(0),
-            target,
-        ));
+        let cond = if set { Cond::Ne } else { Cond::Eq };
+        self.go_when(
+            pc,
+            pc.wrapping_add(8),
+            (cond, 64, lhs, Expr::number(0)),
+            goal,
+        );
     }
 }

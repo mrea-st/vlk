@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x1227c */
+extern volatile int sink; /* address: 0x1227c */
 /* end vlk prelude */
 
 == 0x111fc sum_while
@@ -17,13 +17,13 @@ int sum_while(int n) {
     if (0 >= n) {
         return 0;
     }
-    int32_t v1 = 0;
-    int32_t v2 = 0;
-    do {
-        v2 = (uint32_t)v2 + v1;
-        v1 = (uint32_t)v1 + 1;
+    uint32_t v1 = 0;
+    uint32_t v2 = 0;
+    while (n != (int32_t)v1) {
+        v2 += v1;
+        ++v1;
         sink = v2;
-    } while (n != v1);
+    }
     return v2;
 }
 -- references
@@ -38,12 +38,12 @@ int count_down(int n) {
     if (0 >= n) {
         n = 1;
     }
-    int64_t v2 = n;
-    do {
-        v2 = (int32_t)(int64_t)((uint64_t)v2 - 1);
+    uint64_t v2 = n;
+    while (v2 != 0) {
+        v2 = (int32_t)(v2 - 1);
         sink = v1;
         ++v1;
-    } while (v2 != 0);
+    }
     return n;
 }
 -- references
@@ -57,15 +57,15 @@ int sum_skip_odd(int n) {
     if (0 >= n) {
         return 0;
     }
-    int32_t v1 = 0;
-    int32_t v2 = 0;
-    do {
+    uint32_t v1 = 0;
+    uint32_t v2 = 0;
+    while (n != (int32_t)v1) {
         if ((v1 & 0x1) != 0) {
-            v2 = (uint32_t)v2 + v1;
+            v2 += v1;
             sink = v2;
         }
-        v1 = (uint32_t)v1 + 1;
-    } while (n != v1);
+        ++v1;
+    }
     return v2;
 }
 -- references
@@ -74,19 +74,19 @@ int sum_skip_odd(int n) {
 == 0x1125e find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x1125e */
-int find_first(int *p, int n, int v) {
-    int *v1 = p;
+int find_first(const int *p, int n, int v) {
+    const int *v1 = p;
     if (0 >= n) {
         return -1;
     }
-    int32_t v2 = 0;
-    while (*v1 != v) {
-        n = (uint32_t)n - 1;
-        v2 = (uint32_t)v2 + 1;
-        ++v1;
-        if (n == 0) {
-            return -1;
+    uint32_t v2 = 0;
+    while (n != 0) {
+        if (*v1 == v) {
+            return v2;
         }
+        n -= 1U;
+        ++v2;
+        ++v1;
     }
-    return v2;
+    return -1;
 }

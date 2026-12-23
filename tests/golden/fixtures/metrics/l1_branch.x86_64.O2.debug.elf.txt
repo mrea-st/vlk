@@ -10,7 +10,7 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x201180 */
 int classify(int x) {
-    return (x >= 0 ? x != 0 : 0xffffffff);
+    return (x >= 0 ? x != 0 : -1);
 }
 
 == 0x201190 clamp

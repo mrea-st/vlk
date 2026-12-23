@@ -9,33 +9,29 @@
 /* vlk pseudo-C: dispatch @ 0x111b4 */
 /* ref: 0x10158 .rodata */
 int dispatch(int x) {
-    int32_t result; /* [sp-14] */
-
     uint32_t v1 = (uint32_t)x - 10;
     if (4 < v1) {
-        result = 0;
-        return result;
+        return 0;
     }
-    switch ((uint64_t)(int32_t)v1 << 32 >> 32) {
-    case 0:
-        result = 1;
-        return result;
-    case 1:
-        result = 3;
-        return result;
-    case 2:
-        result = 7;
-        return result;
-    case 3:
-        result = 9;
-        return result;
-    case 4:
-        result = 11;
-        return result;
+    switch ((int32_t)v1) {
+    case 0:;
+        int32_t v4 = 1;
+        return v4;
+    case 1:;
+        int32_t v5 = 3;
+        return v5;
+    case 2:;
+        int32_t v6 = 7;
+        return v6;
+    case 3:;
+        int32_t v7 = 9;
+        return v7;
+    case 4:;
+        int32_t v8 = 11;
+        return v8;
     default:
         __builtin_unreachable();
     }
-    return result;
 }
 -- references
 0x10158 .rodata

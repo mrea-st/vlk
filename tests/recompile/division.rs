@@ -5,7 +5,7 @@ fn reg(index: u16, width: u8) -> Expr {
 }
 
 fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
-    Expr::bin(op, a, b)
+    Expr::inferred(op, a, b)
 }
 
 fn constant(value: u64) -> Expr {
@@ -864,7 +864,7 @@ fn check_signed_select_search(remainder: bool) {
         } else {
             vec![assign(
                 42,
-                Expr::bin(BinOp::Sar, Expr::reg(6, 64), Expr::number(1)),
+                Expr::inferred(BinOp::Sar, Expr::reg(6, 64), Expr::number(1)),
             )]
         };
         stmts.extend([
@@ -885,7 +885,7 @@ fn check_signed_select_search(remainder: bool) {
         } else {
             stmts.push(assign(
                 46,
-                Expr::bin(BinOp::Sar, Expr::reg(44, 64), Expr::number(3)),
+                Expr::inferred(BinOp::Sar, Expr::reg(44, 64), Expr::number(3)),
             ));
         }
         stmts.push(Stmt::ret(if blocked {

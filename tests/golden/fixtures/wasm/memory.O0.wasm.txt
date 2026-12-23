@@ -9,7 +9,6 @@
 0x100000411 61 read_volatile symtab
 0x10000044e 81 swap_ints symtab
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -22,40 +21,30 @@ void __wasm_call_ctors(void) {
 == 0x10000020f copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10000020f */
-void copy_bytes(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t i; /* [sp-10] */
-
-    for (i = 0; i < a2; i++) {
-        *(uint8_t *)(uintptr_t)(a0 + i) = *(uint8_t *)(uintptr_t)(a1 + i);
+void copy_bytes(uint8_t *a0, uint8_t *a1, uint32_t a2) {
+    for (uint32_t i = 0; i < a2; i++) {
+        a0[(int32_t)i] = a1[(int32_t)i];
     }
 }
 
 == 0x100000282 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x100000282 */
-void fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
-    uint8_t local_0; /* [sp-5] */
-    uint32_t i; /* [sp-10] */
-
-    local_0 = a1;
-    for (i = 0; i < a2; i++) {
-        *(uint8_t *)(uintptr_t)(a0 + i) = local_0;
+void fill_bytes(uint8_t *a0, int32_t a1, uint32_t a2) {
+    for (uint32_t i = 0; i < a2; i++) {
+        a0[(int32_t)i] = a1;
     }
 }
 
 == 0x1000002ec string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1000002ec */
-int32_t string_length(uint32_t a0) {
-    uint32_t result; /* [sp-8] */
+int32_t string_length(uint8_t *a0) {
+    int32_t i;
 
-    result = 0;
-    while (true) {
-        int32_t v1 = *(uint8_t *)(uintptr_t)(a0 + result);
-        if (v1 == 0) break;
-        result += 1;
+    for (i = 0; a0[i] != 0; i += 1U) {
     }
-    return result;
+    return i;
 }
 
 == 0x10000034c grid_get
@@ -89,8 +78,8 @@ int32_t read_volatile(uint32_t a0) {
 == 0x10000044e swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10000044e */
-void swap_ints(int32_t a0, int32_t a1) {
-    int32_t v1 = *(uint32_t *)(uintptr_t)(uint32_t)a0;
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = *(uint32_t *)(uintptr_t)(uint32_t)a1;
-    *(uint32_t *)(uintptr_t)(uint32_t)a1 = v1;
+void swap_ints(uint32_t *a0, uint32_t *a1) {
+    int32_t v1 = *a0;
+    *a0 = *a1;
+    *a1 = v1;
 }

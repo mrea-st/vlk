@@ -73,8 +73,8 @@ pub(super) fn apply(
                 continue;
             };
             let pc = base.wrapping_add(offset);
-            let defined =
-                (!super::placed_at_load(&symbol)).then(|| symbol_address(file, &symbol, bases));
+            let defined = (!super::placed_at_load(file, &symbol))
+                .then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -158,19 +158,16 @@ pub(super) fn apply(
                     write_field(bytes, place, value.wrapping_sub(pc));
                 }
                 [r_type, R_MIPS_NONE, R_MIPS_NONE]
-                    if let Some(form @ (_, scale)) = super::pc_relative(r_type) =>
+                    if let Some(form) = super::pc_relative(r_type) =>
                 {
-                    let target = if scale == 3 || r_type == super::R_MIPS_PC19_S2 {
-                        placed
-                    } else {
-                        defined
-                    };
+                    let branch = super::mips_branch(r_type);
+                    let target = if branch { defined } else { placed };
                     if target.is_some() {
                         if let Some(word) = read(bytes, place) {
                             let field = super::with_pc_offset(word, form, pc, value);
                             write(bytes.to_mut(), place, field);
                         }
-                    } else if r_type == super::R_MIPS_PC26_S2 {
+                    } else if branch && relocation.addend() == super::MIPS_BRANCH_ADDEND {
                         outside_calls.push((pc, table_entry(&mut entries)));
                     } else {
                         continue;

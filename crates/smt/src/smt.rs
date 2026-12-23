@@ -39,11 +39,6 @@ pub const CONDITIONS: [Cond; 14] = [
     Cond::Vc,
 ];
 
-/// Constructs a binary expression without simplifying its operands or operation.
-pub fn raw_bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::unfolded(op, lhs, rhs)
-}
-
 pub fn constant(value: u64) -> String {
     format!("(_ bv{value} 64)")
 }

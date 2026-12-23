@@ -157,7 +157,7 @@ mod hand_written {
         // while (++n, n < r0) record(n);
         let nodes = [
             Node::While {
-                width: vlk_ir::ir::semantics::comparison_width(
+                width: vlk_ir::ir::testing::comparison_width(
                     &Expr::reg(COUNTER, 64),
                     &Expr::reg(0, 64),
                 ),
@@ -183,7 +183,7 @@ mod hand_written {
         // do { n++; if (n == 2) continue; record(n); } while (n != r0);
         let nodes = [
             Node::DoWhile {
-                width: vlk_ir::ir::semantics::comparison_width(
+                width: vlk_ir::ir::testing::comparison_width(
                     &Expr::reg(COUNTER, 64),
                     &Expr::reg(0, 64),
                 ),
@@ -302,7 +302,7 @@ mod hand_written {
                         default: None,
                     },
                     Node::If {
-                        width: vlk_ir::ir::semantics::comparison_width(
+                        width: vlk_ir::ir::testing::comparison_width(
                             &Expr::reg(COUNTER, 64),
                             &Expr::reg(0, 64),
                         ),

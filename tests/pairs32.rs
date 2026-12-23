@@ -1138,3 +1138,39 @@ fn floats_beside_wide_integers_are_parameters_without_debug_information() {
         );
     }
 }
+
+/// The compiler stores the double in the frame and loads its two words.
+#[test]
+fn a_double_returned_as_its_bits_through_the_frame_is_whole() {
+    for (target, flags) in [
+        ("riscv32-linux-gnu", &["-march=rv32gc", "-mabi=ilp32d"][..]),
+        ("powerpc-linux-gnu", &["-mhard-float"]),
+        ("mips-linux-gnu", &["-mhard-float", "-mno-abicalls", "-O0"]),
+        ("armv7-linux-gnueabihf", &["-O0"]),
+    ] {
+        printed_functions_run(
+            "double-bits",
+            target,
+            flags,
+            "long long bits(double x) {\n\
+             union { double value; long long bits; } both;\n\
+             both.value = x + x;\n\
+             return both.bits;\n}\n",
+            &["bits"],
+            "(int64_t)bits(0.1) == 0x3fc999999999999all",
+        );
+    }
+}
+
+/// The carry compares the sum with what the conversion gave, and is added before the signs.
+#[test]
+fn a_wide_sum_of_a_converted_float_is_whole() {
+    printed_functions_run(
+        "converted-sum",
+        "riscv32-linux-gnu",
+        &["-march=rv32gc", "-mabi=ilp32d"],
+        "long long late(int z, double y) { return (long long)(int)(y * 2) + z; }\n",
+        &["late"],
+        "(int64_t)late(-3, -1.5) == -6 && (int64_t)late(0x7fffffff, 1.0) == 0x80000001ll",
+    );
+}

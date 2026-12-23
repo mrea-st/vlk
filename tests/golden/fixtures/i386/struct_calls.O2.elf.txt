@@ -1,0 +1,120 @@
+# i386/struct_calls.O2.elf: elf i386 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x4011e0 21 state_tally symtab,dwarf,unwind
+0x401200 85 state_fill symtab,dwarf,unwind
+0x401260 134 state_step symtab,dwarf,unwind
+0x4012f0 63 stream_run symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
+struct stream {
+    uint32_t next; /* const unsigned char * */
+    unsigned int avail;
+    uint32_t state; /* struct state * */
+    int32_t total;
+};
+
+#ifndef VLK_ADD_LANES32
+#define VLK_ADD_LANES32
+static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
+    const uint64_t mask = UINT64_MAX >> 32;
+    uint64_t out = 0;
+    for (unsigned i = 0; i < 64; i += 32) {
+        uint64_t x = (a >> i) & mask, y = (b >> i) & mask;
+        int64_t sx = (int32_t)x, sy = (int32_t)y;
+        int64_t high = (int64_t)(mask >> 1), low = -high - 1;
+        out |= ((x + y) & mask) << i;
+    }
+    return out;
+}
+#endif
+int state_fill(struct state *s, int flush);
+int state_step(struct state *s, int flush);
+void state_tally(struct state *s, unsigned char symbol);
+/* end vlk prelude */
+
+== 0x4011e0 state_tally
+-- decompile
+/* vlk pseudo-C: state_tally @ 0x4011e0 */
+void state_tally(struct state *s, unsigned char symbol) {
+    struct state *v1 = s;
+    uintptr_t t1 = (uintptr_t)((uint8_t *)v1 + (symbol & 0xf) * 0x4 + 0x18);
+    ++*(uint16_t *)t1;
+    ++v1->pending;
+}
+
+== 0x401200 state_fill
+-- decompile
+/* vlk pseudo-C: state_fill @ 0x401200 */
+int state_fill(struct state *s, int flush) {
+    struct state *v1 = s;
+    uintptr_t v2 = v1->lookahead;
+    int32_t v3 = 0;
+    if (v2 > 3) {
+        return v3;
+    }
+    int32_t v4 = flush;
+    struct stream *v5 = (struct stream *)(uintptr_t)v1->owner;
+    uint32_t v6 = v5->avail;
+    while (v2 < 4) {
+        if (v6 == 0) {
+            return v4;
+        }
+        uintptr_t v7 = v5->next;
+        v5->next = v7 + 1;
+        *(uint8_t *)((v2 + (v1->window + v1->position)) & 0xffffffff) = *(uint8_t *)v7;
+        v5 = (struct stream *)(uintptr_t)v1->owner;
+        v6 = v5->avail - 1;
+        v5->avail = v6;
+        v2 = (uint64_t)v1->lookahead + 1;
+        v1->lookahead = v2;
+    }
+    return v3;
+}
+
+== 0x401260 state_step
+-- decompile
+/* vlk pseudo-C: state_step @ 0x401260 */
+int state_step(struct state *s, int flush) {
+    struct state *v1 = s;
+    int32_t v2 = state_fill(v1, flush);
+    if (v2 != 0 || v1->lookahead == 0) {
+        return -1;
+    }
+    state_tally(v1, *(uint8_t *)(uintptr_t)(v1->window + v1->position));
+    uint64_t v5 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)v1 + 0x10), 0x1ffffffff);
+    *(uint64_t *)((uint8_t *)v1 + 0x10) = v5;
+    v1->bits = (v1->level & 0x1) + *(uint32_t *)((uint8_t *)v1 + 0x58) * 2;
+    if (v1->start < 0) {
+        v1->start = v5 >> 32;
+    }
+    int32_t v7 = v1->valid;
+    return v7;
+}
+
+== 0x4012f0 stream_run
+-- decompile
+/* vlk pseudo-C: stream_run @ 0x4012f0 */
+int stream_run(struct stream *strm, int flush) {
+    struct stream *v1 = strm;
+    struct state *v2 = (struct state *)(uintptr_t)v1->state;
+    if (v2 == 0 || v2->owner != (uint32_t)(uintptr_t)v1) {
+        return -2;
+    }
+    int32_t v3 = state_step(v2, flush);
+    v1->total += v2->pending;
+    return v3;
+}

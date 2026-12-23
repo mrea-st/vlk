@@ -859,8 +859,9 @@ impl Instruction {
                 // greater and 0011 for unordered.
                 let (left, right) = (Expr::reg(COMPARE_LEFT, 64), Expr::reg(COMPARE_RIGHT, 64));
                 let holds = |op: fn(Precision) -> Operation, then: u64, els: Expr| {
-                    Expr::choice(
+                    Expr::select(
                         Cond::Ne,
+                        64,
                         apply(op(Precision::Double), vec![left.clone(), right.clone()]),
                         Expr::number(0),
                         Expr::number(then),

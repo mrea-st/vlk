@@ -86,6 +86,12 @@ fn precision(double: bool) -> Precision {
     }
 }
 
+/// Where a branch goes: to an address of the image, or through one that is loaded.
+enum Goal {
+    At(u64),
+    Through(Expr),
+}
+
 impl<'a> Lifter<'a> {
     pub(super) fn new(program: &'a vlk_program::program::Program, start: u64) -> Self {
         let image = program.image();
@@ -116,6 +122,11 @@ impl<'a> Lifter<'a> {
     /// division: on MIPS32 its 32 bits, sp and fp included.
     fn operand(&self, register: u8) -> Expr {
         registers::operand(self.image.isa, self.read(register))
+    }
+
+    /// The bits of a register.
+    fn width(&self) -> u8 {
+        if self.wide { 64 } else { 32 }
     }
 
     /// What a word instruction leaves of a 32-bit result: on MIPS64 its
@@ -272,14 +283,16 @@ impl<'a> Lifter<'a> {
             Alu::Or => Expr::bin(BinOp::Or, a, b),
             Alu::Xor => Expr::bin(BinOp::Xor, a, b),
             Alu::Nor => Expr::bin(BinOp::Xor, Expr::bin(BinOp::Or, a, b), Expr::number(ones)),
-            Alu::Less => Expr::truth(Cond::Lt, operand(a), operand(b)),
+            Alu::Less => Expr::holds(Cond::Lt, self.width(), operand(a), operand(b)),
             // Below zero's other side, or below one: a test for zero.
-            Alu::LessUnsigned if a == Expr::number(0) => Expr::truth(Cond::Ne, b, a),
-            Alu::LessUnsigned if b == Expr::number(1) => Expr::truth(Cond::Eq, a, Expr::number(0)),
-            Alu::LessUnsigned => Expr::truth(Cond::Cc, operand(a), operand(b)),
+            Alu::LessUnsigned if a == Expr::number(0) => Expr::holds(Cond::Ne, self.width(), b, a),
+            Alu::LessUnsigned if b == Expr::number(1) => {
+                Expr::holds(Cond::Eq, self.width(), a, Expr::number(0))
+            }
+            Alu::LessUnsigned => Expr::holds(Cond::Cc, self.width(), operand(a), operand(b)),
             Alu::ShiftLeft => Expr::bin(BinOp::Shl, a, b),
             Alu::ShiftRight => Expr::bin(BinOp::Shr, operand(a), b),
-            Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, operand(a), b),
+            Alu::ShiftRightArithmetic => Expr::op(BinOp::Sar, self.width(), operand(a), b),
             Alu::Rotate => super::rotate(operand(a), b, 32, true),
         }
     }
@@ -539,8 +552,9 @@ impl<'a> Lifter<'a> {
                 } else {
                     Cond::Ne
                 };
-                let value = Expr::choice(
+                let value = Expr::select(
                     cond,
+                    self.width(),
                     self.read(rt),
                     Expr::number(0),
                     self.read(rs),
@@ -671,8 +685,9 @@ impl<'a> Lifter<'a> {
                 } else {
                     (self.read_word(rs), self.read_word(rt))
                 };
-                let q = Expr::bin(quotient, a.clone(), b.clone());
-                let r = Expr::bin(remainder, a, b);
+                let width = if double { 64 } else { 32 };
+                let q = super::operation(quotient, width, a.clone(), b.clone());
+                let r = super::operation(remainder, width, a, b);
                 let half = |value| match (double, self.wide) {
                     (true, _) => value,
                     (false, true) => sign_extend(value),
@@ -870,7 +885,7 @@ impl<'a> Lifter<'a> {
                     let value = Expr::reg(output, 64);
                     if double { value } else { self.word(value) }
                 } else {
-                    Expr::truth(Cond::Eq, Expr::reg(output, 64), Expr::number(0))
+                    Expr::holds(Cond::Eq, 64, Expr::reg(output, 64), Expr::number(0))
                 };
                 self.write(rt, value);
             }
@@ -890,7 +905,9 @@ impl<'a> Lifter<'a> {
             Alu::ShiftLeft => Expr::bin(BinOp::Shl, self.read(rt), count),
             // Shifting the sign-extended word keeps the shift from depending on the
             // width of the count.
-            Alu::ShiftRightArithmetic => Expr::bin(BinOp::Sar, sign_extend(self.read(rt)), count),
+            Alu::ShiftRightArithmetic => {
+                Expr::op(BinOp::Sar, 64, sign_extend(self.read(rt)), count)
+            }
             Alu::Rotate => super::rotate(self.read_word(rt), count, 32, true),
             _ => Expr::bin(BinOp::Shr, self.read_word(rt), count),
         };
@@ -1053,14 +1070,15 @@ impl<'a> Lifter<'a> {
             }
             Op::FloatSelect { test, double } => {
                 let p = precision(double);
-                let (cond, lhs) = match test {
-                    FloatTest::Zero => (Cond::Eq, self.read(rt)),
-                    FloatTest::NotZero => (Cond::Ne, self.read(rt)),
-                    FloatTest::Flag { set: true, flag } => (Cond::Ne, self.flag(flag)),
-                    FloatTest::Flag { set: false, flag } => (Cond::Eq, self.flag(flag)),
+                let (cond, width, lhs) = match test {
+                    FloatTest::Zero => (Cond::Eq, self.width(), self.read(rt)),
+                    FloatTest::NotZero => (Cond::Ne, self.width(), self.read(rt)),
+                    FloatTest::Flag { set: true, flag } => (Cond::Ne, 64, self.flag(flag)),
+                    FloatTest::Flag { set: false, flag } => (Cond::Eq, 64, self.flag(flag)),
                 };
-                let value = Expr::choice(
+                let value = Expr::select(
                     cond,
+                    width,
                     lhs,
                     Expr::number(0),
                     self.read_float(fs, p),
@@ -1069,8 +1087,9 @@ impl<'a> Lifter<'a> {
                 self.write_float(fd, p, value);
             }
             Op::SelectOnFlag { set, flag } => {
-                let value = Expr::choice(
+                let value = Expr::select(
                     if set { Cond::Ne } else { Cond::Eq },
+                    64,
                     self.flag(flag),
                     Expr::number(0),
                     self.read(rs),
@@ -1262,6 +1281,63 @@ impl<'a> Lifter<'a> {
         Expr::reg(vlk_arch::arch::RETURN, if self.wide { 64 } else { 32 })
     }
 
+    /// Where the branch or call at `pc` goes. In an object, a symbol another module defines
+    /// is reached through the entry that stands for it.
+    fn goal(&self, instruction: &Instruction, pc: u64) -> Option<Goal> {
+        let encoded = text::target(instruction, pc)?;
+        Some(self.outside(pc).unwrap_or(Goal::At(encoded)))
+    }
+
+    fn outside(&self, pc: u64) -> Option<Goal> {
+        let slot = self.image.outside_calls.get(&pc)?;
+        Some(Goal::Through(Expr::Load {
+            addr: Box::new(Expr::address(*slot)),
+            width: if self.wide { 8 } else { 4 },
+            signed: false,
+        }))
+    }
+
+    /// Where the delay slot at `pc` goes that runs only when the branch before it is taken.
+    fn goal_after_slot(&self, step: &Step, pc: u64) -> Option<Goal> {
+        let then = step.then?;
+        // One that a branch leads to goes on to the next instruction.
+        let outside = self
+            .outside(pc.wrapping_sub(4))
+            .filter(|_| then != pc.wrapping_add(4));
+        Some(outside.unwrap_or(Goal::At(then)))
+    }
+
+    fn go(&mut self, goal: Goal) {
+        match goal {
+            Goal::At(target) => self.out.stmts.push(Stmt::branch(target)),
+            Goal::Through(through) => self.tail_call(through),
+        }
+    }
+
+    /// Goes to `goal` when `test` holds, and otherwise to `next`.
+    fn go_when(&mut self, pc: u64, next: u64, test: (Cond, u8, Expr, Expr), goal: Goal) {
+        if let Goal::At(target) = goal {
+            let (cond, width, lhs, rhs) = test;
+            self.out
+                .stmts
+                .push(Stmt::branch_if(cond, width, lhs, rhs, target));
+            return;
+        }
+        let from = self.out.stmts.len();
+        self.go(goal);
+        let stmts = self.out.stmts.split_off(from);
+        self.out.when(pc, next, test, stmts);
+    }
+
+    /// Calls what is at `goal`, to return to `next`.
+    fn call_goal(&mut self, goal: Goal, next: u64) {
+        match goal {
+            Goal::At(target) if links_only(self.image, target, next) => {}
+            Goal::At(target) => self.call(Some(target), None),
+            Goal::Through(through) => self.call(None, Some(through)),
+        }
+    }
+
     fn tail_call(&mut self, through: Expr) {
         self.out.stmts.push(super::call_through_as(
             CallKind::Tail,
@@ -1312,7 +1388,7 @@ impl<'a> Lifter<'a> {
         } else {
             self.operand(instruction.rt)
         };
-        let test = (cond, self.operand(instruction.rs), compared);
+        let test = (cond, self.width(), self.operand(instruction.rs), compared);
         let next = step.then.unwrap_or(pc.wrapping_add(4));
         self.out.when(pc, next, test, vec![Stmt::trap()]);
         true
@@ -1324,13 +1400,11 @@ impl<'a> Lifter<'a> {
         &mut self,
         pc: u64,
         next: u64,
-        test: (Cond, Expr, Expr),
+        test: (Cond, u8, Expr, Expr),
         from: usize,
-        target: u64,
+        goal: Goal,
     ) -> bool {
-        if !links_only(self.image, target, next) {
-            self.call(Some(target), None);
-        }
+        self.call_goal(goal, next);
         let stmts = self.out.stmts.split_off(from);
         if stmts.is_empty() {
             return false;
@@ -1347,7 +1421,7 @@ impl<'a> Lifter<'a> {
             unreachable!("a branch")
         };
         let Instruction { rs, rt, .. } = *instruction;
-        let Some(target) = text::target(instruction, pc) else {
+        let Some(goal) = self.goal(instruction, pc) else {
             return true;
         };
         let (cond, rhs) = match test {
@@ -1369,23 +1443,27 @@ impl<'a> Lifter<'a> {
             self.write(31, Expr::address(next));
         }
         if likely && link && !always {
-            let test = (cond, self.operand(rs), rhs);
+            let test = (cond, self.width(), self.operand(rs), rhs);
             let from = self.out.stmts.len();
             self.delay_slot(step, pc);
-            return self.call_when(pc, next, test, from, target);
+            return self.call_when(pc, next, test, from, goal);
         }
         if likely && step.slot.is_some() && !always {
-            let test = (cond, self.operand(rs), rhs);
-            self.branch_when(step, pc, test, target);
+            let test = (cond, self.width(), self.operand(rs), rhs);
+            self.branch_when(step, pc, test, goal);
             return true;
         }
         if likely && step.slot.is_none() {
             // The slot runs only when the branch is taken: leave
             // for the instruction past it otherwise. The slot is
             // the next step, which then goes to the target.
-            self.out
-                .stmts
-                .push(Stmt::brif(cond.invert(), self.operand(rs), rhs, next));
+            self.out.stmts.push(Stmt::branch_if(
+                cond.invert(),
+                self.width(),
+                self.operand(rs),
+                rhs,
+                next,
+            ));
             return true;
         }
         let [lhs, rhs] = self.held(
@@ -1395,28 +1473,26 @@ impl<'a> Lifter<'a> {
         self.delay_slot(step, pc);
         if link && !always {
             let from = self.out.stmts.len();
-            return self.call_when(pc, next, (cond, lhs, rhs), from, target);
+            return self.call_when(pc, next, (cond, self.width(), lhs, rhs), from, goal);
         }
         if link {
-            if !links_only(self.image, target, next) {
-                self.call(Some(target), None);
-            }
+            self.call_goal(goal, next);
             return false;
         }
-        self.out.stmts.push(if always {
-            Stmt::branch(target)
+        if always {
+            self.go(goal);
         } else {
-            Stmt::brif(cond, lhs, rhs, target)
-        });
+            self.go_when(pc, next, (cond, self.width(), lhs, rhs), goal);
+        }
         true
     }
 
-    /// Runs the delay slot and goes to `target`, both only when `test` holds.
-    fn branch_when(&mut self, step: &Step, pc: u64, test: (Cond, Expr, Expr), target: u64) {
+    /// Runs the delay slot and goes to `goal`, both only when `test` holds.
+    fn branch_when(&mut self, step: &Step, pc: u64, test: (Cond, u8, Expr, Expr), goal: Goal) {
         let from = self.out.stmts.len();
         self.delay_slot(step, pc);
-        let mut stmts = self.out.stmts.split_off(from);
-        stmts.push(Stmt::branch(target));
+        self.go(goal);
+        let stmts = self.out.stmts.split_off(from);
         self.out.when(pc, pc.wrapping_add(8), test, stmts);
     }
 
@@ -1424,18 +1500,19 @@ impl<'a> Lifter<'a> {
         let Op::FloatBranch { set, likely, flag } = step.instruction.op else {
             unreachable!("a float branch")
         };
-        let Some(target) = text::target(&step.instruction, pc) else {
+        let Some(goal) = self.goal(&step.instruction, pc) else {
             return;
         };
         if likely && step.slot.is_some() {
             let cond = if set { Cond::Ne } else { Cond::Eq };
-            let test = (cond, self.flag(flag), Expr::number(0));
-            self.branch_when(step, pc, test, target);
+            let test = (cond, 64, self.flag(flag), Expr::number(0));
+            self.branch_when(step, pc, test, goal);
             return;
         }
         if likely {
-            self.out.stmts.push(Stmt::brif(
+            self.out.stmts.push(Stmt::branch_if(
                 if set { Cond::Eq } else { Cond::Ne },
+                64,
                 self.flag(flag),
                 Expr::number(0),
                 pc.wrapping_add(8),
@@ -1455,12 +1532,13 @@ impl<'a> Lifter<'a> {
             self.flag(flag)
         };
         self.delay_slot(step, pc);
-        self.out.stmts.push(Stmt::brif(
-            if set { Cond::Ne } else { Cond::Eq },
-            lhs,
-            Expr::number(0),
-            target,
-        ));
+        let cond = if set { Cond::Ne } else { Cond::Eq };
+        self.go_when(
+            pc,
+            pc.wrapping_add(8),
+            (cond, 64, lhs, Expr::number(0)),
+            goal,
+        );
     }
 
     /// A jump or call to the address the instruction names. Returns
@@ -1476,37 +1554,12 @@ impl<'a> Lifter<'a> {
     /// Goes to the address the instruction names, or calls it to return to `next`.
     /// Returns whether it ends the block.
     fn direct_jump(&mut self, instruction: &Instruction, pc: u64, link: bool, next: u64) -> bool {
-        let target = text::target(instruction, pc);
-        // In an object file, a symbol another module defines is
-        // reached through the entry that stands for it.
-        let outside = self.image.outside_calls.get(&pc).map(|slot| Expr::Load {
-            addr: Box::new(Expr::address(*slot)),
-            width: if self.wide { 8 } else { 4 },
-            signed: false,
-        });
-        match (link, outside) {
-            (true, Some(through)) => {
-                self.call(None, Some(through));
-                false
-            }
-            (true, None) => {
-                if !target.is_some_and(|to| links_only(self.image, to, next)) {
-                    self.call(target, None);
-                }
-                false
-            }
-            (false, Some(through)) => {
-                self.tail_call(through);
-                true
-            }
-            (false, None) => {
-                match target {
-                    Some(target) => self.out.stmts.push(Stmt::branch(target)),
-                    None => self.unsupported(instruction, pc, None),
-                }
-                true
-            }
+        match self.goal(instruction, pc) {
+            Some(goal) if link => self.call_goal(goal, next),
+            Some(goal) => self.go(goal),
+            None => self.unsupported(instruction, pc, None),
         }
+        !link
     }
 
     /// A jump or call through a register. Returns whether it ends the
@@ -1561,9 +1614,9 @@ impl<'a> Lifter<'a> {
                 false
             }
         };
-        match step.then {
-            Some(target) if !ended => {
-                self.out.stmts.push(Stmt::branch(target));
+        match self.goal_after_slot(step, pc) {
+            Some(goal) if !ended => {
+                self.go(goal);
                 true
             }
             _ => ended,
@@ -1579,8 +1632,12 @@ impl Machine for Lifter<'_> {
     }
 
     fn branch_target(&self, step: &Step, pc: u64) -> Option<u64> {
-        if let Some(target) = step.then {
-            return Some(target);
+        let known = |goal: Option<Goal>| match goal {
+            Some(Goal::At(target)) => Some(target),
+            _ => None,
+        };
+        if step.then.is_some() {
+            return known(self.goal_after_slot(step, pc));
         }
         match step.instruction.op {
             Op::Branch {
@@ -1598,7 +1655,7 @@ impl Machine for Lifter<'_> {
             | Op::FloatBitBranch { .. }
             | Op::Jump { link: false }
             | Op::CompactBranch { link: false, .. }
-            | Op::CompactJump { link: false } => text::target(&step.instruction, pc),
+            | Op::CompactJump { link: false } => known(self.goal(&step.instruction, pc)),
             _ => None,
         }
     }

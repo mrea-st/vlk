@@ -226,3 +226,35 @@ fn a_call_through_a_table_passes_the_words_stored_for_it() {
         assert!(!code.contains("local_"), "{level}\n{code}");
     }
 }
+
+/// An argument that is only handed on by its address is one all the same.
+#[test]
+fn an_argument_only_its_address_is_taken_of_has_a_name() {
+    for flags in [&["-O2"][..], &["-O2", "-g"], &["-O0"]] {
+        let Some(mut binary) = common::compiler::object(
+            "handed-argument",
+            &[&["--target=i386-linux-gnu", "-fno-pic"], flags].concat(),
+            "int sink(void *);\n\
+             __attribute__((noinline)) int only(int x) { return sink(&x); }\n\
+             int caller(int x) { return only(x + 1); }\n",
+        ) else {
+            continue;
+        };
+        let mut printed = |name| {
+            let address = binary.find(name).expect("a function").addr;
+            binary.decompile(address, None).expect("decompiled")
+        };
+        let code = printed("only");
+        let name = if flags.contains(&"-g") { "x" } else { "a0" };
+        assert!(
+            code.contains(&format!("sink(&{name})")),
+            "{flags:?}\n{code}"
+        );
+        assert!(
+            !code.contains("vlk_entry_stack_pointer"),
+            "{flags:?}\n{code}"
+        );
+        let code = printed("caller");
+        assert!(!code.contains("only()"), "{flags:?}\n{code}");
+    }
+}

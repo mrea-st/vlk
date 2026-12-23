@@ -7,9 +7,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t address_effect_value; /* address: 0x302e0 */
+extern volatile unsigned int address_effect_value; /* address: 0x302e0 */
 
-uint64_t address_effect();
+unsigned long address_effect(unsigned long value);
 /* end vlk prelude */
 
 == 0x20210 address_effect
@@ -34,7 +34,7 @@ unsigned int address_add(unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_store @ 0x20238 */
 unsigned int address_store(unsigned int *pointer, unsigned int value) {
-    int32_t v1 = value + 3;
+    uint32_t v1 = value + 3;
     *pointer = v1;
     return v1;
 }
@@ -43,16 +43,16 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x20248 */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
-    int32_t v1 = value & 0x1;
-    int32_t v4 = (v1 == 0 ? value ^ 0x55 : 0) | (v1 != 0 ? (int32_t)(value + 3) : 0);
+    int32_t v2 = value & 0x1;
+    uint32_t v4 = (v2 == 0 ? value ^ 0x55 : 0) | (v2 != 0 ? value + 3 : 0);
     *pointer = v4;
-    return (uint32_t)v4 + 7;
+    return v4 + 7;
 }
 
 == 0x20270 address_call
 -- decompile
 /* vlk pseudo-C: address_call @ 0x20270 */
 unsigned int address_call(unsigned int value) {
-    address_effect((uint64_t)value);
+    address_effect((int32_t)value & 0xffffffff);
     return value + 7;
 }

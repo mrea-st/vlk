@@ -2,18 +2,17 @@
 0x10010114 84 dispatch symtab,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+extern uint8_t g_100000d4; /* address: 0x100000d4 */
 /* end vlk prelude */
 
 == 0x10010114 dispatch
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x10010114 */
-/* ref: 0x100000d4 .rodata */
 int32_t dispatch(uint32_t a0) {
     if (a0 - 10 > 4) {
         return 0;
     }
-    int32_t v2 = *(uint8_t *)(uintptr_t)(0x100000d4 + a0 - 10);
+    int32_t v2 = *(uint8_t *)((uintptr_t)&g_100000d4 - 0xa + a0);
     return v2;
 }
--- references
-0x100000d4 .rodata

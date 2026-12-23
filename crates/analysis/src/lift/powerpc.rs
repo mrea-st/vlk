@@ -64,19 +64,19 @@ fn copied_fields(instruction: &Instruction) -> u8 {
     }
 }
 
-/// Whether a division of `dividend` by `divisor` overflows: the divisor is
+/// Whether a division of `dividend` by `divisor`, of `width` bits, overflows: the divisor is
 /// zero, or, for a signed division whose least value is `least`, the
 /// dividend is that value and the divisor is -1.
-fn divide_overflow(dividend: Expr, divisor: Expr, least: Option<u64>) -> Expr {
-    let by_zero = Expr::truth(Cond::Eq, divisor.clone(), Expr::number(0));
+fn divide_overflow(width: u8, dividend: Expr, divisor: Expr, least: Option<u64>) -> Expr {
+    let by_zero = Expr::holds(Cond::Eq, width, divisor.clone(), Expr::number(0));
     let Some(least) = least else {
         return by_zero;
     };
     let ones = least | (least - 1);
     let negated = Expr::bin(
         BinOp::And,
-        Expr::truth(Cond::Eq, dividend, Expr::number(least)),
-        Expr::truth(Cond::Eq, divisor, Expr::number(ones)),
+        Expr::holds(Cond::Eq, width, dividend, Expr::number(least)),
+        Expr::holds(Cond::Eq, width, divisor, Expr::number(ones)),
     );
     Expr::bin(BinOp::Or, by_zero, negated)
 }
@@ -192,15 +192,6 @@ pub(crate) fn toc_from_code(image: &vlk_loader::loader::Image) -> Option<u64> {
                 _ => None,
             })
         })
-}
-
-fn branch_target(instruction: &Instruction, pc: u64, wide: bool) -> Option<u64> {
-    let target = instruction.target(pc, wide)?;
-    match instruction.op {
-        Op::Branch if !instruction.record() => Some(target),
-        Op::BranchConditional if !instruction.record() => Some(target),
-        _ => None,
-    }
 }
 
 impl<'a> Lifter<'a> {
@@ -325,18 +316,18 @@ impl<'a> Lifter<'a> {
         self.assign(condition(bit), value);
     }
 
-    /// Sets field `field` to the comparison of `a` and `b`, which `signed`
-    /// compares as signed words.
-    fn compare(&mut self, field: u8, a: Expr, b: Expr, signed: bool) {
+    /// Sets field `field` to the comparison of the low `width` bits of `a` and `b`,
+    /// which `signed` compares as signed words.
+    fn compare(&mut self, field: u8, width: u8, a: Expr, b: Expr, signed: bool) {
         let (less, greater) = if signed {
             (Cond::Lt, Cond::Gt)
         } else {
             (Cond::Cc, Cond::Hi)
         };
         let first = field * 4;
-        self.set_bit(first, Expr::truth(less, a.clone(), b.clone()));
-        self.set_bit(first + 1, Expr::truth(greater, a.clone(), b.clone()));
-        self.set_bit(first + 2, Expr::truth(Cond::Eq, a, b));
+        self.set_bit(first, Expr::holds(less, width, a.clone(), b.clone()));
+        self.set_bit(first + 1, Expr::holds(greater, width, a.clone(), b.clone()));
+        self.set_bit(first + 2, Expr::holds(Cond::Eq, width, a, b));
         self.set_bit(first + 3, Expr::reg(SO, 64));
     }
 
@@ -344,7 +335,7 @@ impl<'a> Lifter<'a> {
     /// a signed register.
     fn record(&mut self, register: u8) {
         let value = self.operand(register);
-        self.compare(0, value, Expr::number(0), true);
+        self.compare(0, self.width(), value, Expr::number(0), true);
     }
 
     fn float(register: u8) -> Expr {
@@ -404,7 +395,7 @@ impl<'a> Lifter<'a> {
     /// Counts the count register down where BO asks it to, and gives the
     /// branch's condition: None when it always holds, else a value that is
     /// not zero when it holds.
-    fn condition(&mut self, bo: u8, bi: u8) -> Option<(Cond, Expr, Expr)> {
+    fn condition(&mut self, bo: u8, bi: u8) -> Option<(Cond, u8, Expr, Expr)> {
         let counts = bo & 4 == 0;
         let width = if self.wide { 64 } else { 32 };
         if counts {
@@ -417,18 +408,19 @@ impl<'a> Lifter<'a> {
         }
         let count = counts.then(|| {
             let cond = if bo & 2 == 0 { Cond::Ne } else { Cond::Eq };
-            (cond, Expr::reg(CTR, width), Expr::number(0))
+            (cond, width, Expr::reg(CTR, width), Expr::number(0))
         });
         let bit = (bo & 0x10 == 0).then(|| {
             let cond = if bo & 8 != 0 { Cond::Ne } else { Cond::Eq };
-            (cond, self.bit(bi), Expr::number(0))
+            (cond, 64, self.bit(bi), Expr::number(0))
         });
         match (count, bit) {
             (None, None) => None,
             (Some(test), None) | (None, Some(test)) => Some(test),
-            (Some((a, b, c)), Some((d, e, f))) => Some((
+            (Some((a, m, b, c)), Some((d, n, e, f))) => Some((
                 Cond::Ne,
-                Expr::bin(BinOp::And, Expr::truth(a, b, c), Expr::truth(d, e, f)),
+                64,
+                Expr::bin(BinOp::And, Expr::holds(a, m, b, c), Expr::holds(d, n, e, f)),
                 Expr::number(0),
             )),
         }
@@ -436,7 +428,7 @@ impl<'a> Lifter<'a> {
 
     /// Runs `stmt`, which leaves the instruction at `pc`, when `test` holds.
     /// Returns whether it ends the block.
-    fn leave(&mut self, pc: u64, test: Option<(Cond, Expr, Expr)>, stmt: Stmt) -> bool {
+    fn leave(&mut self, pc: u64, test: Option<(Cond, u8, Expr, Expr)>, stmt: Stmt) -> bool {
         match test {
             None => self.out.stmts.push(stmt),
             Some(test) => self.out.when(pc, self.next(pc), test, vec![stmt]),
@@ -449,7 +441,7 @@ impl<'a> Lifter<'a> {
     fn call_when(
         &mut self,
         pc: u64,
-        test: Option<(Cond, Expr, Expr)>,
+        test: Option<(Cond, u8, Expr, Expr)>,
         target: Option<u64>,
         through: Option<Expr>,
     ) -> bool {
@@ -497,7 +489,7 @@ impl<'a> Lifter<'a> {
         let width = if wide { 64 } else { 32 };
         match instruction.op {
             Op::Branch => {
-                let Some(target) = self.relocated(pc).or(instruction.target(pc, wide)) else {
+                let Some(target) = self.target_of(instruction, pc) else {
                     return false;
                 };
                 if link {
@@ -507,11 +499,11 @@ impl<'a> Lifter<'a> {
                     }
                     return false;
                 }
-                self.out.stmts.push(Stmt::branch(self.jump_target(target)));
+                self.out.stmts.push(Stmt::branch(target));
                 true
             }
             Op::BranchConditional => {
-                let Some(target) = instruction.target(pc, wide) else {
+                let Some(target) = self.target_of(instruction, pc) else {
                     return false;
                 };
                 let test = self.condition(bo, bi);
@@ -524,9 +516,10 @@ impl<'a> Lifter<'a> {
                 }
                 match test {
                     None => self.out.stmts.push(Stmt::branch(target)),
-                    Some((cond, lhs, rhs)) => {
-                        self.out.stmts.push(Stmt::brif(cond, lhs, rhs, target))
-                    }
+                    Some((cond, width, lhs, rhs)) => self
+                        .out
+                        .stmts
+                        .push(Stmt::branch_if(cond, width, lhs, rhs, target)),
                 }
                 true
             }
@@ -578,12 +571,18 @@ impl<'a> Lifter<'a> {
         }
     }
 
-    /// The target an object's relocation gives a branch at `pc`.
-    fn relocated(&self, pc: u64) -> Option<u64> {
-        if !self.image.relocatable {
-            return None;
-        }
-        self.image.relocations.get(&pc).copied()
+    /// Where the branch or call at `pc` goes: in an object, where its relocation says.
+    fn target_of(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
+        let encoded = instruction.target(pc, self.wide)?;
+        let relocated = self.image.relocations.get(&pc);
+        let target = *relocated
+            .filter(|_| self.image.relocatable)
+            .unwrap_or(&encoded);
+        Some(if instruction.record() {
+            target
+        } else {
+            self.jump_target(target)
+        })
     }
 
     /// The XO-form arithmetic: each sum is `x + y + carry in`, a subtraction
@@ -605,7 +604,7 @@ impl<'a> Lifter<'a> {
                 let value = Expr::bin(BinOp::Sub, from.clone(), a.clone());
                 // No borrow: the minuend at least the subtrahend.
                 let carried = (op == Arith::SubtractFromCarrying)
-                    .then(|| Expr::truth(Cond::Cs, from.clone(), a.clone()));
+                    .then(|| Expr::holds(Cond::Cs, self.width(), from.clone(), a.clone()));
                 let overflowed = self.overflowed(&from, &self.complement(a), &value, instruction);
                 self.finish(rt, value, carried, overflowed, instruction);
                 return;
@@ -625,14 +624,15 @@ impl<'a> Lifter<'a> {
             (Expr::Const(..), true) => plus(&plus(&x, carry()), y.clone()),
             (_, true) => plus(&plus(&x, y.clone()), carry()),
         };
-        let beyond = |cond| Expr::truth(cond, x.clone(), self.complement(y.clone()));
+        let beyond = |cond| Expr::holds(cond, self.width(), x.clone(), self.complement(y.clone()));
         let carried = match op {
             Arith::Add => None,
             Arith::AddCarrying => Some(beyond(Cond::Hi)),
             // x + y + c carries out where x passes the complement of y, or
             // reaches it with a carry in.
-            _ if self.wide => Some(Expr::choice(
+            _ if self.wide => Some(Expr::select(
                 Cond::Ne,
+                64,
                 carry(),
                 Expr::number(0),
                 beyond(Cond::Cs),
@@ -665,14 +665,14 @@ impl<'a> Lifter<'a> {
             Arith::MultiplyLow => {
                 let product = apply(BinOp::Mul, signed_words());
                 let word = sign_extend(low(product.clone()), 4);
-                let overflowed = Expr::truth(Cond::Ne, word, product.clone());
+                let overflowed = Expr::holds(Cond::Ne, 64, word, product.clone());
                 (product, Some(overflowed))
             }
             Arith::MultiplyLowDouble => {
                 let product = apply(BinOp::Mul, doublewords());
-                let sign = Expr::bin(BinOp::Sar, product.clone(), Expr::number(63));
+                let sign = Expr::op(BinOp::Sar, 64, product.clone(), Expr::number(63));
                 let high = apply(BinOp::MulHighS, doublewords());
-                (product, Some(Expr::truth(Cond::Ne, sign, high)))
+                (product, Some(Expr::holds(Cond::Ne, 64, sign, high)))
             }
             Arith::MultiplyHigh => {
                 let high = high_word(apply(BinOp::Mul, signed_words()));
@@ -683,27 +683,27 @@ impl<'a> Lifter<'a> {
             Arith::MultiplyHighDoubleUnsigned => (apply(BinOp::MulHigh, doublewords()), None),
             Arith::Divide => {
                 let (a, b) = words();
-                let overflowed = divide_overflow(a, b, Some(0x8000_0000));
+                let overflowed = divide_overflow(32, a, b, Some(0x8000_0000));
                 // The quotient of words fills the low word; the high word is
                 // the sign of a signed one.
-                let operands = if self.wide { signed_words() } else { words() };
-                (apply(BinOp::DivS, operands), Some(overflowed))
+                let (a, b) = if self.wide { signed_words() } else { words() };
+                (Expr::op(BinOp::DivS, self.width(), a, b), Some(overflowed))
             }
             Arith::DivideUnsigned => {
                 let (a, b) = words();
                 (
                     apply(BinOp::DivU, words()),
-                    Some(divide_overflow(a, b, None)),
+                    Some(divide_overflow(32, a, b, None)),
                 )
             }
             Arith::DivideDouble => {
                 let (a, b) = doublewords();
-                let overflowed = divide_overflow(a, b, Some(1 << 63));
-                (apply(BinOp::DivS, doublewords()), Some(overflowed))
+                let overflowed = divide_overflow(64, a.clone(), b.clone(), Some(1 << 63));
+                (Expr::op(BinOp::DivS, 64, a, b), Some(overflowed))
             }
             Arith::DivideDoubleUnsigned => {
                 let (a, b) = doublewords();
-                let overflowed = divide_overflow(a, b, None);
+                let overflowed = divide_overflow(64, a, b, None);
                 (apply(BinOp::DivU, doublewords()), Some(overflowed))
             }
             Arith::Add
@@ -890,7 +890,7 @@ impl<'a> Lifter<'a> {
         // for a doubleword.
         let amount = || Expr::bin(BinOp::And, self.operand(rb), Expr::number(2 * bits - 1));
         let beyond = |amount: Expr, then: Expr, els: Expr| {
-            Expr::choice(Cond::Cs, amount, Expr::number(bits), then, els)
+            Expr::select(Cond::Cs, 64, amount, Expr::number(bits), then, els)
         };
         match shift {
             Shift::Left | Shift::Right | Shift::LeftDouble | Shift::RightDouble => {
@@ -919,7 +919,7 @@ impl<'a> Lifter<'a> {
                             u64::from(rb)
                         };
                         (
-                            Expr::bin(BinOp::Sar, signed.clone(), Expr::number(amount)),
+                            Expr::op(BinOp::Sar, 64, signed.clone(), Expr::number(amount)),
                             Expr::bin(
                                 BinOp::And,
                                 value,
@@ -941,15 +941,15 @@ impl<'a> Lifter<'a> {
                             ),
                         );
                         (
-                            Expr::bin(BinOp::Sar, signed.clone(), shift),
+                            Expr::op(BinOp::Sar, 64, signed.clone(), shift),
                             Expr::bin(BinOp::And, value, below),
                         )
                     }
                 };
                 let carried = Expr::bin(
                     BinOp::And,
-                    Expr::truth(Cond::Lt, signed, Expr::number(0)),
-                    Expr::truth(Cond::Ne, lost, Expr::number(0)),
+                    Expr::holds(Cond::Lt, 64, signed, Expr::number(0)),
+                    Expr::holds(Cond::Ne, 64, lost, Expr::number(0)),
                 );
                 let held = self.hold_in(1, carried);
                 self.write(ra, result);
@@ -1120,7 +1120,7 @@ impl<'a> Lifter<'a> {
                 self.set_bit(1, Expr::number(0));
                 self.set_bit(
                     2,
-                    Expr::truth(Cond::Eq, Expr::reg(RESERVED, 64), Expr::number(0)),
+                    Expr::holds(Cond::Eq, 64, Expr::reg(RESERVED, 64), Expr::number(0)),
                 );
                 self.set_bit(3, Expr::reg(SO, 64));
             }
@@ -1222,7 +1222,7 @@ impl<'a> Lifter<'a> {
         ]
         .into_iter()
         .filter(|(bit, _)| instruction.rt() & bit != 0)
-        .map(|(_, cond)| Expr::truth(cond, a.clone(), b.clone()))
+        .map(|(_, cond)| Expr::holds(cond, self.width(), a.clone(), b.clone()))
         .collect();
         let Some(test) = tests
             .into_iter()
@@ -1230,7 +1230,11 @@ impl<'a> Lifter<'a> {
         else {
             return false;
         };
-        self.leave(pc, Some((Cond::Ne, test, Expr::number(0))), Stmt::trap())
+        self.leave(
+            pc,
+            Some((Cond::Ne, 64, test, Expr::number(0))),
+            Stmt::trap(),
+        )
     }
 
     /// What a sign extension or a count of zeros makes of `rs`.
@@ -1312,8 +1316,9 @@ impl<'a> Lifter<'a> {
             }
             Op::AddImmediateCarrying { record } => {
                 let a = self.operand(ra);
-                let carried = Expr::truth(
+                let carried = Expr::holds(
                     Cond::Hi,
+                    self.width(),
                     a.clone(),
                     Expr::number(!(simm as u64) & self.ones()),
                 );
@@ -1327,7 +1332,7 @@ impl<'a> Lifter<'a> {
             Op::SubtractFromImmediate => {
                 let a = self.operand(ra);
                 let b = Expr::number(simm as u64 & self.ones());
-                let carried = Expr::truth(Cond::Cs, b.clone(), a.clone());
+                let carried = Expr::holds(Cond::Cs, self.width(), b.clone(), a.clone());
                 let held = self.hold(carried);
                 self.write(rt, Expr::bin(BinOp::Sub, b, a));
                 self.assign(CA, held);
@@ -1351,7 +1356,8 @@ impl<'a> Lifter<'a> {
                     (true, true) => Expr::number(simm as u64 & self.ones()),
                     (true, false) => Expr::number(uimm),
                 };
-                self.compare(instruction.field_written(), a, b, signed);
+                let width = if words && !signed { 32 } else { self.width() };
+                self.compare(instruction.field_written(), width, a, b, signed);
             }
             Op::Unknown => {
                 self.out.stmts.push(super::undecodable(pc));
@@ -1420,9 +1426,9 @@ impl<'a> Lifter<'a> {
             Op::Modulo { double, signed } => {
                 let op = if signed { BinOp::ModS } else { BinOp::ModU };
                 let value = if double {
-                    Expr::bin(op, self.operand(ra), self.operand(rb))
+                    super::operation(op, 64, self.operand(ra), self.operand(rb))
                 } else {
-                    Expr::bin(op, Self::word(ra), Self::word(rb))
+                    super::operation(op, 32, Self::word(ra), Self::word(rb))
                 };
                 self.write(rt, value);
             }
@@ -1478,8 +1484,9 @@ impl<'a> Lifter<'a> {
                     None => Expr::number(0),
                     Some(_) => self.operand(ra),
                 };
-                let value = Expr::choice(
+                let value = Expr::select(
                     Cond::Ne,
+                    64,
                     self.bit(instruction.rc()),
                     Expr::number(0),
                     first,
@@ -1635,18 +1642,8 @@ impl Machine for Lifter<'_> {
     }
 
     fn branch_target(&self, instruction: &Instruction, pc: u64) -> Option<u64> {
-        if instruction.op == Op::Branch
-            && !instruction.record()
-            && let Some(target) = self.relocated(pc)
-        {
-            return Some(target);
-        }
-        let target = branch_target(instruction, pc, self.wide)?;
-        Some(if instruction.op == Op::Branch {
-            self.jump_target(target)
-        } else {
-            target
-        })
+        self.target_of(instruction, pc)
+            .filter(|_| !instruction.record())
     }
 
     fn step(&mut self, instruction: &Instruction, pc: u64) -> bool {

@@ -6,7 +6,7 @@ use vlk_types::types::Precision;
 
 /// `then` where `test` is not zero, else `els`.
 pub(super) fn choose(test: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(Cond::Ne, test, Expr::number(0), then, els)
+    Expr::select(Cond::Ne, 64, test, Expr::number(0), then, els)
 }
 
 /// The fraction bits of a precision, and the ones of its exponent.
@@ -96,8 +96,9 @@ pub(super) fn class(p: Precision, value: &Expr, bits: [u8; 10]) -> Expr {
     let exponent = field(fraction_bits, exponent_ones);
     let fraction = field(0, (1 << fraction_bits) - 1);
     let quiet = field(fraction_bits - 1, 1);
-    let is =
-        |field: &Expr, constant: u64| Expr::truth(Cond::Eq, field.clone(), Expr::number(constant));
+    let is = |field: &Expr, constant: u64| {
+        Expr::holds(Cond::Eq, 64, field.clone(), Expr::number(constant))
+    };
     let bit = |class: usize| Expr::number(1u64 << bits[class]);
     let signed = |negative: usize| choose(sign.clone(), bit(negative), bit(7 - negative));
     choose(

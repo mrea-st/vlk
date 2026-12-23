@@ -16,10 +16,8 @@ extern int grid[]; /* address: 0x180003000 */
 == 0x180001000 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x180001000 */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uint32_t i; /* [sp-1c] */
-
-    for (i = 0; i < n; i++) {
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
         dst[i] = src[i];
     }
 }
@@ -28,9 +26,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x180001050 */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    uint32_t i; /* [sp-14] */
-
-    for (i = 0; i < n; i++) {
+    for (uint32_t i = 0; i < n; i++) {
         dst[i] = value;
     }
 }
@@ -38,10 +34,10 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 == 0x1800010a0 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1800010a0 */
-uint32_t string_length(char *s) {
-    uint32_t i; /* [sp-c] */
+uint32_t string_length(const char *s) {
+    int32_t i;
 
-    for (i = 0; s[i] != 0; i++) {
+    for (i = 0; s[(uint32_t)i] != 0; i += 1U) {
     }
     return i;
 }
@@ -69,14 +65,14 @@ void grid_set(int row, int col, int value) {
 == 0x180001150 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x180001150 */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return ((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x180001180 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x180001180 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

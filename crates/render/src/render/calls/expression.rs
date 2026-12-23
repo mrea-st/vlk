@@ -1,7 +1,7 @@
 use super::arguments::{Argument, ParameterTypes, Parameters, arguments, declared_argument};
 use super::{
-    Call, Ctx, Expr, Stmt, StmtKind, called_slot, identity_output, pointer_function, pointer_type,
-    results, return_type,
+    Call, Ctx, Expr, Stmt, StmtKind, called_slot, pointer_function, pointer_type, results,
+    return_type, returns_used,
 };
 use vlk_ir::ir::Passed;
 use vlk_types::types::CType;
@@ -169,9 +169,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         };
         if let Some((_, arguments)) = super::composites::arguments(call, signature, &scalar, ctx) {
             ctx.taken.borrow_mut().insert(callee.clone());
-            let returns_used = call.call_outputs().iter().any(|output| {
-                ctx.call_outputs.used(call, output) && !identity_output(call, output, ctx)
-            });
+            let returns_used = returns_used(call, ctx);
             ctx.call_returns_used
                 .borrow_mut()
                 .entry(callee.clone())
@@ -187,10 +185,7 @@ fn typed_expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     }
     let unknown_arguments = args.is_none() && ctx.isa == vlk_base::target::Isa::I386;
     let callee = callee_expression(call, ctx);
-    let returns_used = call
-        .call_outputs()
-        .iter()
-        .any(|output| ctx.call_outputs.used(call, output) && !identity_output(call, output, ctx));
+    let returns_used = returns_used(call, ctx);
     let pointed = pointer_function(call, ctx);
     if !callee.contains(['(', ')', ' ', '*'])
         && !callee.starts_with("__builtin_")

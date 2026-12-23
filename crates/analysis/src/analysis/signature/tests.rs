@@ -1911,3 +1911,39 @@ fn a_case_no_table_shows_reads_no_argument() {
     assert_eq!(params(vec![(0, 8)]), [7, 6]);
     assert_eq!(params(vec![(0, 8), (1, 16)]), [7, 6, 2, 1, 8, 9]);
 }
+
+/// A function that aligns its stack saves the address of its first argument to find its
+/// frame again, and passes it to nobody.
+#[test]
+fn the_address_of_the_first_argument_alone_shows_it_where_a_call_gets_it() {
+    let esp = vlk_arch::arch::stack_pointer(Isa::I386);
+    let call = || Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            ..Call::new(vlk_types::types::CallKind::Invoke, Convention::Cdecl)
+        }),
+    };
+    let arguments = |stmts: Vec<Stmt>| {
+        let blocks = [Block { start: 0, stmts }];
+        super::stack_arguments(&blocks, &[], Isa::I386, Convention::Cdecl).offsets
+    };
+    let first = || stack_assign(1, stack_address(esp, 4));
+    let lower = |bytes: i64| stack_assign(esp, stack_address(esp, -bytes));
+    let kept = || Stmt::store(Expr::reg(esp, 32), Expr::reg(1, 32), 4);
+    let ret = || Stmt::ret(Expr::reg(0, 32));
+    assert_eq!(
+        arguments(vec![first(), lower(12), kept(), call(), ret()]),
+        [4]
+    );
+    let aligned = Expr::bin(BinOp::And, Expr::reg(esp, 32), Expr::number(0xffff_fff0));
+    let realigned = vec![
+        first(),
+        stack_assign(esp, aligned),
+        lower(4),
+        kept(),
+        call(),
+        ret(),
+    ];
+    assert!(arguments(realigned).is_empty());
+}

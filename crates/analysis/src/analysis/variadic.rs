@@ -555,6 +555,7 @@ impl Further {
 /// reads arguments on the stack.
 pub(crate) fn further_arguments(
     isa: vlk_base::target::Isa,
+    big_endian: bool,
     apple: Option<(usize, bool)>,
     convention: Convention,
     blocks: &[vlk_ir::ir::Block],
@@ -578,6 +579,7 @@ pub(crate) fn further_arguments(
         return Further::default();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
+    ir.big_endian = big_endian;
     ir.landing_pads = landing_pads.to_vec();
     crate::passes::va_list::keep(&mut ir);
     crate::passes::frame_slots::settle(&mut ir);

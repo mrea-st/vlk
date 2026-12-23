@@ -1,0 +1,50 @@
+# i386/l6_abi.O2.elf: elf i386 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401170 17 tail_target symtab,dwarf,unwind
+0x401190 36 tail_direct symtab,dwarf,unwind
+0x4011c0 19 tail_indirect symtab,dwarf,unwind
+0x4011e0 25 six_args symtab,dwarf,unwind
+0x401200 17 wide_add symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+int tail_target(int x);
+/* end vlk prelude */
+
+== 0x401170 tail_target
+-- decompile
+/* vlk pseudo-C: tail_target @ 0x401170 */
+int tail_target(int x) {
+    volatile uint32_t y; /* [sp-4] */
+
+    y = (uint32_t)x * 3;
+    int32_t v1 = y;
+    return y + 1;
+}
+
+== 0x401190 tail_direct
+-- decompile
+/* vlk pseudo-C: tail_direct @ 0x401190 */
+int tail_direct(int x) {
+    return tail_target((uint32_t)x + 2);
+}
+
+== 0x4011c0 tail_indirect
+-- decompile
+/* vlk pseudo-C: tail_indirect @ 0x4011c0 */
+int tail_indirect(int (*f)(int), int x) {
+    return f((uint32_t)x + 1);
+}
+
+== 0x4011e0 six_args
+-- decompile
+/* vlk pseudo-C: six_args @ 0x4011e0 */
+int six_args(int a, int b, int c, int d, int e, int f) {
+    return (uint32_t)b + a + c + d + e + f;
+}
+
+== 0x401200 wide_add
+-- decompile
+/* vlk pseudo-C: wide_add @ 0x401200 */
+unsigned long long wide_add(unsigned long long a, unsigned long long b) {
+    return b + a;
+}

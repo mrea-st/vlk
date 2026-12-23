@@ -10,26 +10,26 @@
 -- decompile
 /* vlk pseudo-C: sub_2011a0 @ 0x2011a0 */
 int32_t sub_2011a0(int32_t a0) {
-    if (a0 >= 0) {
-        if (a0 != 0) {
-            return 1;
-        }
-        return 0;
+    if (a0 < 0) {
+        return -1;
     }
-    return -1;
+    if (a0 != 0) {
+        return 1;
+    }
+    return 0;
 }
 
 == 0x2011e0 -
 -- decompile
 /* vlk pseudo-C: sub_2011e0 @ 0x2011e0 */
 int32_t sub_2011e0(int32_t a0, int32_t a1, int32_t a2) {
-    if (a0 >= a1) {
-        if (a0 <= a2) {
-            return a0;
-        }
-        return a2;
+    if (a0 < a1) {
+        return a1;
     }
-    return a1;
+    if (a0 <= a2) {
+        return a0;
+    }
+    return a2;
 }
 
 == 0x201230 -
@@ -37,7 +37,7 @@ int32_t sub_2011e0(int32_t a0, int32_t a1, int32_t a2) {
 /* vlk pseudo-C: sub_201230 @ 0x201230 */
 int32_t sub_201230(int32_t a0) {
     if (a0 <= 0) {
-        return (a0 < 0 ? 0xffffffff : 0);
+        return (a0 < 0 ? -1 : 0);
     }
     return 1;
 }

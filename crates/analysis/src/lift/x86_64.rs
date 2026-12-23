@@ -656,7 +656,15 @@ fn counted_branch(lifter: &mut Lifter, ins: &Instruction, target: u64) {
         .iter()
         .find_map(|used| gpr(used.register()).filter(|(index, _)| *index == RCX))
         .map_or(lifter.word_bits(), |(_, width)| width);
-    let branch = |cond| Stmt::brif(cond, Lifter::read_reg(RCX, width), Expr::number(0), target);
+    let branch = |cond| {
+        Stmt::branch_if(
+            cond,
+            width,
+            Lifter::read_reg(RCX, width),
+            Expr::number(0),
+            target,
+        )
+    };
     if ins.is_jcx_short() {
         lifter.out.stmts.push(branch(Cond::Eq));
         return;

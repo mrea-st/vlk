@@ -754,3 +754,22 @@ fn an_import_is_declared_with_the_float_that_c_would_pass_elsewhere() {
     );
     assert_eq!(types(FloatAbi::Double), None);
 }
+
+/// `runtime.vgetrandom1` calls the kernel's code with the arguments Go gave it, which on
+/// `AArch64` are where C takes them: its code never names them.
+#[test]
+fn go_s_assembly_hands_its_arguments_on_to_c() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe_arm64_1_27");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    let addr = program
+        .image()
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("runtime.vgetrandom1"))
+        .unwrap()
+        .addr;
+    let summary = crate::analysis::summary(&program, addr);
+    let arguments = summary.arguments.expect("known arguments");
+    assert_eq!(arguments.registers().collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+}

@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x100203e8 */
+extern volatile int sink; /* address: 0x100203e8 */
 /* end vlk prelude */
 
 == 0x1001016c sum_while
@@ -14,15 +14,12 @@ extern uint32_t sink; /* address: 0x100203e8 */
 /* vlk pseudo-C: sum_while @ 0x1001016c */
 /* ref: 0x100203e8 .bss */
 int sum_while(int n) {
-    uint32_t s; /* [sp-10] */
-    int i; /* [sp-14] */
-
-    s = 0;
-    for (i = 0; i < n; i++) {
-        s += i;
-        sink = s;
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        result += (uint32_t)i;
+        sink = result;
     }
-    return s;
+    return result;
 }
 -- references
 0x100203e8 .bss
@@ -32,17 +29,13 @@ int sum_while(int n) {
 /* vlk pseudo-C: count_down @ 0x1001020c */
 /* ref: 0x100203e8 .bss */
 int count_down(int n) {
-    int n_2; /* [sp-c] */
-    uint32_t c; /* [sp-10] */
-
-    n_2 = n;
-    c = 0;
+    int32_t result = 0;
     do {
-        c += 1;
-        n_2 -= 1;
-        sink = c;
-    } while (n_2 > 0);
-    return c;
+        result += 1U;
+        n -= 1U;
+        sink = result;
+    } while (n > 0);
+    return result;
 }
 -- references
 0x100203e8 .bss
@@ -52,17 +45,14 @@ int count_down(int n) {
 /* vlk pseudo-C: sum_skip_odd @ 0x1001029c */
 /* ref: 0x100203e8 .bss */
 int sum_skip_odd(int n) {
-    uint32_t s; /* [sp-10] */
-    int i; /* [sp-14] */
-
-    s = 0;
-    for (i = 0; i < n; i++) {
-        if ((*((uint8_t *)&i + 0x3) & 0x1) != 0) {
-            s += i;
-            sink = s;
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if ((i & 0x1) != 0) {
+            result += (uint32_t)i;
+            sink = result;
         }
     }
-    return s;
+    return result;
 }
 -- references
 0x100203e8 .bss
@@ -70,11 +60,9 @@ int sum_skip_odd(int n) {
 == 0x10010350 find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x10010350 */
-int find_first(int *p, int n, int v) {
-    int i; /* [sp-18] */
-
-    for (i = 0; i < n; i++) {
-        if (*(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff) == v) {
+int find_first(const int *p, int n, int v) {
+    for (int32_t i = 0; i < n; i++) {
+        if (p[i] == v) {
             return i;
         }
     }

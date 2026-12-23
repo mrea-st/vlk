@@ -6,6 +6,29 @@
 /* vlk prelude */
 #include <stdint.h>
 
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    struct stream *owner;
+    unsigned char *window;
+    unsigned long pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x66[0x2];
+    int valid;
+    uint8_t gap_0x6c[0x4];
+    long start;
+};
+struct stream {
+    const unsigned char *next;
+    unsigned int avail;
+    uint8_t gap_0xc[0x4];
+    struct state *state;
+    long total;
+};
+
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
 static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
@@ -20,60 +43,23 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-int state_fill();
-int state_step();
-void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
+int state_fill(struct state *s, int flush);
+int state_step(struct state *s, int flush);
+void state_tally(struct state *s, unsigned char symbol);
 /* end vlk prelude */
 
 == 0x2011c0 state_tally
 -- decompile
 /* vlk pseudo-C: state_tally @ 0x2011c0 */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
-struct state {
-    __attribute__((aligned(8))) struct stream *owner;
-    unsigned char *window;
-    unsigned long pending;
-    int level;
-    unsigned int lookahead;
-    unsigned int position;
-    struct counts tree[16];
-    unsigned short bits;
-    uint8_t gap_0x66[0x2];
-    int valid;
-    uint8_t gap_0x6c[0x4];
-    long start;
-};
 void state_tally(struct state *s, unsigned char symbol) {
-    uint8_t v1 = symbol & 0xf;
-    *(uint16_t *)((uint8_t *)s + v1 * 0x4 + 0x24) = *(uint16_t *)((uint8_t *)s + v1 * 0x4 + 0x24) + 1;
-    s->pending += 1;
+    uint16_t *t1 = (uint16_t *)((uint8_t *)s + (symbol & 0xf) * 0x4 + 0x24);
+    ++*t1;
+    ++s->pending;
 }
 
 == 0x2011d0 state_fill
 -- decompile
 /* vlk pseudo-C: state_fill @ 0x2011d0 */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
-struct stream {
-    __attribute__((aligned(8))) unsigned char *next;
-    unsigned int avail;
-    uint8_t gap_0xc[0x4];
-    struct state *state;
-    long total;
-};
-struct state {
-    __attribute__((aligned(8))) struct stream *owner;
-    unsigned char *window;
-    unsigned long pending;
-    int level;
-    unsigned int lookahead;
-    unsigned int position;
-    struct counts tree[16];
-    unsigned short bits;
-    uint8_t gap_0x66[0x2];
-    int valid;
-    uint8_t gap_0x6c[0x4];
-    long start;
-};
 int state_fill(struct state *s, int flush) {
     uint32_t v1 = s->lookahead;
     if (v1 > 3) {
@@ -81,8 +67,11 @@ int state_fill(struct state *s, int flush) {
     }
     struct stream *v2 = s->owner;
     int32_t v3 = v2->avail;
-    while (v3 != 0) {
-        uint8_t *v4 = v2->next;
+    while (v1 < 4) {
+        if (v3 == 0) {
+            return flush;
+        }
+        uint8_t *v4 = (uint8_t *)v2->next;
         v2->next = v4 + 0x1;
         s->window[v1 + s->position] = *v4;
         v2 = s->owner;
@@ -90,80 +79,37 @@ int state_fill(struct state *s, int flush) {
         v2->avail = v3;
         v1 = s->lookahead + 1;
         s->lookahead = v1;
-        if (v1 >= 4) {
-            return 0;
-        }
     }
-    return flush;
+    return 0;
 }
 
 == 0x201230 state_step
 -- decompile
 /* vlk pseudo-C: state_step @ 0x201230 */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
-struct state {
-    __attribute__((aligned(8))) struct stream *owner;
-    unsigned char *window;
-    unsigned long pending;
-    int level;
-    unsigned int lookahead;
-    unsigned int position;
-    struct counts tree[16];
-    unsigned short bits;
-    uint8_t gap_0x66[0x2];
-    int valid;
-    uint8_t gap_0x6c[0x4];
-    long start;
-};
 int state_step(struct state *s, int flush) {
-    if (state_fill(s, flush) == 0) {
-        if (s->lookahead == 0) {
-            return -1;
-        }
-        uint8_t v4 = s->window[s->position];
-        state_tally(s, v4);
-        uint64_t v7 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)s + 0x1c), 0x1ffffffff);
-        *(uint64_t *)((uint8_t *)s + 0x1c) = v7;
-        s->bits = (s->level & 0x1) + *(uint32_t *)((uint8_t *)s + 0x64) * 2;
-        if (s->start < 0) {
-            s->start = v7 >> 32;
-        }
-        return s->valid;
+    int32_t v2 = state_fill(s, flush);
+    if (v2 != 0 || s->lookahead == 0) {
+        return -1;
     }
-    return -1;
+    state_tally(s, s->window[s->position]);
+    uint64_t v4 = vlk_add_lanes32(*(uint64_t *)((uint8_t *)s + 0x1c), 0x1ffffffff);
+    *(uint64_t *)((uint8_t *)s + 0x1c) = v4;
+    s->bits = (s->level & 0x1) + *(uint32_t *)((uint8_t *)s + 0x64) * 2;
+    if (s->start < 0) {
+        s->start = v4 >> 32;
+    }
+    return s->valid;
 }
 
 == 0x2012a0 stream_run
 -- decompile
 /* vlk pseudo-C: stream_run @ 0x2012a0 */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
-struct stream {
-    __attribute__((aligned(8))) unsigned char *next;
-    unsigned int avail;
-    uint8_t gap_0xc[0x4];
-    struct state *state;
-    long total;
-};
-struct state {
-    __attribute__((aligned(8))) struct stream *owner;
-    unsigned char *window;
-    unsigned long pending;
-    int level;
-    unsigned int lookahead;
-    unsigned int position;
-    struct counts tree[16];
-    unsigned short bits;
-    uint8_t gap_0x66[0x2];
-    int valid;
-    uint8_t gap_0x6c[0x4];
-    long start;
-};
 int stream_run(struct stream *strm, int flush) {
     struct state *v1 = strm->state;
-    if (v1 != 0 && v1->owner == strm) {
-        int32_t v2 = state_step(v1, flush);
-        strm->total += v1->pending;
-        return v2;
+    if (v1 == 0 || v1->owner != strm) {
+        return -2;
     }
-    return -2;
+    int32_t v2 = state_step(v1, flush);
+    strm->total += v1->pending;
+    return v2;
 }

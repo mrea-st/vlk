@@ -7,158 +7,148 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x4]; uint32_t f_4; uint32_t f_8; };
+struct S1 { uint8_t gap_0x0[0x4]; int32_t f_4; int32_t f_8; };
 /* end vlk prelude */
 
 == 0x200fc count_bits
 -- decompile
 /* vlk pseudo-C: count_bits @ 0x200fc */
 int count_bits(unsigned int x) {
-    if (x != 0) {
-        uint32_t v1 = x;
-        int32_t v2 = 0;
-        while (true) {
-            uint8_t v4 = v1 >> 1;
-            v2 += (v1 & 0x1);
-            if (v1 >> 1 == 0) break;
-            uint8_t v9 = v1 >> 2;
-            v2 = (uint32_t)v2 + (v4 & 0x1);
-            if (v1 >> 2 == 0) {
-                return v2;
-            }
-            uint8_t v10 = v1 >> 3;
-            v2 = (uint32_t)v2 + (v9 & 0x1);
-            if (v1 >> 3 == 0) {
-                return v2;
-            }
-            int32_t v6 = v1 >> 4;
-            v1 >>= 4;
-            v2 = (uint32_t)v2 + (v10 & 0x1);
-            if (v6 == 0) {
-                return v2;
-            }
-        }
-        return v2;
+    if (x == 0) {
+        return 0;
     }
-    return 0;
+    uint32_t v1 = x;
+    int32_t v2 = 0;
+    while (v1 != 0) {
+        v2 += v1 & 0x1;
+        if (v1 >> 1 == 0) {
+            break;
+        }
+        v2 += v1 >> 1 & 0x1;
+        if (v1 >> 2 == 0) {
+            break;
+        }
+        uint8_t v4 = v1 >> 3;
+        v2 += v1 >> 2 & 0x1;
+        if (v1 >> 3 == 0) {
+            return v2;
+        }
+        v1 >>= 4;
+        v2 += (uint32_t)(v4 & 0x1);
+    }
+    return v2;
 }
 
 == 0x20138 sum_until
 -- decompile
 /* vlk pseudo-C: sum_until @ 0x20138 */
 int sum_until(int limit) {
-    if (limit >= 1) {
-        uint64_t v1 = ((uint64_t)(uint32_t)limit - 1) * ((uint32_t)limit - 2);
-        return ((v1 & 0xffffffff) >> 1 | (uint64_t)((v1 & 0x100000000) != 0) << 31) + ((uint64_t)limit << 1) - 1;
+    if (limit < 1) {
+        return 0;
     }
-    return 0;
+    uint64_t v1 = ((uint64_t)(uint32_t)limit - 1) * ((uint32_t)limit - 2);
+    return ((v1 & 0xffffffff) >> 1 | (uint64_t)((v1 & 0x100000000) != 0) << 31) + ((uint64_t)limit << 1) - 1;
 }
 
 == 0x2015c sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x2015c */
-int sum_till_neg(int *p, int n) {
-    uintptr_t v4;
-
-    if (n >= 1) {
-        int32_t v2 = (uintptr_t)p;
-        uint32_t v3 = -(uint32_t)n;
-        v4 = (uintptr_t)(p + 0x3);
-        uint32_t v5 = (uint32_t)n - 1;
-        int32_t v6 = 0;
-        uint32_t v7 = 0;
-        while (true) {
-            int32_t v11 = *(uint32_t *)((v4 - 12) & 0xffffffff);
-            if (v11 <= -1) break;
-            v6 = (uint32_t)v6 + v11;
-            if (v5 == v7) {
-                return v6;
-            }
-            struct S1 *v8 = (struct S1 *)(uintptr_t)(v2 + (v7 << 2));
-            int32_t v9 = v8->f_4;
-            if (v9 < 0) {
-                return v6;
-            }
-            uint32_t v10 = v3 + v7;
-            v6 = (uint32_t)v6 + v9;
-            if (v10 == 0xfffffffe) {
-                return v6;
-            }
-            int32_t v14 = v8->f_8;
-            if (v14 < 0) {
-                return v6;
-            }
-            v6 = (uint32_t)v6 + v14;
-            if (v10 == 0xfffffffd) {
-                return v6;
-            }
-            int32_t v15 = *(uint32_t *)(uintptr_t)(uint32_t)v4;
-            v4 = (uint64_t)(uint32_t)v4 + 16;
-            if (v15 < 0) {
-                return v6;
-            }
-            v7 += 4;
-            v6 = (uint32_t)v6 + v15;
-            if (n == v7) {
-                return v6;
-            }
-        }
-        return v6;
+int sum_till_neg(const int *p, int n) {
+    if (n < 1) {
+        return 0;
     }
-    return 0;
+    uintptr_t v2 = (uintptr_t)p;
+    uint32_t v3 = -(uint32_t)n;
+    uintptr_t v4 = (uintptr_t)(p + 0x3);
+    uint32_t v5 = (uint32_t)n - 1;
+    int32_t v6 = 0;
+    uint32_t v7 = 0;
+    while (true) {
+        int32_t v11 = *(uint32_t *)(v4 - 0xc);
+        if (v11 <= -1) break;
+        v6 += (uint32_t)v11;
+        if (v5 == v7) {
+            break;
+        }
+        struct S1 *v8 = (struct S1 *)(v2 + ((uint64_t)(int32_t)v7 << 2));
+        int32_t v9 = v8->f_4;
+        if (v9 < 0) {
+            break;
+        }
+        uint32_t v10 = v3 + v7;
+        v6 += (uint32_t)v9;
+        if (v10 == 0xfffffffe) {
+            break;
+        }
+        int32_t v14 = v8->f_8;
+        if (v14 < 0) {
+            break;
+        }
+        v6 += (uint32_t)v14;
+        if (v10 == 0xfffffffd) {
+            break;
+        }
+        int32_t v15 = *(uint32_t *)v4;
+        v4 += 16;
+        if (v15 < 0) {
+            break;
+        }
+        v7 += 4;
+        v6 += (uint32_t)v15;
+        if (n == v7) {
+            return v6;
+        }
+    }
+    return v6;
 }
 
 == 0x201c8 sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x201c8 */
-int sum_until_zero(int *p, int n) {
-    uintptr_t v3;
-
-    if (n >= 1) {
-        int32_t v1 = (uintptr_t)p;
-        uint32_t v2 = -(uint32_t)n;
-        v3 = (uintptr_t)(p + 0x3);
-        uint32_t v4 = (uint32_t)n - 1;
-        int32_t v5 = 0;
-        uint32_t v6 = 0;
-        while (true) {
-            int32_t v7 = *(uint32_t *)((v3 - 12) & 0xffffffff);
-            if (v7 == 0) break;
-            v5 += (v7 & (v7 >> 31 ^ 0xffffffff));
-            if (v4 == v6) {
-                return v5;
-            }
-            struct S1 *v9 = (struct S1 *)(uintptr_t)(v1 + (v6 << 2));
-            int32_t v10 = v9->f_4;
-            if (v10 == 0) {
-                break;
-            }
-            uint32_t v11 = v10 & (v10 >> 31 ^ 0xffffffff);
-            int32_t v14 = v2 + v6;
-            v5 += v11;
-            if (v14 == 0xfffffffe) {
-                return v5;
-            }
-            int32_t v15 = v9->f_8;
-            if (v15 == 0) {
-                break;
-            }
-            v5 += (v15 & (v15 >> 31 ^ 0xffffffff));
-            if (v14 == 0xfffffffd) {
-                break;
-            }
-            int32_t v16 = *(uint32_t *)(uintptr_t)(uint32_t)v3;
-            v3 = (uint64_t)(uint32_t)v3 + 16;
-            if (v16 == 0) {
-                return v5;
-            }
-            v6 += 4;
-            v5 += (v16 & (v16 >> 31 ^ 0xffffffff));
-            if (n == v6) {
-                return v5;
-            }
-        }
-        return v5;
+int sum_until_zero(const int *p, int n) {
+    if (n < 1) {
+        return 0;
     }
-    return 0;
+    uintptr_t v1 = (uintptr_t)p;
+    uint32_t v2 = -(uint32_t)n;
+    uintptr_t v3 = (uintptr_t)(p + 0x3);
+    uint32_t v4 = (uint32_t)n - 1;
+    int32_t v5 = 0;
+    uint32_t v6 = 0;
+    while (n != v6) {
+        int32_t v7 = *(uint32_t *)(v3 - 0xc);
+        if (v7 == 0) {
+            break;
+        }
+        v5 += v7 & (v7 >> 31 ^ 0xffffffff);
+        if (v4 == v6) {
+            break;
+        }
+        struct S1 *v9 = (struct S1 *)(v1 + ((uint64_t)(int32_t)v6 << 2));
+        int32_t v10 = v9->f_4;
+        if (v10 == 0) {
+            break;
+        }
+        uint32_t v12 = v2 + v6;
+        v5 += v10 & (v10 >> 31 ^ 0xffffffff);
+        if (v12 == 0xfffffffe) {
+            break;
+        }
+        int32_t v14 = v9->f_8;
+        if (v14 == 0) {
+            break;
+        }
+        v5 += v14 & (v14 >> 31 ^ 0xffffffff);
+        if (v12 == 0xfffffffd) {
+            break;
+        }
+        int32_t v15 = *(uint32_t *)v3;
+        v3 += 16;
+        if (v15 == 0) {
+            return v5;
+        }
+        v6 += 4;
+        v5 += v15 & (v15 >> 31 ^ 0xffffffff);
+    }
+    return v5;
 }

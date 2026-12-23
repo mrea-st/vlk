@@ -22,22 +22,22 @@
 
 extern uint32_t g_20250c; /* address: 0x20250c */
 
-void sub_2013e0();
-void sub_2013f0();
-void sub_201400();
-void sub_201410();
-void sub_201420();
-void sub_201430();
-void sub_201440();
-void sub_201450();
-void sub_201460();
-void sub_201470();
-void sub_201480();
-void sub_201490();
-void sub_2014a0();
-void sub_2014b0();
-void sub_2014c0();
-void sub_2014d0();
+void sub_2013e0(void);
+void sub_2013f0(void);
+void sub_201400(void);
+void sub_201410(void);
+void sub_201420(void);
+void sub_201430(void);
+void sub_201440(void);
+void sub_201450(void);
+void sub_201460(void);
+void sub_201470(void);
+void sub_201480(void);
+void sub_201490(void);
+void sub_2014a0(void);
+void sub_2014b0(void);
+void sub_2014c0(void);
+void sub_2014d0(void);
 /* end vlk prelude */
 
 == 0x201330 -
@@ -47,63 +47,59 @@ void sub_2014d0();
 /* ref: 0x20250c .bss */
 int32_t sub_201330(int32_t a0) {
     uint32_t v1 = (uint32_t)a0 - 10;
-    if (v1 <= 15) {
-        switch (v1 + 10) {
-        case 10:
-            sub_2013e0();
-            return g_20250c;
-        case 11:
-            sub_2013f0();
-            return g_20250c;
-        case 12:
-            sub_201400();
-            return g_20250c;
-        case 13:
-            sub_201410();
-            return g_20250c;
-        case 14:
-            sub_201420();
-            return g_20250c;
-        case 15:
-            sub_201430();
-            return g_20250c;
-        case 16:
-            sub_201440();
-            return g_20250c;
-        case 17:
-            sub_201450();
-            return g_20250c;
-        case 18:
-            sub_201460();
-            return g_20250c;
-        case 19:
-            sub_201470();
-            return g_20250c;
-        case 20:
-            sub_201480();
-            return g_20250c;
-        case 21:
-            sub_201490();
-            return g_20250c;
-        case 22:
-            sub_2014a0();
-            return g_20250c;
-        case 23:
-            sub_2014b0();
-            return g_20250c;
-        case 24:
-            sub_2014c0();
-            return g_20250c;
-        case 25:
-            sub_2014d0();
-            return g_20250c;
-        default:
-            break;
-        }
+    switch (v1 + 10) {
+    case 10:
+        sub_2013e0();
+        break;
+    case 11:
+        sub_2013f0();
+        break;
+    case 12:
+        sub_201400();
+        break;
+    case 13:
+        sub_201410();
+        break;
+    case 14:
+        sub_201420();
+        break;
+    case 15:
+        sub_201430();
+        break;
+    case 16:
+        sub_201440();
+        break;
+    case 17:
+        sub_201450();
+        break;
+    case 18:
+        sub_201460();
+        break;
+    case 19:
+        sub_201470();
+        break;
+    case 20:
+        sub_201480();
+        break;
+    case 21:
+        sub_201490();
+        break;
+    case 22:
+        sub_2014a0();
+        break;
+    case 23:
+        sub_2014b0();
+        break;
+    case 24:
+        sub_2014c0();
+        break;
+    case 25:
+        sub_2014d0();
+        break;
+    default:
         g_20250c = 0;
         return g_20250c;
     }
-    g_20250c = 0;
     return g_20250c;
 }
 -- references
@@ -125,7 +121,7 @@ void sub_2013e0(void) {
 /* vlk pseudo-C: sub_2013f0 @ 0x2013f0 */
 /* ref: 0x20250c .bss */
 void sub_2013f0(void) {
-    g_20250c ^= 18;
+    g_20250c ^= 0x12;
 }
 -- references
 0x20250c .bss
@@ -135,7 +131,7 @@ void sub_2013f0(void) {
 /* vlk pseudo-C: sub_201400 @ 0x201400 */
 /* ref: 0x20250c .bss */
 void sub_201400(void) {
-    g_20250c += -25;
+    g_20250c -= 25;
 }
 -- references
 0x20250c .bss
@@ -145,7 +141,7 @@ void sub_201400(void) {
 /* vlk pseudo-C: sub_201410 @ 0x201410 */
 /* ref: 0x20250c .bss */
 void sub_201410(void) {
-    g_20250c |= 32;
+    g_20250c |= 0x20;
 }
 -- references
 0x20250c .bss
@@ -165,7 +161,7 @@ void sub_201420(void) {
 /* vlk pseudo-C: sub_201430 @ 0x201430 */
 /* ref: 0x20250c .bss */
 void sub_201430(void) {
-    g_20250c ^= 46;
+    g_20250c ^= 0x2e;
 }
 -- references
 0x20250c .bss
@@ -175,7 +171,7 @@ void sub_201430(void) {
 /* vlk pseudo-C: sub_201440 @ 0x201440 */
 /* ref: 0x20250c .bss */
 void sub_201440(void) {
-    g_20250c += -53;
+    g_20250c -= 53;
 }
 -- references
 0x20250c .bss
@@ -185,7 +181,7 @@ void sub_201440(void) {
 /* vlk pseudo-C: sub_201450 @ 0x201450 */
 /* ref: 0x20250c .bss */
 void sub_201450(void) {
-    g_20250c |= 60;
+    g_20250c |= 0x3c;
 }
 -- references
 0x20250c .bss
@@ -205,7 +201,7 @@ void sub_201460(void) {
 /* vlk pseudo-C: sub_201470 @ 0x201470 */
 /* ref: 0x20250c .bss */
 void sub_201470(void) {
-    g_20250c ^= 74;
+    g_20250c ^= 0x4a;
 }
 -- references
 0x20250c .bss
@@ -215,7 +211,7 @@ void sub_201470(void) {
 /* vlk pseudo-C: sub_201480 @ 0x201480 */
 /* ref: 0x20250c .bss */
 void sub_201480(void) {
-    g_20250c += -81;
+    g_20250c -= 81;
 }
 -- references
 0x20250c .bss
@@ -225,7 +221,7 @@ void sub_201480(void) {
 /* vlk pseudo-C: sub_201490 @ 0x201490 */
 /* ref: 0x20250c .bss */
 void sub_201490(void) {
-    g_20250c |= 88;
+    g_20250c |= 0x58;
 }
 -- references
 0x20250c .bss
@@ -245,7 +241,7 @@ void sub_2014a0(void) {
 /* vlk pseudo-C: sub_2014b0 @ 0x2014b0 */
 /* ref: 0x20250c .bss */
 void sub_2014b0(void) {
-    g_20250c ^= 102;
+    g_20250c ^= 0x66;
 }
 -- references
 0x20250c .bss
@@ -255,7 +251,7 @@ void sub_2014b0(void) {
 /* vlk pseudo-C: sub_2014c0 @ 0x2014c0 */
 /* ref: 0x20250c .bss */
 void sub_2014c0(void) {
-    g_20250c += -109;
+    g_20250c -= 109;
 }
 -- references
 0x20250c .bss
@@ -265,7 +261,7 @@ void sub_2014c0(void) {
 /* vlk pseudo-C: sub_2014d0 @ 0x2014d0 */
 /* ref: 0x20250c .bss */
 void sub_2014d0(void) {
-    g_20250c |= 116;
+    g_20250c |= 0x74;
 }
 -- references
 0x20250c .bss
@@ -273,7 +269,7 @@ void sub_2014d0(void) {
 == 0x2014e0 -
 -- decompile
 /* vlk pseudo-C: sub_2014e0 @ 0x2014e0 */
-uint32_t sub_2014e0(int32_t a0) {
+int32_t sub_2014e0(int32_t a0) {
     switch (a0) {
     case 1:
         return 100;
@@ -282,6 +278,6 @@ uint32_t sub_2014e0(int32_t a0) {
     case 300:
         return 300;
     default:
-        return 0xffffffff;
+        return -1;
     }
 }

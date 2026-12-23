@@ -17,14 +17,15 @@ extern uint32_t grid[]; /* address: 0x122b8 */
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x1124c */
 int64_t copy_bytes(uint8_t *a0, uint8_t *a1, uint64_t a2) {
-    if (a2 != 0) {
-        uint8_t *v1 = a0 + a2;
-        do {
-            *a0 = *a1;
-            ++a0;
-            ++a1;
-        } while (a0 != v1);
+    if (a2 == 0) {
+        return (uintptr_t)a0;
     }
+    uint8_t *v1 = a0 + a2;
+    do {
+        *a0 = *a1;
+        ++a0;
+        ++a1;
+    } while (a0 != v1);
     return (uintptr_t)a0;
 }
 
@@ -42,7 +43,7 @@ int64_t fill_bytes(int64_t a0, int64_t a1, int64_t a2) {
 == 0x1126a string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1126a */
-int32_t string_length(void) {
+void string_length(void) {
     for (;;) {
     }
 }
@@ -61,10 +62,10 @@ int32_t grid_get(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: grid_set @ 0x11286 */
 /* ref: 0x122b8 .bss */
-int32_t grid_set(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t *v5 = (uint32_t *)(uintptr_t)(((a0 & 0x3) << 5) + 0x122b8 + ((a1 & 0x7) << 2));
-    *v5 = a2;
-    return (uintptr_t)v5;
+int64_t grid_set(int32_t a0, int32_t a1, int32_t a2) {
+    uint32_t *v1 = (uint32_t *)(((a0 & 0x3) << 5) + (uintptr_t)&grid + ((a1 & 0x7) << 2));
+    *v1 = a2;
+    return (uintptr_t)v1;
 }
 -- references
 0x122b8 .bss

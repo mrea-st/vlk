@@ -1,0 +1,38 @@
+# i386/struct_arrays.O0.elf: elf i386 no entry, 3 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401130 37 item_weight symtab,dwarf,unwind
+0x401160 46 cell_set symtab,dwarf,unwind
+0x401190 84 item_last_key symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct cell;
+struct item;
+/* end vlk prelude */
+
+== 0x401130 item_weight
+-- decompile
+/* vlk pseudo-C: item_weight @ 0x401130 */
+int item_weight(struct item *items, int i) {
+    return *(int16_t *)((uint8_t *)items + (int64_t)i * 0xc + 0x8) * *(uint32_t *)((uint8_t *)items + (int64_t)i * 0xc + 0x4);
+}
+
+== 0x401160 cell_set
+-- decompile
+/* vlk pseudo-C: cell_set @ 0x401160 */
+void cell_set(struct cell *cells, int32_t i, int v) {
+    *(uint32_t *)((uint8_t *)cells + (int64_t)i * 0xc) = v;
+    *(uint32_t *)((uint8_t *)cells + (int64_t)i * 0xc + 0x8) = (uint32_t)v + 1;
+}
+
+== 0x401190 item_last_key
+-- decompile
+/* vlk pseudo-C: item_last_key @ 0x401190 */
+int32_t item_last_key(struct item *items, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if (*(int32_t *)((uint8_t *)items + (int64_t)i * 0xc + 0x4) > 0) {
+            result = *(uint32_t *)((uint8_t *)items + (int64_t)i * 0xc);
+        }
+    }
+    return result;
+}

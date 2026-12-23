@@ -9,7 +9,7 @@
 
 extern uint32_t address_effect_value; /* address: 0x121c4 */
 
-uint64_t address_effect();
+void address_effect(int32_t a0);
 /* end vlk prelude */
 
 == 0x1117c address_effect
@@ -32,24 +32,25 @@ int32_t address_add(uint32_t a0) {
 == 0x1118a address_store
 -- decompile
 /* vlk pseudo-C: address_store @ 0x1118a */
-int32_t address_store(int32_t a0, uint32_t a1) {
+int32_t address_store(uint32_t *a0, uint32_t a1) {
     int32_t v1 = a1 + 3;
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = v1;
+    *a0 = v1;
     return v1;
 }
 
 == 0x11194 address_branch
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x11194 */
-int32_t address_branch(int32_t a0, uint32_t a1) {
+int32_t address_branch(uint32_t *a0, uint32_t a1) {
     uint32_t v2;
 
+    uintptr_t v1 = (uintptr_t)a0;
     if ((a1 & 0x1) == 0) {
         v2 = a1 ^ 0x55;
     } else {
         v2 = a1 + 3;
     }
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = v2;
+    *(uint32_t *)v1 = v2;
     return v2 + 7;
 }
 

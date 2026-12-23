@@ -13,7 +13,7 @@
 int count_bits(unsigned int x) {
     int32_t result = 0;
     while (x != 0) {
-        result += (x & 0x1);
+        result += x & 0x1;
         x >>= 1;
     }
     return result;
@@ -24,8 +24,8 @@ int count_bits(unsigned int x) {
 /* vlk pseudo-C: sum_until @ 0x201d4 */
 int sum_until(int limit) {
     int32_t result = 0;
-    for (int32_t i = 1; ((limit < i) ^ 0x1) != 0; i = (uint32_t)i + 1) {
-        result = (uint32_t)result + i;
+    for (int32_t i = 1; ((limit < i) ^ 0x1) != 0; i += 1U) {
+        result += (uint32_t)i;
     }
     return result;
 }
@@ -33,17 +33,14 @@ int sum_until(int limit) {
 == 0x2025c sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x2025c */
-int sum_till_neg(int *p, int n) {
-    uint32_t result; /* [sp-14] */
-    int32_t i; /* [sp-18] */
-
-    result = 0;
-    for (i = 0; i < n; i++) {
-        int32_t v1 = *(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff);
+int sum_till_neg(const int *p, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        int32_t v1 = p[i];
         if (v1 < 0) {
-            return result;
+            break;
         }
-        result += v1;
+        result += (uint32_t)v1;
     }
     return result;
 }
@@ -51,18 +48,11 @@ int sum_till_neg(int *p, int n) {
 == 0x20320 sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x20320 */
-int sum_until_zero(int *p, int n) {
-    uint32_t result; /* [sp-14] */
-    int32_t i; /* [sp-18] */
-
-    result = 0;
-    for (i = 0; i < n; i++) {
-        if (*(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff) == 0) {
-            return result;
-        }
-        if (*(int32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff) < 0) {
-        } else {
-            result += *(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff);
+int sum_until_zero(const int *p, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n && p[i] != 0; i += 1U) {
+        if (p[i] >= 0) {
+            result += (uint32_t)p[i];
         }
     }
     return result;

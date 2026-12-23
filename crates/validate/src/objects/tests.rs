@@ -2,13 +2,12 @@ use super::*;
 use vlk_analysis::passes::frame_objects::{ArgumentReach, FrameObjects};
 use vlk_base::target::Isa;
 use vlk_ir::ir::BinOp;
-use vlk_smt::smt::raw_bin;
 use vlk_types::types::Convention;
 
 const SP: u16 = vlk_arch::arch::x86::RSP;
 
 fn frame(offset: i64) -> Expr {
-    raw_bin(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
+    Expr::unfolded(BinOp::Add, Expr::reg(SP, 64), Expr::number(offset as u64))
 }
 
 fn store(offset: i64, width: u8) -> Stmt {
@@ -119,7 +118,7 @@ fn through_a_slot(addresses: &[i64]) -> Vec<Stmt> {
         },
     ));
     stmts.push(Stmt::store(
-        raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::number(8)),
+        Expr::unfolded(BinOp::Add, Expr::reg(1, 64), Expr::number(8)),
         Expr::number(0),
         8,
     ));
@@ -153,7 +152,11 @@ fn what_the_check_cannot_place_does_not_hold() {
     };
     assert_eq!(checked(vec![through(loaded.clone())]), Outcome::Holds);
     for stmts in [
-        vec![through(raw_bin(BinOp::Add, frame(-32), Expr::reg(1, 64)))],
+        vec![through(Expr::unfolded(
+            BinOp::Add,
+            frame(-32),
+            Expr::reg(1, 64),
+        ))],
         vec![kept_outside.clone()],
         vec![kept_outside, through(loaded)],
         vec![call(vec![frame(-32)])],

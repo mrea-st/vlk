@@ -22,11 +22,11 @@ static inline int32_t vlk_int32_from_double_or_max(double x) {
 == 0x20210 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20210 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    double *v1 = values + n;
+    const double *v1 = values + n;
     double v2 = 0.0;
     do {
         double v3 = *values;
@@ -54,7 +54,8 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x20270 */
 double widen(float x) {
-    return x + (double)x;
+    double v1 = x;
+    return v1 + v1;
 }
 
 == 0x20280 compare_doubles

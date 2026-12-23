@@ -41,17 +41,17 @@ fn repeated_value_expansion_stops_before_exhausting_memory() {
 
 #[test]
 fn affine_states_and_unsigned_byte_classes_have_symbolic_proofs() {
-    use vlk_smt::smt::{Proofs, raw_bin};
+    use vlk_smt::smt::Proofs;
 
     assert!(Proofs::available(), "string effect proofs require z3");
     let mut proofs = Proofs::default();
     for offset in [0, 1, u64::MAX, 1 << 63] {
-        let value = raw_bin(
+        let value = Expr::unfolded(
             BinOp::Sub,
-            raw_bin(
+            Expr::unfolded(
                 BinOp::Add,
                 Expr::reg(0, 64),
-                raw_bin(BinOp::Add, Expr::reg(1, 64), Expr::number(offset)),
+                Expr::unfolded(BinOp::Add, Expr::reg(1, 64), Expr::number(offset)),
             ),
             Expr::reg(0, 64),
         );

@@ -133,6 +133,7 @@ sha2.workspace = true
 
 [dev-dependencies]
 flate2.workspace = true
+vlk-ir = { path = "crates/ir", features = ["testing"] }
 gimli.workspace = true
 rustc-demangle.workspace = true
 

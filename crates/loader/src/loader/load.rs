@@ -190,7 +190,8 @@ pub fn load_input(
         mut relocations,
         relocation_symbols,
         outside: outside_symbols,
-    } = branch_relocations(&file, &bases, bytes, &mut sections);
+        unplaced,
+    } = branch_relocations(&file, &bases, bytes, &mut unresolved, &mut sections);
     let decoder = scan(isa_of(file.architecture())).and_then(Scan::decoder);
     let stubs = plt::stubs(&file, decoder);
     let local_stubs = plt::local_stubs(&file, &stubs);
@@ -212,6 +213,31 @@ pub fn load_input(
     for (place, name) in &externals.named {
         data_symbols.entry(*place).or_insert_with(|| name.clone());
         data_sizes.entry(*place).or_insert(externals.extent());
+    }
+
+    let end = sections
+        .iter()
+        .map(|section| section.vaddr.saturating_add(section.size));
+    if let Some(start) = end
+        .max()
+        .and_then(|end| end.checked_next_multiple_of(0x1000))
+        && !unplaced.is_empty()
+    {
+        let size = unplaced.len() as u64 * 16;
+        for (place, (name, fields)) in (start..).step_by(16).zip(unplaced) {
+            relocations.extend(fields.into_iter().map(|field| (field, place)));
+            data_symbols.insert(place, name);
+        }
+        sections.push(Section {
+            name: ".unresolved".to_owned(),
+            vaddr: start,
+            size,
+            file_offset: None,
+            file_size: 0,
+            executable: false,
+            loaded: true,
+            read_only: false,
+        });
     }
 
     let arm = isa_of(file.architecture()) == Isa::Arm32;
@@ -691,14 +717,18 @@ struct BranchRelocations {
     relocations: BTreeMap<u64, u64>,
     relocation_symbols: BTreeMap<u64, String>,
     outside: Vec<(String, u64)>,
+    /// The fields that no address could be put into, by what stands for it.
+    unplaced: BTreeMap<String, Vec<u64>>,
 }
 
 /// The branches a relocatable object leaves to its relocations, and the places given
-/// to symbols it does not define, held in a `.plt` section added to `sections`.
+/// to symbols it does not define, held in a `.plt` section added to `sections`. The
+/// branches no target is known for join `unresolved`, and go to a place that is named so.
 fn branch_relocations(
     file: &ObjFile,
     bases: &FxHashMap<object::SectionIndex, u64>,
     bytes: &[u8],
+    unresolved: &mut BTreeMap<u64, String>,
     sections: &mut Vec<Section>,
 ) -> BranchRelocations {
     let isa = isa_of(file.architecture());
@@ -711,6 +741,8 @@ fn branch_relocations(
     // program does: the place of each, by name.
     let outside_base = relocate::end_of_sections(file, bases, 0x1000);
     let mut outside: Vec<(String, u64)> = Vec::new();
+    let mut unplaced: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut typed = std::collections::BTreeSet::new();
     let mut places: FxHashMap<String, u64> = FxHashMap::default();
     let mut place_of = |name: String| {
         let base = outside_base?;
@@ -741,15 +773,18 @@ fn branch_relocations(
                 relocation_symbols.entry(field).or_insert(name);
             }
             let typed_branch = has_branch_type(isa, file, &relocation);
+            if typed_branch {
+                typed.insert(field);
+            }
             if matches!(isa, Isa::RiscV32 | Isa::RiscV64) && !typed_branch {
                 continue;
             }
-            if !typed_branch && !relocate::from_place(&relocation) {
+            if !typed_branch && !relocate::from_place(file.architecture(), &relocation) {
                 continue;
             }
             // Whether the relocation is of a call or a jump: on x86 the
             // opcode before the field says so.
-            let imported = relocate::placed_at_load(&symbol);
+            let imported = relocate::placed_at_load(file, &symbol);
             if imported && !typed_branch && !x86 {
                 continue;
             }
@@ -764,8 +799,8 @@ fn branch_relocations(
             let place = section
                 .file_range()
                 .and_then(|(start, _)| usize::try_from(start.checked_add(offset)?).ok());
-            let added =
-                place.and_then(|place| relocate::branch_addend(file, &relocation, bytes, place));
+            let added = place
+                .and_then(|place| relocate::branch_addend(file, &relocation, bytes, place, field));
             let target = match added {
                 Some(0) if imported => symbol_name(&symbol).and_then(&mut place_of),
                 Some(added) if !imported => Some(physical(
@@ -776,6 +811,23 @@ fn branch_relocations(
             };
             if let Some(target) = target {
                 relocations.insert(address, target);
+            } else if typed_branch || x86 {
+                unresolved.insert(field, relocate::described(file, &relocation));
+            }
+        }
+        for (&field, _) in unresolved.range(base..base.saturating_add(section.size())) {
+            let branch = x86
+                .then(|| relocate::x86_branch_address(&section, base, field - base, bytes))
+                .flatten();
+            let name = relocation_symbols.get(&field);
+            let name = name.map_or("target", |name| name.trim_start_matches('_'));
+            let name = format!("unresolved_{name}");
+            if branch.is_none() && !typed.contains(&field) {
+                if outside_base.is_some() {
+                    unplaced.entry(name).or_default().push(field);
+                }
+            } else if let Some(place) = place_of(name) {
+                relocations.entry(branch.unwrap_or(field)).or_insert(place);
             }
         }
     }
@@ -797,6 +849,7 @@ fn branch_relocations(
         relocations,
         relocation_symbols,
         outside,
+        unplaced,
     }
 }
 
@@ -827,7 +880,10 @@ fn externals(
             end.checked_add(0x4000).map(|start| (start, Some(0x3ff0)))
         }
         _ => {
-            let undefined = file.symbols().filter(relocate::placed_at_load).count() as u64;
+            let undefined = file
+                .symbols()
+                .filter(|symbol| relocate::placed_at_load(file, symbol))
+                .count() as u64;
             relocate::end_of_sections(file, bases, 0x1000)
                 .and_then(|end| end.checked_add((undefined * 16).next_multiple_of(0x1000)))
                 .map(|start| (start, None))
@@ -871,7 +927,7 @@ fn branch_or_table(
         return true;
     }
     if matches!(isa, Isa::I386 | Isa::X86_64) {
-        return relocate::from_place(relocation)
+        return relocate::from_place(file.architecture(), relocation)
             && relocate::x86_branch_address(section, 0, offset, bytes).is_some();
     }
     let object::RelocationFlags::Elf { r_type } = relocation.flags() else {
@@ -882,17 +938,17 @@ fn branch_or_table(
             .map(|shift| object::elf::RelocationType(r_type.0 >> shift & 0xff))
             .iter()
             .any(|kind| {
-                matches!(
-                    *kind,
-                    object::elf::R_MIPS_26
-                        | object::elf::R_MIPS_PC16
-                        | object::elf::R_MIPS_JALR
-                        | object::elf::R_MIPS_CALL16
-                        | object::elf::R_MIPS_GOT16
-                        | object::elf::R_MIPS_GOT_DISP
-                        | object::elf::R_MIPS_GOT_PAGE
-                        | object::elf::R_MIPS_GOT_OFST
-                )
+                relocate::mips_branch(*kind)
+                    || matches!(
+                        *kind,
+                        object::elf::R_MIPS_26
+                            | object::elf::R_MIPS_JALR
+                            | object::elf::R_MIPS_CALL16
+                            | object::elf::R_MIPS_GOT16
+                            | object::elf::R_MIPS_GOT_DISP
+                            | object::elf::R_MIPS_GOT_PAGE
+                            | object::elf::R_MIPS_GOT_OFST
+                    )
             }),
         _ => false,
     }
@@ -922,15 +978,21 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
         ),
         Isa::AArch64 => matches!(
             r_type,
-            object::elf::R_AARCH64_CALL26 | object::elf::R_AARCH64_JUMP26
+            object::elf::R_AARCH64_CALL26
+                | object::elf::R_AARCH64_JUMP26
+                | object::elf::R_AARCH64_CONDBR19
+                | object::elf::R_AARCH64_TSTBR14
         ),
         Isa::RiscV32 | Isa::RiscV64 => match r_type {
-            object::elf::R_RISCV_JAL | object::elf::R_RISCV_RVC_JUMP => true,
+            object::elf::R_RISCV_JAL
+            | object::elf::R_RISCV_RVC_JUMP
+            | object::elf::R_RISCV_BRANCH
+            | object::elf::R_RISCV_RVC_BRANCH => true,
             // A RISC-V call is two instructions with one relocation at the first: applied for a
             // symbol the object defines; otherwise the first gets the symbol's place.
             object::elf::R_RISCV_CALL | object::elf::R_RISCV_CALL_PLT => {
                 matches!(relocation.target(), object::RelocationTarget::Symbol(index)
-                    if file.symbol_by_index(index).is_ok_and(|symbol| relocate::placed_at_load(&symbol)))
+                    if file.symbol_by_index(index).is_ok_and(|symbol| relocate::placed_at_load(file, &symbol)))
             }
             _ => false,
         },
@@ -963,7 +1025,8 @@ fn data_symbols(
     let mut sizes = BTreeMap::new();
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         if sym.kind() == object::SymbolKind::Data
-            && !sym.is_undefined()
+            && !relocate::undefined(file, &sym)
+            && !relocate::defines_function(file, &sym)
             && let Some(name) = symbol_name(&sym)
         {
             let address = relocate::symbol_address(file, &sym, bases);
@@ -994,11 +1057,8 @@ fn arm_modes(
     }
     for sym in file.symbols().chain(file.dynamic_symbols()) {
         let address = relocate::symbol_address(file, &sym, bases);
-        if sym.kind() == object::SymbolKind::Text && !sym.is_undefined() {
-            let thumb = only_thumb
-                || address & 1 != 0
-                || matches!(sym.flags(), object::SymbolFlags::MachO { n_desc, .. }
-                    if n_desc.intersects(object::macho::N_ARM_THUMB_DEF));
+        if relocate::defines_function(file, &sym) {
+            let thumb = only_thumb || address & 1 != 0 || relocate::thumb(file, &sym);
             arm_modes.insert(
                 address & !1,
                 if thumb { ArmMode::Thumb } else { ArmMode::Arm },
@@ -1031,9 +1091,7 @@ fn global_functions(
         return FxHashSet::default();
     }
     file.symbols()
-        .filter(|sym| {
-            sym.kind() == object::SymbolKind::Text && !sym.is_undefined() && !sym.is_local()
-        })
+        .filter(|sym| relocate::defines_function(file, sym) && !sym.is_local())
         .map(|sym| physical(relocate::symbol_address(file, &sym, bases), arm))
         .collect()
 }
@@ -1072,14 +1130,16 @@ fn symbol_functions(
     for (address, name) in stubs {
         add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
+    // Compilers name the default of a weak external after it.
+    let coff = file.format() == object::BinaryFormat::Coff;
     for sym in file.symbols() {
-        if sym.kind() != object::SymbolKind::Text || sym.is_undefined() {
+        if !relocate::defines_function(file, &sym) {
             continue;
         }
         add(
             &mut functions,
             physical(relocate::symbol_address(file, &sym, bases), arm),
-            function_name(&sym),
+            function_name(&sym).filter(|name| !(coff && name.starts_with(".weak."))),
             (sym.size() > 0).then_some(sym.size()),
             NameSource::Symtab,
         );
@@ -1088,7 +1148,7 @@ fn symbol_functions(
         add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
     for sym in file.dynamic_symbols() {
-        if sym.kind() != object::SymbolKind::Text || sym.is_undefined() {
+        if !relocate::defines_function(file, &sym) {
             continue;
         }
         add(

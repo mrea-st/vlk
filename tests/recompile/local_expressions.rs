@@ -452,7 +452,7 @@ fn printed_single_use_sign_extensions_keep_width_and_sign() {
                 CType::U64,
                 vec![
                     Stmt::assign(RegRef::new(VARIABLE_BASE, width), value),
-                    Stmt::ret(Expr::bin(
+                    Stmt::ret(Expr::inferred(
                         op,
                         Expr::reg(VARIABLE_BASE, width),
                         Expr::number(3),

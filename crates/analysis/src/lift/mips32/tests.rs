@@ -1233,6 +1233,16 @@ fn a_copy_of_the_stack_pointer_addresses_the_stack_as_it_does() {
     );
 }
 
+/// The frame pointer is kept whole where it is an offset of the stack pointer, and its
+/// register holds the low word.
+#[test]
+fn a_move_if_zero_tests_the_word_the_frame_pointer_holds() {
+    // addiu $fp, $sp, 16; movz $v0, $a1, $fp; jr $ra; nop
+    let ir = lifted(code(&[0x27be_0010, 0x00be_100a, RETURN, NOP]));
+    let ir = ir.render();
+    assert!(ir.contains("(select.32 eq fp, "), "{ir}");
+}
+
 /// A copy of the frame pointer stays a 32-bit value: the frame pointer may
 /// hold any value once a function uses it as an ordinary register.
 #[test]

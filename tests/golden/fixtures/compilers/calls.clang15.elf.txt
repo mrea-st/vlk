@@ -16,7 +16,7 @@
 
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
-extern uint64_t table[]; /* address: 0x2001c0 */
+extern int (*table[])(int); /* address: 0x2001c0 */
 
 #ifndef VLK_ADD_LANES32
 #define VLK_ADD_LANES32
@@ -56,11 +56,11 @@ static inline uint64_t vlk_interleave_low32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-int is_even(int);
-int is_odd(int);
-int square(int);
-int twice(int);
-long sum9(long, long, long, long, long, long, long, long, long);
+int is_even(int n);
+int is_odd(int n);
+int square(int x);
+int twice(int x);
+long sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i);
 /* end vlk prelude */
 
 == 0x201300 twice
@@ -89,8 +89,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x201340 */
 /* ref: 0x2001c0 .rodata */
 int apply_table(unsigned int index, int x) {
-    int64_t v3 = index - index / 3 * 3;
-    return ((uint64_t (*)())table[v3])(x & 0xffffffff);
+    return ((uint64_t (*)())(table[index % 3]))(x);
 }
 -- references
 0x2001c0 .rodata
@@ -99,119 +98,87 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x201360 */
 int apply_pointer(int (*f)(int), int x) {
-    return ((uint32_t)(f(x))) + 1;
+    return (uint32_t)f(x) + 1;
 }
 
 == 0x201370 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x201370 */
 int factorial(int n) {
-    uint32_t t1;
-    uint32_t v120;
-    struct vlk_vector vector_18;
-    struct vlk_vector vector_19;
+    uint32_t v95;
+    struct vlk_vector vector_7;
+    struct vlk_vector vector_8;
 
+    int32_t v1 = 1;
     if (n < 2) {
-        return 1;
+        return v1;
     }
-    uint32_t v2 = (uint32_t)n - 2;
-    uint32_t v121 = (v2 + 2 < 2 ? 0 : v2);
-    int32_t v122 = 1;
-    if (v121 >= 7) {
-        uint32_t v123 = v121 + 1;
-        uint64_t v5 = n & 0xffffffff;
+    uint32_t v3 = (uint32_t)n - 2;
+    int32_t v96 = 1;
+    if (v3 >= 7) {
+        uint32_t v97 = v3 + 1;
+        uint64_t v5 = (uint32_t)n;
         struct vlk_vector vector = { .low.u64 = vlk_add_lanes32(v5 | v5 << 32, 0xffffffff00000000), .high.u64 = vlk_add_lanes32(v5 | v5 << 32, 0xfffffffdfffffffe) };
-        uint32_t v8 = v123 & 0xfffffff8;
+        uint32_t v8 = v97 & 0xfffffff8;
         uint32_t v9 = v8 - 8;
         uint32_t v10 = (v9 >> 3) + 1;
-        uint32_t v124 = v10 & 0x3;
+        uint32_t v98 = v10 & 0x3;
         if (v9 >= 24) {
             v10 &= 0xfffffffffffffffc;
-            struct vlk_vector vector_2 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
-            struct vlk_vector vector_3 = { .low.u64 = 0xfffffff4fffffff4, .high.u64 = 0xfffffff4fffffff4 };
-            struct vlk_vector vector_4 = { .low.u64 = 0xfffffff0fffffff0, .high.u64 = 0xfffffff0fffffff0 };
-            struct vlk_vector vector_5 = { .low.u64 = 0xffffffecffffffec, .high.u64 = 0xffffffecffffffec };
-            struct vlk_vector vector_6 = { .low.u64 = 0xffffffe8ffffffe8, .high.u64 = 0xffffffe8ffffffe8 };
-            struct vlk_vector vector_7 = { .low.u64 = 0xffffffe4ffffffe4, .high.u64 = 0xffffffe4ffffffe4 };
-            struct vlk_vector vector_8 = { .low.u64 = 0xffffffe0ffffffe0, .high.u64 = 0xffffffe0ffffffe0 };
-            vector_18.low.u64 = 0x100000001;
-            vector_19.low.u64 = 0x100000001;
-            vector_18.high.u64 = 0x100000001;
-            vector_19.high.u64 = 0x100000001;
+            vector_7.low.u64 = 0x100000001;
+            vector_8.low.u64 = 0x100000001;
+            vector_7.high.u64 = 0x100000001;
+            vector_8.high.u64 = 0x100000001;
             do {
-                struct vlk_vector vector_9 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffffcfffffffc), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffffcfffffffc) };
-                struct vlk_vector vector_10 = { .low.u32 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u32 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
-                struct vlk_vector vector_11 = { .low.u32 = (vector_9.low.u64 >> 32) * (vector_19.low.u64 >> 32), .high.u32 = (vector_9.high.u64 >> 32) * (vector_19.high.u64 >> 32) };
-                uint32_t v41 = vector_9.high.u64 * vector_19.high.u64;
-                uint32_t v125 = vector_9.low.u64 * vector_19.low.u64;
-                struct vlk_vector vector_12 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_2.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_2.high.u64) };
-                struct vlk_vector vector_13 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_3.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_3.high.u64) };
-                uint32_t v50 = (vector_12.high.u64 >> 32) * vector_10.high.u32;
-                uint32_t v51 = (vector_12.low.u64 >> 32) * vector_10.low.u32;
-                uint32_t v55 = (vector_13.high.u64 >> 32) * vector_11.high.u32;
-                uint32_t v56 = (vector_13.low.u64 >> 32) * vector_11.low.u32;
-                struct vlk_vector vector_14 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_4.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_4.high.u64) };
-                struct vlk_vector vector_15 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_5.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_5.high.u64) };
-                uint32_t v132 = (vector_14.high.u64 >> 32) * v50;
-                uint32_t v63 = (vector_14.low.u64 >> 32) * v51;
-                struct vlk_vector vector_16 = { .low.u32 = vector_14.low.u64 * (vector_18.low.u64 * vector.low.u64 * vector_12.low.u64), .high.u32 = vector_14.high.u64 * (vector_18.high.u64 * vector.high.u64 * vector_12.high.u64) };
-                t1 = vector_15.low.u64 >> 32;
-                uint32_t v135 = vector_15.high.u64 * (v41 * vector_13.high.u64);
-                uint32_t v136 = vector_15.low.u64 * (v125 * vector_13.low.u64);
-                uint64_t v137 = vlk_add_lanes32(vector.low.u64, vector_6.low.u64);
-                uint64_t v138 = vlk_add_lanes32(vector.high.u64, vector_6.high.u64);
-                struct vlk_vector vector_17 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_7.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_7.high.u64) };
-                uint64_t v78 = (vector_16.low.u32 * v137) & 0xffffffff | vector_16.high.u32 * v138 << 32;
-                v137 = ((v137 >> 32) * v63) & 0xffffffff | (v138 >> 32) * v132 << 32;
-                vector_18 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v78, v137), .high.u64 = vlk_interleave_high32(v78, v137) };
-                uint64_t v141 = (v136 * vector_17.low.u64) & 0xffffffff | v135 * vector_17.high.u64 << 32;
-                uint64_t v142 = ((vector_17.low.u64 >> 32) * (t1 * v56)) & 0xffffffff | (vector_17.high.u64 >> 32) * ((vector_15.high.u64 >> 32) * v55) << 32;
-                vector_19 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v141, v142), .high.u64 = vlk_interleave_high32(v141, v142) };
-                vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_8.low.u64);
-                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_8.high.u64);
+                uint64_t v31 = vlk_add_lanes32(vector.low.u64, 0xfffffffcfffffffc);
+                uint64_t v32 = vlk_add_lanes32(vector.high.u64, 0xfffffffcfffffffc);
+                struct vlk_vector vector_2 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffff8fffffff8), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff8fffffff8) };
+                struct vlk_vector vector_3 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffff4fffffff4), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff4fffffff4) };
+                struct vlk_vector vector_4 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffff0fffffff0), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff0fffffff0) };
+                struct vlk_vector vector_5 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xffffffecffffffec), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xffffffecffffffec) };
+                uint64_t v65 = vlk_add_lanes32(vector.low.u64, 0xffffffe8ffffffe8);
+                uint64_t v66 = vlk_add_lanes32(vector.high.u64, 0xffffffe8ffffffe8);
+                struct vlk_vector vector_6 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xffffffe4ffffffe4), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xffffffe4ffffffe4) };
+                uint64_t v69 = (vector_4.low.u64 * (vector_7.low.u64 * vector.low.u64 * vector_2.low.u64) * v65) & 0xffffffff | vector_4.high.u64 * (vector_7.high.u64 * vector.high.u64 * vector_2.high.u64) * v66 << 32;
+                v65 = ((v65 >> 32) * ((vector_4.low.u64 >> 32) * ((vector_2.low.u64 >> 32) * ((vector.low.u64 >> 32) * (vector_7.low.u64 >> 32))))) & 0xffffffff | (v66 >> 32) * ((vector_4.high.u64 >> 32) * ((vector_2.high.u64 >> 32) * ((vector.high.u64 >> 32) * (vector_7.high.u64 >> 32)))) << 32;
+                vector_7 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v69, v65), .high.u64 = vlk_interleave_high32(v69, v65) };
+                uint64_t v99 = (vector_5.low.u64 * (v31 * vector_8.low.u64 * vector_3.low.u64) * vector_6.low.u64) & 0xffffffff | vector_5.high.u64 * (v32 * vector_8.high.u64 * vector_3.high.u64) * vector_6.high.u64 << 32;
+                v31 = ((vector_6.low.u64 >> 32) * ((vector_5.low.u64 >> 32) * ((vector_3.low.u64 >> 32) * ((v31 >> 32) * (vector_8.low.u64 >> 32))))) & 0xffffffff | (vector_6.high.u64 >> 32) * ((vector_5.high.u64 >> 32) * ((vector_3.high.u64 >> 32) * ((v32 >> 32) * (vector_8.high.u64 >> 32)))) << 32;
+                vector_8 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v99, v31), .high.u64 = vlk_interleave_high32(v99, v31) };
+                vector.low.u64 = vlk_add_lanes32(vector.low.u64, 0xffffffe0ffffffe0);
+                vector.high.u64 = vlk_add_lanes32(vector.high.u64, 0xffffffe0ffffffe0);
                 v10 -= 4;
             } while (v10 != 0);
         } else {
-            vector_18.low.u64 = 0x100000001;
-            vector_19.low.u64 = 0x100000001;
-            vector_18.high.u64 = 0x100000001;
-            vector_19.high.u64 = 0x100000001;
+            vector_7.low.u64 = 0x100000001;
+            vector_8.low.u64 = 0x100000001;
+            vector_7.high.u64 = 0x100000001;
+            vector_8.high.u64 = 0x100000001;
         }
-        if (v124 != 0) {
-            struct vlk_vector vector_20 = { .low.u64 = 0xfffffffcfffffffc, .high.u64 = 0xfffffffcfffffffc };
-            struct vlk_vector vector_21 = { .low.u64 = 0xfffffff8fffffff8, .high.u64 = 0xfffffff8fffffff8 };
-            do {
-                struct vlk_vector vector_22 = { .low.u64 = vlk_add_lanes32(vector.low.u64, vector_20.low.u64), .high.u64 = vlk_add_lanes32(vector.high.u64, vector_20.high.u64) };
-                uint64_t v148 = (vector.high.u64 & 0xffffffff) * (vector_18.high.u64 & 0xffffffff);
-                uint64_t v149 = (vector.low.u64 * vector_18.low.u64) & 0xffffffff | v148 << 32;
-                struct vlk_vector vector_23 = { .low.u64 = (vector.low.u64 >> 32) * (vector_18.low.u64 >> 32), .high.u64 = (vector.high.u64 >> 32) * (vector_18.high.u64 >> 32) };
-                uint64_t v152 = vector_23.low.u64 & 0xffffffff | vector_23.high.u64 << 32;
-                t1 = vector_22.low.u64 >> 32;
-                uint32_t v153 = t1 | (uint64_t)t1 << 32;
-                uint64_t v154 = (vector_22.low.u64 & 0xffffffff) * (vector_19.low.u64 & 0xffffffff);
-                v154 = v154 & 0xffffffff | vector_22.high.u64 * vector_19.high.u64 << 32;
-                t1 = vector_19.low.u64 >> 32;
-                uint64_t v155 = (vector_19.high.u64 >> 32) * (vector_22.high.u64 >> 32);
-                uint64_t v114 = t1 * v153 | v155 << 32;
-                vector.low.u64 = vlk_add_lanes32(vector.low.u64, vector_21.low.u64);
-                vector.high.u64 = vlk_add_lanes32(vector.high.u64, vector_21.high.u64);
-                vector_18 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v149, v152), .high.u64 = vlk_interleave_high32(v149, v152) };
-                vector_19 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v154, v114), .high.u64 = vlk_interleave_high32(v154, v114) };
-                --v124;
-            } while (v124 != 0);
+        while (v98 != 0) {
+            struct vlk_vector vector_9 = { .low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffffcfffffffc), .high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffffcfffffffc) };
+            uint64_t v102 = (vector.low.u64 * vector_7.low.u64) & 0xffffffff | vector.high.u64 * vector_7.high.u64 << 32;
+            uint64_t v103 = ((vector.low.u64 >> 32) * (vector_7.low.u64 >> 32)) & 0xffffffff | (vector.high.u64 >> 32) * (vector_7.high.u64 >> 32) << 32;
+            uint64_t v104 = (vector_9.low.u64 * vector_8.low.u64) & 0xffffffff | vector_9.high.u64 * vector_8.high.u64 << 32;
+            uint64_t v90 = ((vector_8.low.u64 >> 32) * (vector_9.low.u64 >> 32)) & 0xffffffff | (vector_8.high.u64 >> 32) * (vector_9.high.u64 >> 32) << 32;
+            vector.low.u64 = vlk_add_lanes32(vector.low.u64, 0xfffffff8fffffff8);
+            vector.high.u64 = vlk_add_lanes32(vector.high.u64, 0xfffffff8fffffff8);
+            vector_7 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v102, v103), .high.u64 = vlk_interleave_high32(v102, v103) };
+            vector_8 = (struct vlk_vector){ .low.u64 = vlk_interleave_low32(v104, v90), .high.u64 = vlk_interleave_high32(v104, v90) };
+            --v98;
         }
-        v122 = (vector_19.high.u64 >> 32) * (vector_18.high.u64 >> 32) * ((vector_19.low.u64 >> 32) * (vector_18.low.u64 >> 32)) * (vector_19.high.u64 * vector_18.high.u64 * (vector_19.low.u64 * vector_18.low.u64));
-        if (v123 == v8) {
-            return v122;
+        v96 = (vector_8.high.u64 >> 32) * (vector_7.high.u64 >> 32) * ((vector_8.low.u64 >> 32) * (vector_7.low.u64 >> 32)) * (vector_8.high.u64 * vector_7.high.u64 * (vector_8.low.u64 * vector_7.low.u64));
+        if (v97 == v8) {
+            return v96;
         }
         n -= v8;
     }
     do {
-        v122 = (uint32_t)v122 * n;
-        v120 = n;
-        n = (uint32_t)n - 1;
-    } while (v120 > 2);
-    return v122;
+        v96 *= (uint32_t)n;
+        v95 = n;
+        n -= 1U;
+    } while (v95 > 2);
+    return v96;
 }
 
 == 0x2015d0 is_odd
@@ -260,19 +227,19 @@ int sum_varargs(int count, ...) {
         va_end(varargs);
         return 0;
     }
-    if (count != 1) {
-        uint32_t v6 = count & 0xfffffffe;
+    if (count == 1) {
+        v3 = 0;
+    } else {
+        uint32_t v5 = count & 0xfffffffe;
         v3 = 0;
         do {
-            v3 = (uint32_t)v3 + va_arg(varargs, int);
-            v3 = (uint32_t)v3 + va_arg(varargs, int);
-            v6 -= 2;
-        } while (v6 != 0);
-    } else {
-        v3 = 0;
+            v3 += (uint32_t)va_arg(varargs, int);
+            v3 += (uint32_t)va_arg(varargs, int);
+            v5 -= 2;
+        } while (v5 != 0);
     }
     if ((count & 0x1) != 0) {
-        v3 = (uint32_t)v3 + va_arg(varargs, int);
+        v3 += (uint32_t)va_arg(varargs, int);
     }
     va_end(varargs);
     return v3;

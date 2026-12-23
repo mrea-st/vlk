@@ -8,82 +8,70 @@
 0x20208 16 read_volatile symtab,dwarf,unwind
 0x20218 20 swap_ints symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
+
+struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern int grid[]; /* address: 0x3022c */
 
-int grid_get();
-uint32_t string_length();
+int grid_get(int row, int col);
+uint32_t string_length(const char *s);
 /* end vlk prelude */
 
 == 0x2013c copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x2013c */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uintptr_t t1;
-    uintptr_t v3;
-    uintptr_t v4;
-    uintptr_t v8;
-    uintptr_t v9;
-
-    if (n != 0) {
-        int32_t v1 = 0;
-        if (n >= 16) {
-            uint32_t v2 = (uintptr_t)src - (uintptr_t)dst;
-            if (v2 <= 0xffffffef || v2 == -16) {
-                v3 = (uintptr_t)src;
-                v4 = (uintptr_t)dst;
-                v1 = n & 0xfffffff0;
-                uint32_t v5 = v1;
-                while (true) {
-                    uint64_t v6 = *(uint64_t *)v3 << 56 | (*(uint64_t *)v3 >> 8 & 0xff) << 48 | (*(uint64_t *)v3 >> 16 & 0xff) << 40 | (*(uint64_t *)v3 >> 24 & 0xff) << 32 | (*(uint64_t *)v3 >> 32 & 0xff) << 24 | (*(uint64_t *)v3 >> 40 & 0xff) << 16 | (*(uint64_t *)v3 >> 48 & 0xff) << 8 | *(uint64_t *)v3 >> 56;
-                    t1 = (v3 + 8) & 0xffffffff;
-                    uint64_t v7 = *(uint64_t *)t1 << 56 | (*(uint64_t *)t1 >> 8 & 0xff) << 48 | (*(uint64_t *)t1 >> 16 & 0xff) << 40 | (*(uint64_t *)t1 >> 24 & 0xff) << 32 | (*(uint64_t *)t1 >> 32 & 0xff) << 24 | (*(uint64_t *)t1 >> 40 & 0xff) << 16 | (*(uint64_t *)t1 >> 48 & 0xff) << 8 | *(uint64_t *)t1 >> 56;
-                    v3 = (v3 + 16) & 0xffffffff;
-                    v5 -= 16;
-                    *(uint64_t *)v4 = v6 << 56 | (v6 >> 8 & 0xff) << 48 | (v6 >> 16 & 0xff) << 40 | (v6 >> 24 & 0xff) << 32 | (v6 >> 32 & 0xff) << 24 | (v6 >> 40 & 0xff) << 16 | (v6 >> 48 & 0xff) << 8 | v6 >> 56;
-                    *(uint64_t *)((v4 + 8) & 0xffffffff) = v7 << 56 | (v7 >> 8 & 0xff) << 48 | (v7 >> 16 & 0xff) << 40 | (v7 >> 24 & 0xff) << 32 | (v7 >> 32 & 0xff) << 24 | (v7 >> 40 & 0xff) << 16 | (v7 >> 48 & 0xff) << 8 | v7 >> 56;
-                    v4 = (v4 + 16) & 0xffffffff;
-                    if (v5 == 0) break;
-                }
-                if (n == v1) {
-                    return;
-                }
-            }
-        }
-        v8 = (uintptr_t)(src + (uint32_t)v1);
-        v9 = (uintptr_t)(dst + (uint32_t)v1);
-        uint32_t v10 = n - v1;
-        while (true) {
-            uint8_t v12 = *(uint8_t *)(uintptr_t)(uint32_t)v8;
-            v8 = (uint64_t)(uint32_t)v8 + 1;
-            --v10;
-            *(uint8_t *)(uintptr_t)(uint32_t)v9 = v12;
-            v9 = (uint64_t)(uint32_t)v9 + 1;
-            if (v10 == 0) break;
-        }
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    if (n == 0) {
         return;
     }
+    int32_t v1 = 0;
+    if (n >= 16 && (uint32_t)((uintptr_t)src - (uintptr_t)dst) <= 0xfffffff0) {
+        uintptr_t v2 = (uintptr_t)src;
+        uintptr_t v3 = (uintptr_t)dst;
+        v1 = n & 0xfffffff0;
+        uint32_t v4 = v1;
+        do {
+            struct vlk_vector vector = { .low.u64 = *(uint64_t *)v2 << 56 | (*(uint64_t *)v2 >> 8 & 0xff) << 48 | (*(uint64_t *)v2 >> 16 & 0xff) << 40 | (*(uint64_t *)v2 >> 24 & 0xff) << 32 | (*(uint64_t *)v2 >> 32 & 0xff) << 24 | (*(uint64_t *)v2 >> 40 & 0xff) << 16 | (*(uint64_t *)v2 >> 48 & 0xff) << 8 | *(uint64_t *)v2 >> 56, .high.u64 = *(uint64_t *)(v2 + 0x8) << 56 | (*(uint64_t *)(v2 + 0x8) >> 8 & 0xff) << 48 | (*(uint64_t *)(v2 + 0x8) >> 16 & 0xff) << 40 | (*(uint64_t *)(v2 + 0x8) >> 24 & 0xff) << 32 | (*(uint64_t *)(v2 + 0x8) >> 32 & 0xff) << 24 | (*(uint64_t *)(v2 + 0x8) >> 40 & 0xff) << 16 | (*(uint64_t *)(v2 + 0x8) >> 48 & 0xff) << 8 | *(uint64_t *)(v2 + 0x8) >> 56 };
+            v2 += 16;
+            v4 -= 16;
+            *(uint64_t *)v3 = vector.low.u64 << 56 | (vector.low.u64 >> 8 & 0xff) << 48 | (vector.low.u64 >> 16 & 0xff) << 40 | (vector.low.u64 >> 24 & 0xff) << 32 | (vector.low.u64 >> 32 & 0xff) << 24 | (vector.low.u64 >> 40 & 0xff) << 16 | (vector.low.u64 >> 48 & 0xff) << 8 | vector.low.u64 >> 56;
+            *(uint64_t *)(v3 + 0x8) = vector.high.u64 << 56 | (vector.high.u64 >> 8 & 0xff) << 48 | (vector.high.u64 >> 16 & 0xff) << 40 | (vector.high.u64 >> 24 & 0xff) << 32 | (vector.high.u64 >> 32 & 0xff) << 24 | (vector.high.u64 >> 40 & 0xff) << 16 | (vector.high.u64 >> 48 & 0xff) << 8 | vector.high.u64 >> 56;
+            v3 += 16;
+        } while (v4 != 0);
+        if (n == v1) {
+            return;
+        }
+    }
+    uintptr_t v7 = (uintptr_t)(src + v1);
+    uintptr_t v8 = (uintptr_t)(dst + v1);
+    uint32_t v9 = n - v1;
+    do {
+        uint8_t v10 = *(uint8_t *)v7;
+        ++v7;
+        --v9;
+        *(uint8_t *)v8 = v10;
+        ++v8;
+    } while (v9 != 0);
 }
 
 == 0x201ac fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x201ac */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    if (n != 0) {
-        string_length(dst);
+    if (n == 0) {
         return;
     }
+    string_length((const char *)dst);
 }
 
 == 0x201b8 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x201b8 */
-uint32_t string_length(char *s) {
-    uint64_t v2;
+uint32_t string_length(const char *s) {
+    uint64_t v2; /* r1 on entry */
 
-    return grid_get(s, v2);
+    return grid_get((uintptr_t)s, v2);
 }
 
 == 0x201bc grid_get
@@ -109,14 +97,14 @@ void grid_set(int row, int col, int value) {
 == 0x201fc pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x201fc */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x20208 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20208 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

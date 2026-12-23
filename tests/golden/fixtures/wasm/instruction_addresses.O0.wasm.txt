@@ -8,7 +8,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t address_effect();
+int32_t address_effect(int32_t a0);
 /* end vlk prelude */
 
 == 0x1000001ee __wasm_call_ctors
@@ -35,21 +35,21 @@ int32_t address_add(uint32_t a0) {
 == 0x100000240 address_store
 -- decompile
 /* vlk pseudo-C: address_store @ 0x100000240 */
-int32_t address_store(int32_t a0, uint32_t a1) {
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 + 3;
-    return *(uint32_t *)(uintptr_t)(uint32_t)a0;
+int32_t address_store(uint32_t *a0, uint32_t a1) {
+    *a0 = a1 + 3;
+    return *a0;
 }
 
 == 0x10000027b address_branch
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x10000027b */
-int32_t address_branch(int32_t a0, uint32_t a1) {
+int32_t address_branch(uint32_t *a0, uint32_t a1) {
     if ((a1 & 0x1) == 0) {
-        *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 ^ 0x55;
-        return *(uint32_t *)(uintptr_t)(uint32_t)a0 + 7;
+        *a0 = a1 ^ 0x55;
+    } else {
+        *a0 = a1 + 3;
     }
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = a1 + 3;
-    return *(uint32_t *)(uintptr_t)(uint32_t)a0 + 7;
+    return *a0 + 7;
 }
 
 == 0x1000002e1 address_call
@@ -59,6 +59,6 @@ int32_t address_call(int32_t a0) {
     uint32_t local_0; /* [sp-4] */
 
     local_0 = a0;
-    address_effect(local_0);
+    address_effect(a0);
     return local_0 + 7;
 }

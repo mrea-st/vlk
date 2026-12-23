@@ -17,8 +17,7 @@
 -- decompile
 /* vlk pseudo-C: narrow_add @ 0x11304 */
 signed char narrow_add(signed char a, signed char b) {
-    int64_t v3 = (uint64_t)(a + b) << 56;
-    return v3 >> 56;
+    return (uint64_t)(a + b) << 56 >> 56;
 }
 
 == 0x1132a widen_mul
@@ -32,36 +31,37 @@ unsigned short widen_mul(unsigned char a, unsigned char b) {
 -- decompile
 /* vlk pseudo-C: mixed_sign @ 0x1134e */
 long long mixed_sign(int a, unsigned int b) {
-    return (int64_t)a - b;
+    return (int64_t)a - ((int32_t)b & 0xffffffff);
 }
 
 == 0x1136a in_range
 -- decompile
 /* vlk pseudo-C: in_range @ 0x1136a */
 _Bool in_range(int x, int lo, int hi) {
-    if (x < lo) {
-        return 0;
+    int32_t result = 0;
+    if (x >= lo) {
+        result = (hi < x) ^ 0x1;
     }
-    return (hi < x) ^ 0x1;
+    return result;
 }
 
 == 0x113a2 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x113a2 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    int32_t v2 = k;
-    return (int32_t)((uint64_t)(int32_t)x << (v2 & 0x1f)) | (int32_t)(((int32_t)x & 0xffffffff) >> ((int32_t)-(uint32_t)v2 & 0x1f));
+    uint32_t v2 = k;
+    return (int32_t)((uint64_t)(int32_t)x << (v2 & 0x1f)) | (int32_t)(((int32_t)x & 0xffffffff) >> ((int32_t)-v2 & 0x1f));
 }
 
 == 0x113ca popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x113ca */
 int popcount(unsigned int x) {
-    int32_t v3 = x;
-    int32_t result = 0;
-    while (v3 != 0) {
-        v3 = v3 & (int32_t)((uint32_t)v3 - 1);
-        result = (uint32_t)result + 1;
+    uint32_t v2 = x;
+    uint32_t result = 0;
+    while (v2 != 0) {
+        v2 = (int32_t)v2 & (int32_t)(v2 - 1);
+        ++result;
     }
     return result;
 }
@@ -87,7 +87,8 @@ int min3(int a, int b, int c) {
     if (v1 >= c) {
         return c;
     }
-    return v1;
+    int32_t v3 = v1;
+    return v3;
 }
 
 == 0x1147e labs_value

@@ -17,27 +17,26 @@ extern uint32_t grid[]; /* address: 0x10120 */
 == 0x10000 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10000 */
-void copy_bytes(uint32_t a0, uint32_t a1, uint32_t a2) {
-    if (a2 != 0) {
-        uint32_t v1 = a0 + a2;
-        do {
-            *(uint8_t *)(uintptr_t)a0 = *(uint8_t *)(uintptr_t)a1;
-            ++a0;
-            ++a1;
-        } while (a0 != v1);
+void copy_bytes(uint8_t *a0, uint8_t *a1, uint32_t a2) {
+    if (a2 == 0) {
+        return;
     }
+    uint8_t *v1 = a0 + (int32_t)a2;
+    do {
+        *a0 = *a1;
+        ++a0;
+        ++a1;
+    } while (a0 != v1);
 }
 
 == 0x10028 fill_bytes
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10028 */
 /* ref: 0x101d0 .got */
-int32_t fill_bytes(void *a0, int a1, size_t a2) {
-    void *v1 = (void *)0x1a8;
-    if ((uint32_t)a2 == 0) {
-        return 0x1a8;
+void fill_bytes(void *dst, int c, size_t n) {
+    if ((uint32_t)n != 0) {
+        memset(dst, c, (uint32_t)n);
     }
-    return (uint64_t)memset(a0, a1, (uint32_t)a2);
 }
 -- references
 0x101d0 .got
@@ -46,8 +45,8 @@ int32_t fill_bytes(void *a0, int a1, size_t a2) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x1005c */
 /* ref: 0x101d4 .got */
-size_t string_length(const char *a0) {
-    return (uint32_t)(strlen(a0));
+size_t string_length(const char *s) {
+    return (uint32_t)strlen(s);
 }
 -- references
 0x101d4 .got
@@ -84,17 +83,17 @@ int32_t pointer_distance(int32_t a0, int32_t a1) {
 == 0x100f8 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100f8 */
-int32_t read_volatile(uint32_t a0) {
-    return *(uint32_t *)(uintptr_t)a0 + *(uint32_t *)(uintptr_t)a0;
+int32_t read_volatile(uint32_t *a0) {
+    return *a0 + *a0;
 }
 
 == 0x10108 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10108 */
-int32_t swap_ints(int32_t a0, int32_t a1) {
-    int32_t v1 = *(uint32_t *)(uintptr_t)(uint32_t)a0;
-    int32_t v2 = *(uint32_t *)(uintptr_t)(uint32_t)a1;
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = v2;
-    *(uint32_t *)(uintptr_t)(uint32_t)a1 = v1;
+int32_t swap_ints(uint32_t *a0, uint32_t *a1) {
+    int32_t v1 = *a0;
+    int32_t v2 = *a1;
+    *a0 = v2;
+    *a1 = v1;
     return v2;
 }

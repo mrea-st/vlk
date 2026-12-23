@@ -390,7 +390,7 @@ fn printed_frame_join_values_recompile_with_exact_widths_and_loops() {
             } else {
                 ir.blocks[3].stmts = vec![Stmt::ret(Expr::bin(
                     BinOp::And,
-                    Expr::bin(BinOp::Sar, load(-8, width, false), Expr::number(1)),
+                    Expr::inferred(BinOp::Sar, load(-8, width, false), Expr::number(1)),
                     Expr::number(u64::MAX >> (64 - bits)),
                 ))];
             }

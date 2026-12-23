@@ -232,10 +232,11 @@ impl Emitter {
         &mut self,
         pc: u64,
         next: u64,
-        (cond, lhs, rhs): (Cond, Expr, Expr),
+        (cond, width, lhs, rhs): (Cond, u8, Expr, Expr),
         mut stmts: Vec<Stmt>,
     ) {
-        self.stmts.push(Stmt::brif(cond.invert(), lhs, rhs, next));
+        self.stmts
+            .push(Stmt::branch_if(cond.invert(), width, lhs, rhs, next));
         if !matches!(
             stmts.last(),
             Some(

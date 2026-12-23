@@ -2,21 +2,16 @@
 0x20210 56 dispatch symtab,dwarf
 /* vlk prelude */
 #include <stdint.h>
-
-extern uint8_t g_10208[]; /* address: 0x10208 */
 /* end vlk prelude */
 
 == 0x20210 dispatch
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x20210 */
-/* ref: 0x10208 .rodata */
 int dispatch(int x) {
-    int32_t v1 = (uint32_t)x - 10;
+    uint32_t v1 = (uint32_t)x - 10;
     int32_t result = 0;
-    if ((uint32_t)v1 < 5) {
-        result = g_10208[v1];
+    if (v1 < 5) {
+        result = *(uint8_t *)(0x10208 + (int64_t)(int32_t)v1);
     }
     return result;
 }
--- references
-0x10208 .rodata

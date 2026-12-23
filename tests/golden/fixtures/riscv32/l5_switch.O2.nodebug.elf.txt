@@ -22,22 +22,22 @@
 
 extern uint32_t g_sink; /* address: 0x12478 */
 
-int32_t c0();
-int32_t c1();
-int32_t c10();
-int32_t c11();
-int32_t c12();
-int32_t c13();
-int32_t c14();
-int32_t c15();
-int32_t c2();
-int32_t c3();
-int32_t c4();
-int32_t c5();
-int32_t c6();
-int32_t c7();
-int32_t c8();
-int32_t c9();
+void c0(void);
+void c1(void);
+void c10(void);
+void c11(void);
+void c12(void);
+void c13(void);
+void c14(void);
+void c15(void);
+void c2(void);
+void c3(void);
+void c4(void);
+void c5(void);
+void c6(void);
+void c7(void);
+void c8(void);
+void c9(void);
 /* end vlk prelude */
 
 == 0x112c0 dense
@@ -47,63 +47,62 @@ int32_t c9();
 /* ref: 0x12478 .bss */
 int32_t dense(int32_t a0) {
     uint32_t v1 = (uint32_t)a0 - 10;
-    if (15 >= v1) {
-        uint32_t v2 = v1 + 10;
-        int32_t v7 = *(uint32_t *)(uintptr_t)((v1 << 2) + 0x100f4);
-        switch (v2) {
-        case 10:
-            c0();
-            return g_sink;
-        case 11:
-            c1();
-            return g_sink;
-        case 12:
-            c2();
-            return g_sink;
-        case 13:
-            c3();
-            return g_sink;
-        case 14:
-            c4();
-            return g_sink;
-        case 15:
-            c5();
-            return g_sink;
-        case 16:
-            c6();
-            return g_sink;
-        case 17:
-            c7();
-            return g_sink;
-        case 18:
-            c8();
-            return g_sink;
-        case 19:
-            c9();
-            return g_sink;
-        case 20:
-            c10();
-            return g_sink;
-        case 21:
-            c11();
-            return g_sink;
-        case 22:
-            c12();
-            return g_sink;
-        case 23:
-            c13();
-            return g_sink;
-        case 24:
-            c14();
-            return g_sink;
-        case 25:
-            c15();
-            return g_sink;
-        default:
-            break;
-        }
+    if (15 < v1) {
+        g_sink = 0;
+        return g_sink;
     }
-    g_sink = 0;
+    switch (v1 + 10) {
+    case 10:
+        c0();
+        break;
+    case 11:
+        c1();
+        break;
+    case 12:
+        c2();
+        break;
+    case 13:
+        c3();
+        break;
+    case 14:
+        c4();
+        break;
+    case 15:
+        c5();
+        break;
+    case 16:
+        c6();
+        break;
+    case 17:
+        c7();
+        break;
+    case 18:
+        c8();
+        break;
+    case 19:
+        c9();
+        break;
+    case 20:
+        c10();
+        break;
+    case 21:
+        c11();
+        break;
+    case 22:
+        c12();
+        break;
+    case 23:
+        c13();
+        break;
+    case 24:
+        c14();
+        break;
+    case 25:
+        c15();
+        break;
+    default:
+        __builtin_unreachable();
+    }
     return g_sink;
 }
 -- references
@@ -114,9 +113,8 @@ int32_t dense(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: c0 @ 0x11334 */
 /* ref: 0x12478 .bss */
-int32_t c0(void) {
+void c0(void) {
     g_sink += 11;
-    return 0x12334;
 }
 -- references
 0x12478 .bss
@@ -125,9 +123,8 @@ int32_t c0(void) {
 -- decompile
 /* vlk pseudo-C: c1 @ 0x11344 */
 /* ref: 0x12478 .bss */
-int32_t c1(void) {
-    g_sink ^= 18;
-    return 0x12344;
+void c1(void) {
+    g_sink ^= 0x12;
 }
 -- references
 0x12478 .bss
@@ -136,9 +133,8 @@ int32_t c1(void) {
 -- decompile
 /* vlk pseudo-C: c2 @ 0x11356 */
 /* ref: 0x12478 .bss */
-int32_t c2(void) {
+void c2(void) {
     g_sink -= 25;
-    return 0x12356;
 }
 -- references
 0x12478 .bss
@@ -147,9 +143,8 @@ int32_t c2(void) {
 -- decompile
 /* vlk pseudo-C: c3 @ 0x11366 */
 /* ref: 0x12478 .bss */
-int32_t c3(void) {
-    g_sink |= 32;
-    return 0x12366;
+void c3(void) {
+    g_sink |= 0x20;
 }
 -- references
 0x12478 .bss
@@ -158,9 +153,8 @@ int32_t c3(void) {
 -- decompile
 /* vlk pseudo-C: c4 @ 0x11378 */
 /* ref: 0x12478 .bss */
-int32_t c4(void) {
+void c4(void) {
     g_sink += 39;
-    return 0x12378;
 }
 -- references
 0x12478 .bss
@@ -169,9 +163,8 @@ int32_t c4(void) {
 -- decompile
 /* vlk pseudo-C: c5 @ 0x1138a */
 /* ref: 0x12478 .bss */
-int32_t c5(void) {
-    g_sink ^= 46;
-    return 0x1238a;
+void c5(void) {
+    g_sink ^= 0x2e;
 }
 -- references
 0x12478 .bss
@@ -180,9 +173,8 @@ int32_t c5(void) {
 -- decompile
 /* vlk pseudo-C: c6 @ 0x1139c */
 /* ref: 0x12478 .bss */
-int32_t c6(void) {
+void c6(void) {
     g_sink -= 53;
-    return 0x1239c;
 }
 -- references
 0x12478 .bss
@@ -191,9 +183,8 @@ int32_t c6(void) {
 -- decompile
 /* vlk pseudo-C: c7 @ 0x113ae */
 /* ref: 0x12478 .bss */
-int32_t c7(void) {
-    g_sink |= 60;
-    return 0x123ae;
+void c7(void) {
+    g_sink |= 0x3c;
 }
 -- references
 0x12478 .bss
@@ -202,9 +193,8 @@ int32_t c7(void) {
 -- decompile
 /* vlk pseudo-C: c8 @ 0x113c0 */
 /* ref: 0x12478 .bss */
-int32_t c8(void) {
+void c8(void) {
     g_sink += 67;
-    return 0x123c0;
 }
 -- references
 0x12478 .bss
@@ -213,9 +203,8 @@ int32_t c8(void) {
 -- decompile
 /* vlk pseudo-C: c9 @ 0x113d2 */
 /* ref: 0x12478 .bss */
-int32_t c9(void) {
-    g_sink ^= 74;
-    return 0x123d2;
+void c9(void) {
+    g_sink ^= 0x4a;
 }
 -- references
 0x12478 .bss
@@ -224,9 +213,8 @@ int32_t c9(void) {
 -- decompile
 /* vlk pseudo-C: c10 @ 0x113e4 */
 /* ref: 0x12478 .bss */
-int32_t c10(void) {
+void c10(void) {
     g_sink -= 81;
-    return 0x123e4;
 }
 -- references
 0x12478 .bss
@@ -235,9 +223,8 @@ int32_t c10(void) {
 -- decompile
 /* vlk pseudo-C: c11 @ 0x113f6 */
 /* ref: 0x12478 .bss */
-int32_t c11(void) {
-    g_sink |= 88;
-    return 0x123f6;
+void c11(void) {
+    g_sink |= 0x58;
 }
 -- references
 0x12478 .bss
@@ -246,9 +233,8 @@ int32_t c11(void) {
 -- decompile
 /* vlk pseudo-C: c12 @ 0x11408 */
 /* ref: 0x12478 .bss */
-int32_t c12(void) {
+void c12(void) {
     g_sink += 95;
-    return 0x12408;
 }
 -- references
 0x12478 .bss
@@ -257,9 +243,8 @@ int32_t c12(void) {
 -- decompile
 /* vlk pseudo-C: c13 @ 0x1141a */
 /* ref: 0x12478 .bss */
-int32_t c13(void) {
-    g_sink ^= 102;
-    return 0x1241a;
+void c13(void) {
+    g_sink ^= 0x66;
 }
 -- references
 0x12478 .bss
@@ -268,9 +253,8 @@ int32_t c13(void) {
 -- decompile
 /* vlk pseudo-C: c14 @ 0x1142c */
 /* ref: 0x12478 .bss */
-int32_t c14(void) {
+void c14(void) {
     g_sink -= 109;
-    return 0x1242c;
 }
 -- references
 0x12478 .bss
@@ -279,9 +263,8 @@ int32_t c14(void) {
 -- decompile
 /* vlk pseudo-C: c15 @ 0x1143e */
 /* ref: 0x12478 .bss */
-int32_t c15(void) {
-    g_sink |= 116;
-    return 0x1243e;
+void c15(void) {
+    g_sink |= 0x74;
 }
 -- references
 0x12478 .bss

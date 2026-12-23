@@ -19,17 +19,16 @@ int64_t frame_bounds(int64_t a0) {
 
     uint64_t v1 = a0;
     uint64_t *v2 = (uint64_t *)(local_0);
-    uint64_t *v3 = (uint64_t *)(local_0 + 0x200);
-    uint64_t *v4 = (uint64_t *)(local_0);
     do {
-        *v4 = v1;
+        *v2 = v1;
         v1 = v1 * 0x19660d + 0x3c6ef35f;
-        ++v4;
-    } while (v4 != v3);
-    int64_t result = 0;
-    do {
-        result = *v2 ^ result;
         ++v2;
-    } while (v2 != v3);
+    } while (v2 != (void *)(local_0 + 0x200));
+    int64_t result = 0;
+    uint64_t *v5 = (uint64_t *)(local_0);
+    do {
+        result ^= *v5;
+        ++v5;
+    } while (v5 != (void *)(local_0 + 0x200));
     return result;
 }

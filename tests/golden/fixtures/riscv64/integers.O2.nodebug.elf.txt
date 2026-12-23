@@ -16,8 +16,8 @@
 == 0x1123c narrow_add
 -- decompile
 /* vlk pseudo-C: narrow_add @ 0x1123c */
-int64_t narrow_add(int64_t a0, int64_t a1) {
-    return (int64_t)(((uint64_t)a0 + a1) << 56) >> 56;
+int32_t narrow_add(int32_t a0, int32_t a1) {
+    return (int64_t)((uint64_t)((uint32_t)a0 + a1) << 56) >> 56;
 }
 
 == 0x11244 widen_mul
@@ -30,8 +30,8 @@ int64_t widen_mul(uint64_t a0, uint64_t a1) {
 == 0x1124a mixed_sign
 -- decompile
 /* vlk pseudo-C: mixed_sign @ 0x1124a */
-uint64_t mixed_sign(uint64_t a0, uint64_t a1) {
-    return a0 - (a1 << 32 >> 32);
+uint64_t mixed_sign(uint64_t a0, uint32_t a1) {
+    return a0 - ((uint64_t)a1 << 32 >> 32);
 }
 
 == 0x11252 in_range
@@ -44,20 +44,18 @@ int32_t in_range(int64_t a0, int64_t a1, int64_t a2) {
 == 0x11262 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x11262 */
-uint32_t rotate_left(int32_t a0, int32_t a1) {
-    return (int32_t)((a0 & 0xffffffff) >> (-(uint32_t)a1 & 0x1f)) | (int32_t)((uint64_t)a0 << (a1 & 0x1f));
+uint32_t rotate_left(uint32_t a0, uint32_t a1) {
+    return (int32_t)(a0 >> (-a1 & 0x1f)) | (int32_t)(a0 << (a1 & 0x1f));
 }
 
 == 0x11272 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x11272 */
-int32_t popcount(int64_t a0) {
-    int32_t result = 0;
-    if (a0 != 0) {
-        do {
-            a0 &= (int32_t)(int64_t)((uint64_t)a0 - 1);
-            result = (uint32_t)result + 1;
-        } while (a0 != 0);
+int32_t popcount(uint64_t a0) {
+    uint32_t result = 0;
+    while (a0 != 0) {
+        a0 &= (int32_t)(a0 - 1);
+        ++result;
     }
     return result;
 }
@@ -65,8 +63,8 @@ int32_t popcount(int64_t a0) {
 == 0x11284 byte_swap
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x11284 */
-uint64_t byte_swap(int32_t a0) {
-    return (int32_t)((uint64_t)a0 << 24) | (0xff00 & a0) << 8 | ((uint64_t)a0 >> 8 & 0xff00 | (int32_t)((a0 & 0xffffffff) >> 24));
+uint64_t byte_swap(uint32_t a0) {
+    return (int64_t)(int32_t)(a0 << 24) | (0xff00 & a0) << 8 | (a0 >> 8 & 0xff00 | (int32_t)(a0 >> 24));
 }
 
 == 0x112a4 min3
@@ -75,10 +73,10 @@ uint64_t byte_swap(int32_t a0) {
 int64_t min3(int64_t a0, int64_t a1, int64_t a2) {
     if (a0 >= a1) {
         int64_t v1 = a1;
-        if (a1 < a2) {
-            return v1;
+        if (a1 >= a2) {
+            return a2;
         }
-        return a2;
+        return v1;
     }
     if (a0 >= a2) {
         return a2;

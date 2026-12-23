@@ -1,0 +1,103 @@
+# i386/struct_calls.O0.elf: elf i386 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401180 47 state_tally symtab,dwarf,unwind
+0x4011b0 120 state_fill symtab,dwarf,unwind
+0x401230 196 state_step symtab,dwarf,unwind
+0x401300 116 stream_run symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct counts { unsigned short freq; unsigned short len; };
+struct state {
+    uint32_t owner; /* struct stream * */
+    uint32_t window; /* unsigned char * */
+    uint32_t pending;
+    int level;
+    unsigned int lookahead;
+    unsigned int position;
+    struct counts tree[16];
+    unsigned short bits;
+    uint8_t gap_0x5a[0x2];
+    int valid;
+    int32_t start;
+};
+struct stream {
+    uint32_t next; /* const unsigned char * */
+    unsigned int avail;
+    uint32_t state; /* struct state * */
+    int32_t total;
+};
+
+int state_fill(struct state *s, int flush);
+int state_step(struct state *s, int flush);
+void state_tally(struct state *s, unsigned char symbol);
+/* end vlk prelude */
+
+== 0x401180 state_tally
+-- decompile
+/* vlk pseudo-C: state_tally @ 0x401180 */
+void state_tally(struct state *s, unsigned char symbol) {
+    struct state *v1 = s;
+    int32_t v2 = symbol & 0xf;
+    ++*(uint16_t *)((uint8_t *)v1 + v2 * 0x4 + 0x18);
+    uintptr_t t1 = (uintptr_t)&s->pending;
+    ++*(uint32_t *)t1;
+}
+
+== 0x4011b0 state_fill
+-- decompile
+/* vlk pseudo-C: state_fill @ 0x4011b0 */
+int state_fill(struct state *s, int flush) {
+    while (s->lookahead < 4) {
+        if (*(uint32_t *)(uintptr_t)(s->owner + 4) == 0) {
+            return flush;
+        }
+        struct stream *v1 = (struct stream *)(uintptr_t)s->owner;
+        uintptr_t v2 = v1->next;
+        v1->next = v2 + 1;
+        *(uint8_t *)(uintptr_t)(s->window + (s->position + s->lookahead)) = *(uint8_t *)v2;
+        struct stream *v4 = (struct stream *)(uintptr_t)s->owner;
+        --v4->avail;
+        uintptr_t t1 = (uintptr_t)&s->lookahead;
+        ++*(uint32_t *)t1;
+    }
+    return 0;
+}
+
+== 0x401230 state_step
+-- decompile
+/* vlk pseudo-C: state_step @ 0x401230 */
+int state_step(struct state *s, int flush) {
+    int32_t v1 = state_fill(s, flush);
+    if (v1 != 0 || s->lookahead == 0) {
+        return -1;
+    }
+    state_tally(s, *(uint8_t *)(uintptr_t)(s->window + s->position));
+    uintptr_t t1 = (uintptr_t)&s->position;
+    ++*(uint32_t *)t1;
+    t1 = (uintptr_t)&s->lookahead;
+    --*(uint32_t *)t1;
+    s->bits = s->bits << 1 | s->level & 0x1;
+    if (s->start < 0) {
+        s->start = s->position;
+    }
+    return s->valid;
+}
+
+== 0x401300 stream_run
+-- decompile
+/* vlk pseudo-C: stream_run @ 0x401300 */
+int stream_run(struct stream *strm, int flush) {
+    struct state *s; /* [sp-10] */
+    uint32_t result; /* [sp-c] */
+
+    s = (struct state *)(uintptr_t)strm->state;
+    if (s == 0 || s->owner != (uintptr_t)strm) {
+        result = 0xfffffffe;
+    } else {
+        int32_t v1 = state_step(s, flush);
+        uintptr_t t1 = (uintptr_t)&strm->total;
+        *(uint32_t *)t1 += s->pending;
+        result = v1;
+    }
+    return result;
+}

@@ -21,12 +21,12 @@ static inline int32_t vlk_int32_from_double_or_min(double x) {
 == 0x2011e0 average
 -- decompile
 /* vlk pseudo-C: average @ 0x2011e0 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
     double v1 = 0.0;
-    double *v2 = values + n;
+    const double *v2 = values + n;
     do {
         v1 = v1 + *values;
         ++values;

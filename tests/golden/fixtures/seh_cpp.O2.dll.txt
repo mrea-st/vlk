@@ -19,7 +19,7 @@ uint64_t _imported_value__YAHH_Z();
 /* vlk pseudo-C: cpp_catch @ 0x180001000 */
 /* ref: 0x1800020a8 .rdata */
 int32_t cpp_catch(void) {
-    return _imported_value__YAHH_Z();
+    return /* unknown call arguments */ _imported_value__YAHH_Z();
 }
 -- references
 0x1800020a8 .rdata

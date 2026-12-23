@@ -1,0 +1,36 @@
+# i386/tail_calls.O0.elf: elf i386 no entry, 3 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401150 25 tail_one symtab,dwarf,unwind
+0x401170 40 tail_two symtab,dwarf,unwind
+0x4011a0 24 tail_three symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+int tail_one(int x);
+/* end vlk prelude */
+
+== 0x401150 tail_one
+-- decompile
+/* vlk pseudo-C: tail_one @ 0x401150 */
+int tail_one(int x) {
+    volatile uint32_t y; /* [sp-8] */
+
+    y = (uint32_t)x * 3;
+    return y + 1;
+}
+
+== 0x401170 tail_two
+-- decompile
+/* vlk pseudo-C: tail_two @ 0x401170 */
+int tail_two(int x) {
+    return tail_one((uint32_t)x + 2);
+}
+
+== 0x4011a0 tail_three
+-- decompile
+/* vlk pseudo-C: tail_three @ 0x4011a0 */
+int tail_three(int x) {
+    volatile uint32_t z; /* [sp-8] */
+
+    z = (uint32_t)x - 7;
+    return z;
+}

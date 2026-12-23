@@ -37,11 +37,11 @@ long long mixed_sign(int a, unsigned int b) {
 -- decompile
 /* vlk pseudo-C: in_range @ 0x201ac */
 _Bool in_range(int x, int lo, int hi) {
-    uint8_t v1 = 0;
+    uint8_t result = 0;
     if (x >= lo) {
-        return x <= hi;
+        result = x <= hi;
     }
-    return v1;
+    return result;
 }
 
 == 0x20204 rotate_left
@@ -58,7 +58,7 @@ int popcount(unsigned int x) {
     int32_t result = 0;
     while (x != 0) {
         x &= x - 1;
-        result = (uint32_t)result + 1;
+        result += 1U;
     }
     return result;
 }

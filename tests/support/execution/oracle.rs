@@ -3433,7 +3433,6 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
         let declared_widths = declared.map(|declared| declared.widths(isa));
         // Where the host's arguments start, past the address of the result.
         let first = usize::from(context.case.result_addresses.contains(&b.target));
-        let mut host_stack = 0;
         for (position, bits) in site.integers.iter().enumerate() {
             let declared = match declared.zip(declared_widths.as_ref()) {
                 Some((declared, widths)) => match widths.get(position) {
@@ -3450,13 +3449,18 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
             let Some(binary) = context.unit.passed(a, named, position) else {
                 continue;
             };
-            let host = if (further && host_convention == Convention::AppleArm64)
-                || first + position >= host_convention.arguments().len()
-            {
-                let value = b.stack.get(host_stack).copied();
-                host_stack += 1;
-                match value {
-                    Some(value) => value,
+            let in_registers = host_convention.arguments().len();
+            let word = match named {
+                Some(named) if further && host_convention == Convention::AppleArm64 => {
+                    Some(position - named.min(in_registers - first))
+                }
+                // The word of the result's address comes first on both stacks.
+                _ if in_registers == 0 => Some(position),
+                _ => (first + position).checked_sub(in_registers),
+            };
+            let host = if let Some(word) = word {
+                match b.stack.get(word) {
+                    Some(value) => *value,
                     None => continue,
                 }
             } else {
@@ -4064,7 +4068,14 @@ fn build(
                         .lines()
                         .find_map(|line| line.split_once("error: "))
                         .map_or(&*stderr, |(_, message)| message);
-                    failures.insert(*index, format!("{UNCOMPILED}: {message}"));
+                    // An integer in the binary's system, a pointer in this one.
+                    let other_type = cfg!(target_os = "macos") && message.contains("'pthread_t ");
+                    let reason = if other_type {
+                        "the host declares pthread_t as a pointer".to_owned()
+                    } else {
+                        format!("{UNCOMPILED}: {message}")
+                    };
+                    failures.insert(*index, reason);
                 }
                 compiled.status.success()
             });

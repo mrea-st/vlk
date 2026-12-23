@@ -55,7 +55,7 @@ fn folded_calls_keep_the_temporary_integer_conversion() {
                         }],
                         ..Call::to(0x1000, Convention::SysV).with_args(vec![])
                     }),
-                    Stmt::ret(Expr::bin(
+                    Stmt::ret(Expr::inferred(
                         op,
                         if op == BinOp::Sar {
                             Expr::reg(VARIABLE_BASE, 64)

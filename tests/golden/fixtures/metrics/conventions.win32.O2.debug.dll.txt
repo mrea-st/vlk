@@ -7,10 +7,10 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t _cdecl_add();
-uint64_t _fastcall_add_12();
-uint64_t _stdcall_add_8();
-uint64_t _thiscall_add();
+int _cdecl_add(int a, int b);
+int _fastcall_add_12(int a, int b, int c);
+int _stdcall_add_8(int a, int b);
+int _thiscall_add(int a, int b);
 /* end vlk prelude */
 
 == 0x10001000 _cdecl_add
@@ -46,8 +46,8 @@ int _thiscall_add(int a, int b) {
 /* vlk pseudo-C: _call_conventions @ 0x10001040 */
 int _call_conventions(int x) {
     int32_t v1 = x;
-    uint32_t v2 = (uint32_t)(_cdecl_add(v1, 1));
-    uint32_t v4 = (uint32_t)(_stdcall_add_8(v1, 2));
-    uint32_t v7 = ((uint32_t)(_fastcall_add_12(v1, 3, 4))) + (v4 + v2);
-    return ((uint32_t)(_thiscall_add(v1, 5))) + v7;
+    uint32_t v2 = _cdecl_add(v1, 1);
+    uint32_t v4 = _stdcall_add_8(v1, 2);
+    uint32_t v6 = _fastcall_add_12(v1, 3, 4);
+    return (uint32_t)_thiscall_add(v1, 5) + (v6 + (v4 + v2));
 }

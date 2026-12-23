@@ -21,18 +21,15 @@ static inline int32_t vlk_int32_from_double_or_min(double x) {
 == 0x180001000 average
 -- decompile
 /* vlk pseudo-C: average @ 0x180001000 */
-double average(double *values, int n) {
-    double local_0; /* [sp-18] */
-    int32_t i; /* [sp-1c] */
-
-    local_0 = 0.0;
-    for (i = 0; i < n; i++) {
-        local_0 = values[i] + local_0;
+double average(const double *values, int n) {
+    double v1 = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+        v1 = values[i] + v1;
     }
     if (n <= 0) {
         return 0.0;
     }
-    return local_0 / n;
+    return v1 / n;
 }
 
 == 0x180001090 lerp

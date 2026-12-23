@@ -9,7 +9,6 @@
 0x201a8 20 min3 symtab,dwarf,unwind
 0x201bc 12 labs_value symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 /* end vlk prelude */
 
@@ -45,32 +44,24 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x2016c */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    uint8_t v1 = -k;
-    return x >> (v1 & 0x1f) | x << (32 - v1 & 0x1f);
+    uint32_t t1 = -k & 0x1f;
+    return x >> t1 | x << (32 - t1 & 0x1f);
 }
 
 == 0x20178 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x20178 */
 int popcount(unsigned int x) {
-    int32_t v1 = x;
-    int32_t v2 = 0;
     if (x == 0) {
-        x = 0;
+        return 0;
     }
-    if (v1 != v2) {
-        uint32_t v3 = x;
-        int32_t v4 = 0;
-        while (true) {
-            uint32_t v5 = v3 - 1;
-            v4 = (uint32_t)v4 + 1;
-            int32_t v6 = v5 & v3;
-            v3 = v5 & v3;
-            if (v6 == 0) break;
-        }
-        return v4;
+    uint32_t v1 = x;
+    int32_t v2 = 0;
+    while (v1 != 0) {
+        v2 += 1U;
+        v1 &= v1 - 1;
     }
-    return x;
+    return v2;
 }
 
 == 0x201a0 byte_swap

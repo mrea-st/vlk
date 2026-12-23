@@ -23,8 +23,8 @@ int32_t narrow_add(int32_t a0, int32_t a1) {
 == 0x20220 widen_mul
 -- decompile
 /* vlk pseudo-C: widen_mul @ 0x20220 */
-int32_t widen_mul(int32_t a0, int32_t a1) {
-    return (uint32_t)a1 * a0;
+int32_t widen_mul(uint32_t a0, uint32_t a1) {
+    return a1 * a0;
 }
 
 == 0x20228 mixed_sign
@@ -44,20 +44,19 @@ int32_t in_range(int64_t a0, int64_t a1, int64_t a2) {
 == 0x20250 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x20250 */
-uint32_t rotate_left(int32_t a0, int32_t a1) {
-    return (uint32_t)a0 >> ((int32_t)-(uint32_t)a1 & 0x1f) | (uint32_t)a0 << (32 - (uint32_t)(int32_t)-(uint32_t)a1 & 0x1f);
+uint32_t rotate_left(uint32_t a0, uint32_t a1) {
+    uint32_t t1 = -a1 & 0x1f;
+    return a0 >> (int32_t)t1 | a0 << (32 - (int32_t)t1 & 0x1f);
 }
 
 == 0x20260 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x20260 */
-int32_t popcount(int64_t a0) {
-    int32_t result = 0;
-    if (a0 != 0) {
-        do {
-            a0 = (int32_t)(int64_t)((uint64_t)a0 - 1) & a0;
-            result = (uint32_t)result + 1;
-        } while (a0 != 0);
+int32_t popcount(uint64_t a0) {
+    uint32_t result = 0;
+    while (a0 != 0) {
+        a0 &= (int32_t)(a0 - 1);
+        ++result;
     }
     return result;
 }
@@ -66,7 +65,8 @@ int32_t popcount(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: byte_swap @ 0x20280 */
 uint32_t byte_swap(int32_t a0) {
-    return ((int32_t)((uint64_t)(a0 & 0xff00ff) << 8 | a0 >> 8 & 0xff00ff) & 0xffffffff) >> 16 | ((uint64_t)(a0 & 0xff00ff) << 8 | a0 >> 8 & 0xff00ff) << 16;
+    uint32_t v1 = (uint64_t)(a0 & 0xff00ff) << 8 | a0 >> 8 & 0xff00ff;
+    return ((int32_t)v1 & 0xffffffff) >> 16 | v1 << 16;
 }
 
 == 0x20290 min3

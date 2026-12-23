@@ -20,24 +20,24 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g_sink; /* address: 0x30504 */
+extern volatile int g_sink; /* address: 0x30504 */
 
-void c0();
-void c1();
-void c10();
-void c11();
-void c12();
-void c13();
-void c14();
-void c15();
-void c2();
-void c3();
-void c4();
-void c5();
-void c6();
-void c7();
-void c8();
-void c9();
+void c0(void);
+void c1(void);
+void c10(void);
+void c11(void);
+void c12(void);
+void c13(void);
+void c14(void);
+void c15(void);
+void c2(void);
+void c3(void);
+void c4(void);
+void c5(void);
+void c6(void);
+void c7(void);
+void c8(void);
+void c9(void);
 /* end vlk prelude */
 
 == 0x2018c dense
@@ -46,62 +46,59 @@ void c9();
 /* ref: 0x30504 .bss */
 int dense(int x) {
     uint32_t v1 = (uint32_t)x - 10;
-    if (v1 <= 15) {
-        switch (v1) {
-        case 0:
-            c0();
-            return g_sink;
-        case 1:
-            c1();
-            return g_sink;
-        case 2:
-            c2();
-            return g_sink;
-        case 3:
-            c3();
-            return g_sink;
-        case 4:
-            c4();
-            return g_sink;
-        case 5:
-            c5();
-            return g_sink;
-        case 6:
-            c6();
-            return g_sink;
-        case 7:
-            c7();
-            return g_sink;
-        case 8:
-            c8();
-            return g_sink;
-        case 9:
-            c9();
-            return g_sink;
-        case 10:
-            c10();
-            return g_sink;
-        case 11:
-            c11();
-            return g_sink;
-        case 12:
-            c12();
-            return g_sink;
-        case 13:
-            c13();
-            return g_sink;
-        case 14:
-            c14();
-            return g_sink;
-        case 15:
-            c15();
-            return g_sink;
-        default:
-            __builtin_unreachable();
-        }
+    switch (v1 + 10) {
+    case 10:
+        c0();
+        break;
+    case 11:
+        c1();
+        break;
+    case 12:
+        c2();
+        break;
+    case 13:
+        c3();
+        break;
+    case 14:
+        c4();
+        break;
+    case 15:
+        c5();
+        break;
+    case 16:
+        c6();
+        break;
+    case 17:
+        c7();
+        break;
+    case 18:
+        c8();
+        break;
+    case 19:
+        c9();
+        break;
+    case 20:
+        c10();
+        break;
+    case 21:
+        c11();
+        break;
+    case 22:
+        c12();
+        break;
+    case 23:
+        c13();
+        break;
+    case 24:
+        c14();
+        break;
+    case 25:
+        c15();
+        break;
+    default:
+        g_sink = 0;
         return g_sink;
     }
-    g_sink = 0;
     return g_sink;
 }
 -- references
@@ -112,7 +109,7 @@ int dense(int x) {
 /* vlk pseudo-C: c0 @ 0x2029c */
 /* ref: 0x30504 .bss */
 void c0(void) {
-    g_sink += 11;
+    g_sink += 11U;
 }
 -- references
 0x30504 .bss
@@ -122,7 +119,7 @@ void c0(void) {
 /* vlk pseudo-C: c1 @ 0x202c0 */
 /* ref: 0x30504 .bss */
 void c1(void) {
-    g_sink ^= 18;
+    g_sink ^= 0x12;
 }
 -- references
 0x30504 .bss
@@ -132,7 +129,7 @@ void c1(void) {
 /* vlk pseudo-C: c2 @ 0x202e4 */
 /* ref: 0x30504 .bss */
 void c2(void) {
-    g_sink -= 25;
+    g_sink -= 25U;
 }
 -- references
 0x30504 .bss
@@ -142,7 +139,7 @@ void c2(void) {
 /* vlk pseudo-C: c3 @ 0x20308 */
 /* ref: 0x30504 .bss */
 void c3(void) {
-    g_sink |= 32;
+    g_sink |= 0x20;
 }
 -- references
 0x30504 .bss
@@ -152,7 +149,7 @@ void c3(void) {
 /* vlk pseudo-C: c4 @ 0x2032c */
 /* ref: 0x30504 .bss */
 void c4(void) {
-    g_sink += 39;
+    g_sink += 39U;
 }
 -- references
 0x30504 .bss
@@ -162,7 +159,7 @@ void c4(void) {
 /* vlk pseudo-C: c5 @ 0x20350 */
 /* ref: 0x30504 .bss */
 void c5(void) {
-    g_sink ^= 46;
+    g_sink ^= 0x2e;
 }
 -- references
 0x30504 .bss
@@ -172,7 +169,7 @@ void c5(void) {
 /* vlk pseudo-C: c6 @ 0x20374 */
 /* ref: 0x30504 .bss */
 void c6(void) {
-    g_sink -= 53;
+    g_sink -= 53U;
 }
 -- references
 0x30504 .bss
@@ -182,7 +179,7 @@ void c6(void) {
 /* vlk pseudo-C: c7 @ 0x20398 */
 /* ref: 0x30504 .bss */
 void c7(void) {
-    g_sink |= 60;
+    g_sink |= 0x3c;
 }
 -- references
 0x30504 .bss
@@ -192,7 +189,7 @@ void c7(void) {
 /* vlk pseudo-C: c8 @ 0x203bc */
 /* ref: 0x30504 .bss */
 void c8(void) {
-    g_sink += 67;
+    g_sink += 67U;
 }
 -- references
 0x30504 .bss
@@ -202,7 +199,7 @@ void c8(void) {
 /* vlk pseudo-C: c9 @ 0x203e0 */
 /* ref: 0x30504 .bss */
 void c9(void) {
-    g_sink ^= 74;
+    g_sink ^= 0x4a;
 }
 -- references
 0x30504 .bss
@@ -212,7 +209,7 @@ void c9(void) {
 /* vlk pseudo-C: c10 @ 0x20404 */
 /* ref: 0x30504 .bss */
 void c10(void) {
-    g_sink -= 81;
+    g_sink -= 81U;
 }
 -- references
 0x30504 .bss
@@ -222,7 +219,7 @@ void c10(void) {
 /* vlk pseudo-C: c11 @ 0x20428 */
 /* ref: 0x30504 .bss */
 void c11(void) {
-    g_sink |= 88;
+    g_sink |= 0x58;
 }
 -- references
 0x30504 .bss
@@ -232,7 +229,7 @@ void c11(void) {
 /* vlk pseudo-C: c12 @ 0x2044c */
 /* ref: 0x30504 .bss */
 void c12(void) {
-    g_sink += 95;
+    g_sink += 95U;
 }
 -- references
 0x30504 .bss
@@ -242,7 +239,7 @@ void c12(void) {
 /* vlk pseudo-C: c13 @ 0x20470 */
 /* ref: 0x30504 .bss */
 void c13(void) {
-    g_sink ^= 102;
+    g_sink ^= 0x66;
 }
 -- references
 0x30504 .bss
@@ -252,7 +249,7 @@ void c13(void) {
 /* vlk pseudo-C: c14 @ 0x20494 */
 /* ref: 0x30504 .bss */
 void c14(void) {
-    g_sink -= 109;
+    g_sink -= 109U;
 }
 -- references
 0x30504 .bss
@@ -262,7 +259,7 @@ void c14(void) {
 /* vlk pseudo-C: c15 @ 0x204b8 */
 /* ref: 0x30504 .bss */
 void c15(void) {
-    g_sink |= 116;
+    g_sink |= 0x74;
 }
 -- references
 0x30504 .bss
@@ -271,21 +268,12 @@ void c15(void) {
 -- decompile
 /* vlk pseudo-C: sparse @ 0x204dc */
 int sparse(int x) {
-    int32_t v1 = x;
-    int32_t v2 = 1;
-    if (x == 1) {
-        x = 100;
+    switch (x) {
+    case 1:
+        return 100;
+    case 300:
+        return 300;
+    default:
+        return (x == 50 ? 7 : 0xffffffff);
     }
-    if (v1 != v2) {
-        int32_t v5 = x;
-        int32_t v6 = 300;
-        if (x == 300) {
-            x = 300;
-        }
-        if (v5 != v6) {
-            return (x == 50 ? 7 : 0xffffffff);
-        }
-        return x;
-    }
-    return x;
 }

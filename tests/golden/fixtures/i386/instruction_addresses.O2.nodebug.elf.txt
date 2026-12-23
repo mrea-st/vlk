@@ -1,0 +1,58 @@
+# i386/instruction_addresses.O2.nodebug.elf: elf i386 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401180 23 address_effect symtab,unwind
+0x401198 8 address_add symtab,unwind
+0x4011a0 14 address_store symtab,unwind
+0x4011b0 30 address_branch symtab,unwind
+0x4011d0 38 address_call symtab,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t address_effect_value; /* address: 0x402204 */
+
+void address_effect(uint32_t a0);
+/* end vlk prelude */
+
+== 0x401180 address_effect
+-- decompile
+/* vlk pseudo-C: address_effect @ 0x401180 */
+/* ref: 0x402204 .bss */
+void address_effect(uint32_t a0) {
+    address_effect_value = a0;
+}
+-- references
+0x402204 .bss
+
+== 0x401198 address_add
+-- decompile
+/* vlk pseudo-C: address_add @ 0x401198 */
+int32_t address_add(uint32_t a0) {
+    return a0 + 7;
+}
+
+== 0x4011a0 address_store
+-- decompile
+/* vlk pseudo-C: address_store @ 0x4011a0 */
+int32_t address_store(uint32_t *a0, uint32_t a1) {
+    int32_t v1 = a1 + 3;
+    *a0 = v1;
+    return v1;
+}
+
+== 0x4011b0 address_branch
+-- decompile
+/* vlk pseudo-C: address_branch @ 0x4011b0 */
+int32_t address_branch(uint32_t *a0, uint32_t a1) {
+    uint32_t v1 = a1;
+    uint32_t v3 = ((v1 & 0x1) == 0 ? v1 ^ 0x55 : v1 + 3);
+    *a0 = v3;
+    return v3 + 7;
+}
+
+== 0x4011d0 address_call
+-- decompile
+/* vlk pseudo-C: address_call @ 0x4011d0 */
+int32_t address_call(uint32_t a0) {
+    int32_t v1 = a0;
+    address_effect(v1);
+    return (uint32_t)v1 + 7;
+}

@@ -129,11 +129,6 @@ pub fn operand_width(lhs: &Expr, rhs: &Expr) -> u32 {
     }
 }
 
-/// The width of a comparison no instruction gives one: that of the wider operand.
-pub fn comparison_width(lhs: &Expr, rhs: &Expr) -> u8 {
-    operand_width(lhs, rhs) as u8
-}
-
 /// What an index equals, in the `width` bits a switch reads of it, to take the case `number`.
 pub fn case(number: i64, width: u8) -> u64 {
     number as u64 & mask(u32::from(width))

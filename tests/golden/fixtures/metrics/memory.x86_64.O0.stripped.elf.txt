@@ -8,7 +8,6 @@
 0x2013f0 34 - unwind,prologue
 0x201420 44 - unwind,prologue
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern uint32_t g_202450[]; /* address: 0x202450 */
@@ -17,48 +16,32 @@ extern uint32_t g_202450[]; /* address: 0x202450 */
 == 0x201280 -
 -- decompile
 /* vlk pseudo-C: sub_201280 @ 0x201280 */
-int64_t sub_201280(uint8_t *a0, uint8_t *a1, int64_t a2) {
-    uint64_t v1;
-    int64_t local_0; /* [sp-28] */
+int64_t sub_201280(uint8_t *a0, uint8_t *a1, uint64_t a2) {
+    uint64_t i;
 
-    local_0 = 0;
-    while (true) {
-        v1 = local_0;
-        if (v1 >= a2) break;
-        a0[local_0] = a1[local_0];
-        local_0 += 1;
+    for (i = 0; i < a2; i++) {
+        a0[i] = a1[i];
     }
-    return v1;
+    return i;
 }
 
 == 0x2012d0 -
 -- decompile
 /* vlk pseudo-C: sub_2012d0 @ 0x2012d0 */
-int64_t sub_2012d0(uint8_t *a0, int32_t a1, int64_t a2) {
-    uint64_t v1;
-    uint8_t local_0; /* [sp-11] */
-    int64_t local_1; /* [sp-28] */
+int64_t sub_2012d0(uint8_t *a0, int32_t a1, uint64_t a2) {
+    uint64_t i;
 
-    local_0 = a1;
-    local_1 = 0;
-    while (true) {
-        v1 = local_1;
-        if (v1 >= a2) break;
-        a0[local_1] = local_0;
-        local_1 += 1;
+    for (i = 0; i < a2; i++) {
+        a0[i] = a1;
     }
-    return v1;
+    return i;
 }
 
 == 0x201320 -
 -- decompile
 /* vlk pseudo-C: sub_201320 @ 0x201320 */
 int64_t sub_201320(const char *a0) {
-    int64_t i; /* [sp-18] */
-
-    for (i = 0; a0[i] != 0; i++) {
-    }
-    return i;
+    return __builtin_strlen(a0);
 }
 
 == 0x201360 -
@@ -76,7 +59,7 @@ int32_t sub_201360(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: sub_201390 @ 0x201390 */
 /* ref: 0x202450 .bss */
 int64_t sub_201390(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t *v1 = (uint32_t *)(uintptr_t)(0x202450 + ((a0 & 0x3) << 5));
+    uint32_t *v1 = (uint32_t *)((uintptr_t)&g_202450 + ((a0 & 0x3) << 5));
     v1[a1 & 0x7] = a2;
     return (uintptr_t)v1;
 }
@@ -101,10 +84,8 @@ int32_t sub_2013f0(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_201420 @ 0x201420 */
 uint32_t *sub_201420(uint32_t *a0, uint32_t *a1) {
-    uint32_t local_0; /* [sp-1c] */
-
-    local_0 = *a0;
+    int32_t v2 = *a0;
     *a0 = *a1;
-    *a1 = local_0;
+    *a1 = v2;
     return a1;
 }

@@ -123,7 +123,7 @@ long long lmod10x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x201420 */
 unsigned long long umod10x(unsigned long long x) {
-    return x - ((uint64_t)(((unsigned __int128)x * 0xcccccccccccccccd) >> 64) >> 2 & 0xfffffffffffffffe) * 5;
+    return x % 10;
 }
 
 == 0x201450 pdiv64

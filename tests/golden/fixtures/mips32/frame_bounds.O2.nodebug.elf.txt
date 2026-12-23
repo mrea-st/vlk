@@ -7,28 +7,27 @@
 == 0x20150 frame_bounds
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
-int32_t frame_bounds(uint32_t a0, uint32_t a1) {
-    uintptr_t v1;
-    uintptr_t i;
-    _Alignas(16) uint8_t local_0[0x210]; /* [sp-200] */
+int32_t frame_bounds(uint64_t a0) {
+    _Alignas(16) uint8_t local_0[0x200]; /* [sp-200] */
 
-    v1 = (uintptr_t)(local_0);
-    int32_t v2 = (uintptr_t)(local_0 + 0x200);
+    uint32_t v7 = a0;
+    uint32_t v8 = a0 >> 32;
+    uintptr_t i = (uintptr_t)(local_0);
     do {
-        uint64_t v4 = (uint64_t)a0 * 0x19660d;
-        uint32_t v5 = v4;
-        *(uint32_t *)(uintptr_t)(uint32_t)v1 = a0;
-        *(uint32_t *)((v1 + 4) & 0xffffffff) = a1;
-        uint32_t v6 = (v4 >> 32) + a1 * 0x19660d;
-        a0 = v5 + 0x3c6ef35f;
-        a1 = v6 + (a0 < v5);
-        v1 = (v1 + 8) & 0xffffffff;
-    } while ((uint32_t)v1 != (uint32_t)v2);
+        uint64_t v2 = (uint64_t)v7 * 0x19660d;
+        uint32_t v3 = v2;
+        *(uint32_t *)i = v7;
+        *(uint32_t *)(i + 0x4) = v8;
+        v7 = v3 + 0x3c6ef35f;
+        v8 = (v2 >> 32) + v8 * 0x19660d + (v7 < v3);
+        i += 8;
+    } while (i != (uintptr_t)(local_0 + 0x200));
     int32_t result = 0;
-    i = (uintptr_t)(local_0);
+    uintptr_t i_2 = (uintptr_t)(local_0);
     do {
-        result = *(uint32_t *)(uintptr_t)(uint32_t)i ^ result;
-        i = (i + 8) & 0xffffffff;
-    } while ((uint32_t)i != (uint32_t)v2);
+        int32_t v9 = *(uint32_t *)(i_2 + 0x4);
+        result ^= *(uint32_t *)i_2;
+        i_2 += 8;
+    } while (i_2 != (uintptr_t)(local_0 + 0x200));
     return result;
 }

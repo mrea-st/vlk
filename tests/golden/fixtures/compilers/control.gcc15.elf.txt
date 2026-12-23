@@ -13,7 +13,7 @@
 == 0x201240 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x201240 */
-int matrix_trace(int *m, int n) {
+int matrix_trace(const int *m, int n) {
     if (n <= 0) {
         return 0;
     }
@@ -25,24 +25,21 @@ int matrix_trace(int *m, int n) {
         int64_t v6 = (int32_t)((uint32_t)v3 + v2);
         for (;;) {
             uint32_t v7 = v5 + 1;
-            if (v3 != v5) {
-                if (n == v7) {
-                    break;
-                }
-            } else {
-                v4 = (uint32_t)v4 + m[v6];
-                if (n == v7) {
-                    break;
-                }
+            if (v3 == v5) {
+                v4 += (uint32_t)m[v6];
+            }
+            if (n == v7) {
+                break;
             }
             v5 = v7;
         }
-        v2 = (uint32_t)v2 + n;
+        v2 += (uint32_t)n;
         if (v3 == v5) {
-            return v4;
+            break;
         }
-        v3 = (uint32_t)v3 + 1;
+        v3 += 1U;
     }
+    return v4;
 }
 
 == 0x201290 cleanup_on_error
@@ -60,11 +57,10 @@ int cleanup_on_error(int a, int b, int *out) {
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x2012b0 */
 int fallthrough(int x) {
-    int64_t v2 = 2;
     if (x == 2) {
         return 4;
     }
-    if ((uint32_t)x > v2) {
+    if (x > 2) {
         return (uint32_t)((x == 3) * 9) - 1;
     }
     if (x == 0) {
@@ -77,11 +73,10 @@ int fallthrough(int x) {
 -- decompile
 /* vlk pseudo-C: sparse @ 0x2012f0 */
 int sparse(int x) {
-    int64_t v2 = 1000;
     if (x == 1000) {
         return 30;
     }
-    if ((uint32_t)x > v2) {
+    if (x > 1000) {
         return (x == 10000 ? 40 : 0);
     }
     if (x == 1) {
@@ -93,61 +88,67 @@ int sparse(int x) {
 == 0x201340 short_circuit
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x201340 */
-int short_circuit(int *p, int n) {
-    if (p != 0 && n > 0) {
-        int32_t v1 = *p;
-        if (v1 == 1) {
-            return v1;
-        }
-        return p[(int64_t)n - 1] == 1;
+int short_circuit(const int *p, int n) {
+    if (p == 0 || n <= 0) {
+        return 0;
     }
-    return 0;
+    int32_t v1 = *p;
+    if (v1 == 1) {
+        return v1;
+    }
+    return p[(int64_t)n - 1] == 1;
 }
 
 == 0x201370 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x201370 */
-int skip_negatives(int *p, int n) {
+int skip_negatives(const int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    int32_t v2 = 0;
-    int *v3 = p + n;
+    int32_t v1 = 0;
+    const int *v2 = p + n;
     do {
-        int32_t v4 = *p;
-        v2 = (v4 >= 0 ? (uint32_t)v2 + v4 : v2);
+        int32_t v3 = *p;
+        v1 = (v3 >= 0 ? (uint32_t)v1 + v3 : v1);
         ++p;
-    } while (v3 != p);
-    return v2;
+    } while (v2 != p);
+    return v1;
 }
 
 == 0x2013a0 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x2013a0 */
-int find_pair(int *p, int n, int target) {
+int find_pair(const int *p, int n, int target) {
     if (n <= 0) {
         return -1;
     }
     int64_t v1 = 0;
-    int64_t v3 = (uint64_t)((uint32_t)n - 1) << 2;
+    int64_t v3 = ((uint64_t)(uint32_t)n - 0x1) << 2;
     int64_t v5 = -4;
     int64_t v6 = 0;
-    if (v3 != 0) {
-        do {
-            uint32_t v8 = p[v1 / 4];
-            int64_t v7 = (uint64_t)v6 + 1;
-            int64_t v9 = v7;
-            uint32_t *v10 = p + (int64_t)((uint64_t)(v1 / 4) + v5 / 4);
-            do {
-                if (v10[(int64_t)((uint64_t)v9 + 1)] + v8 == target) {
-                    return (uint64_t)n * v6 + v9;
-                }
-                v9 = (uint64_t)v9 + 1;
-            } while (n > (int32_t)v9);
-            v1 = (uint64_t)v1 + 4;
-            v5 = (uint64_t)v5 - 4;
-            v6 = v7;
-        } while (v1 != v3);
+    if (v3 == 0) {
+        return -1;
     }
-    return -1;
+    for (;;) {
+        uint32_t v8 = p[v1 / 4];
+        int64_t v7 = (uint64_t)v6 + 1;
+        int64_t v9 = v7;
+        uint32_t *v10 = (uint32_t *)(p + (int64_t)((uint64_t)(v1 / 4) + v5 / 4));
+        for (;;) {
+            if (v10[(int64_t)((uint64_t)v9 + 1)] + v8 == target) {
+                return (uint64_t)n * v6 + v9;
+            }
+            v9 += 1ULL;
+            if (n <= (int32_t)v9) {
+                v1 += 4ULL;
+                v5 -= 4ULL;
+                v6 = v7;
+                if (v1 != v3) {
+                    break;
+                }
+                return -1;
+            }
+        }
+    }
 }

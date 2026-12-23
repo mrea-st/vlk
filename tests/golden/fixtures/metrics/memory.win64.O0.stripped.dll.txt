@@ -8,7 +8,6 @@
 0x180001180 42 - unwind,prologue
 0x1800011b0 55 - unwind,prologue
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
 extern uint32_t g_180003000[]; /* address: 0x180003000 */
@@ -17,46 +16,34 @@ extern uint32_t g_180003000[]; /* address: 0x180003000 */
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
-int32_t sub_180001000(uint8_t *a0, uint8_t *a1, int32_t a2) {
-    uint32_t v1;
-    uint32_t local_0; /* [sp-1c] */
+int32_t sub_180001000(uint8_t *a0, uint8_t *a1, uint32_t a2) {
+    uint32_t i;
 
-    local_0 = 0;
-    while (true) {
-        v1 = local_0;
-        if (v1 >= a2) break;
-        a0[local_0] = a1[local_0];
-        local_0 += 1;
+    for (i = 0; i < a2; i++) {
+        a0[i] = a1[i];
     }
-    return v1;
+    return i;
 }
 
 == 0x180001050 -
 -- decompile
 /* vlk pseudo-C: sub_180001050 @ 0x180001050 */
-int32_t sub_180001050(uint8_t *a0, int32_t a1, int32_t a2) {
-    uint32_t v1;
-    uint8_t local_0; /* [sp-5] */
-    uint32_t local_1; /* [sp-14] */
+int32_t sub_180001050(uint8_t *a0, int32_t a1, uint32_t a2) {
+    uint32_t i;
 
-    local_0 = a1;
-    local_1 = 0;
-    while (true) {
-        v1 = local_1;
-        if (v1 >= a2) break;
-        a0[local_1] = local_0;
-        local_1 += 1;
+    for (i = 0; i < a2; i++) {
+        a0[i] = a1;
     }
-    return v1;
+    return i;
 }
 
 == 0x1800010a0 -
 -- decompile
 /* vlk pseudo-C: sub_1800010a0 @ 0x1800010a0 */
 int32_t sub_1800010a0(const char *a0) {
-    uint32_t i; /* [sp-c] */
+    int32_t i;
 
-    for (i = 0; a0[i] != 0; i++) {
+    for (i = 0; a0[(uint32_t)i] != 0; i += 1U) {
     }
     return i;
 }
@@ -76,7 +63,7 @@ int32_t sub_1800010e0(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
 /* ref: 0x180003000 .data */
 int64_t sub_180001110(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t *v1 = (uint32_t *)(0x180003000 + ((a0 & 0x3) << 5));
+    uint32_t *v1 = (uint32_t *)((uintptr_t)&g_180003000 + ((a0 & 0x3) << 5));
     v1[a1 & 0x7] = a2;
     return (uintptr_t)v1;
 }
@@ -101,8 +88,8 @@ int32_t sub_180001180(uint32_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_1800011b0 @ 0x1800011b0 */
 uint32_t *sub_1800011b0(uint32_t *a0, uint32_t *a1) {
-    int32_t v1 = *a0;
+    int32_t v2 = *a0;
     *a0 = *a1;
-    *a1 = v1;
+    *a1 = v2;
     return a1;
 }

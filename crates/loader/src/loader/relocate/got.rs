@@ -181,7 +181,7 @@ pub(in crate::loader) fn build(
         let Some(entry) = address.checked_add(got.bytes.len() as u64) else {
             break;
         };
-        let place = if !placed_at_load(&symbol) {
+        let place = if !placed_at_load(file, &symbol) {
             let place = symbol_address(file, &symbol, bases);
             got.places.insert(entry, place);
             place
@@ -229,7 +229,7 @@ fn place(
     index: SymbolIndex,
 ) -> Option<u64> {
     let symbol = file.symbol_by_index(index).ok()?;
-    if placed_at_load(&symbol) {
+    if placed_at_load(file, &symbol) {
         externals.places.get(&index).copied()
     } else {
         Some(symbol_address(file, &symbol, bases))

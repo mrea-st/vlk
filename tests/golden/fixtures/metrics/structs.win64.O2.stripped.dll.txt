@@ -54,10 +54,8 @@ int32_t sub_180001010(uint16_t *a0, int32_t a1) {
         v3 = 0;
         v4 = 0;
         do {
-            uint32_t v7 = *(int16_t *)(v6 - 0x18) * *(uint32_t *)(v6 - 0x1c);
-            uint32_t v8 = *(int16_t *)(v6 - 0xc) * *(uint32_t *)(v6 - 0x10) + v7 + (v4 + *(int16_t *)(v6 - 0x24) * *(uint32_t *)(v6 - 0x28));
-            v4 = *(int16_t *)v6 * *(uint32_t *)(v6 - 0x4) + v8;
-            v3 = (uint64_t)v3 + 4;
+            v4 = *(int16_t *)v6 * *(uint32_t *)(v6 - 0x4) + (*(int16_t *)(v6 - 0xc) * *(uint32_t *)(v6 - 0x10) + *(int16_t *)(v6 - 0x18) * *(uint32_t *)(v6 - 0x1c) + (v4 + *(int16_t *)(v6 - 0x24) * *(uint32_t *)(v6 - 0x28)));
+            v3 += 4ULL;
             v6 += 0x30;
         } while (v1 != v3);
         if (v2 == 0) {
@@ -67,14 +65,13 @@ int32_t sub_180001010(uint16_t *a0, int32_t a1) {
         v3 = 0;
         v4 = 0;
     }
-    int64_t v10 = (uintptr_t)(a0 + (int64_t)((uint64_t)v3 * 0x6 + 0x4));
-    uint8_t v14 = v2 * 12;
+    int64_t v8 = (uintptr_t)(a0 + (int64_t)((uint64_t)v3 * 0x6 + 0x4));
+    uint8_t v11 = v2 * 12;
     int64_t i = 0;
     do {
-        uint32_t v15 = *(int16_t *)((uint64_t)v10 + i) * *(uint32_t *)((uint64_t)v10 + i - 0x4);
-        v4 += v15;
-        i = (uint64_t)i + 12;
-    } while (v14 != i);
+        v4 += *(int16_t *)((uint64_t)v8 + i) * *(uint32_t *)((uint64_t)v8 + i - 0x4);
+        i += 12ULL;
+    } while (v11 != i);
     return v4;
 }
 
@@ -101,7 +98,8 @@ struct S1 *sub_1800010e0(struct S1 *a0, uint32_t a1) {
 /* vlk pseudo-C: sub_180001100 @ 0x180001100 */
 int32_t sub_180001100(struct S2 *a0) {
     uint64_t v1 = vlk_add_lanes32(a0->f_8, a0->f_0);
-    return vlk_add_lanes32(v1 >> 32 | v1 >> 32 << 32, v1);
+    uint32_t t1 = v1 >> 32;
+    return vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v1);
 }
 
 == 0x180001120 -

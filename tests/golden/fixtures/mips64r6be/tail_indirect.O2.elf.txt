@@ -9,13 +9,15 @@
 -- decompile
 /* vlk pseudo-C: via_ptr @ 0x20210 */
 int via_ptr(int (*f)(int), int x) {
-    int32_t v3 = f((uint32_t)x + 1);
-    return v3;
+    return f((uint32_t)x + 1);
 }
 
 == 0x20238 after_ptr
 -- decompile
 /* vlk pseudo-C: after_ptr @ 0x20238 */
 int after_ptr(int x) {
-    return (uint32_t)x + 5;
+    volatile int y; /* [sp-4] */
+
+    y = (uint32_t)x + 5;
+    return y;
 }

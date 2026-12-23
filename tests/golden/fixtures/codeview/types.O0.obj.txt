@@ -1,0 +1,51 @@
+# codeview/types.O0.obj: coff x86_64 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x0 61 use symtab,codeview
+0x40 11 level_of symtab,codeview
+/* vlk prelude */
+#include <stdint.h>
+
+struct bits { uint8_t gap_0x0[0x1]; };
+union cell { int32_t number; float real; };
+struct holder {
+    int32_t level;
+    union cell cell;
+    struct bits bits[2];
+    uint8_t gap_0xa[0x6];
+    int32_t (*handler)(int32_t, void *);
+    uint8_t gap_0x18[0x4];
+    uint8_t gap_0x1c[0x4];
+    int64_t tail;
+    uint8_t gap_0x28[0x4];
+    uint8_t gap_0x2c[0x4];
+    const int8_t **names;
+};
+
+extern int32_t calls; /* address: 0x50 */
+extern int32_t counter; /* address: 0x4c */
+extern uint32_t g_74; /* address: 0x74 */
+/* end vlk prelude */
+
+== 0x0 use
+-- decompile
+/* vlk pseudo-C: use @ 0x0 */
+/* ref: 0x4c .data */
+/* ref: 0x50 .bss */
+/* ref: 0x74 .bss */
+int32_t use(struct holder *holder, int32_t level) {
+    calls += 1U;
+    return (uint32_t)holder->cell.number + level + counter + calls + g_74;
+}
+-- references
+0x4c .data
+0x50 .bss
+0x74 .bss
+
+== 0x40 level_of
+-- decompile
+/* vlk pseudo-C: level_of @ 0x40 */
+int32_t level_of(union cell cell) {
+    uint64_t cell_bits = 0;
+    __builtin_memcpy(&cell_bits, &cell, 4);
+
+    return cell_bits;
+}

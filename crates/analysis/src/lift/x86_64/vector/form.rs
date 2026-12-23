@@ -495,8 +495,9 @@ impl<'a> Form<'a> {
 
     /// `value` where the lowest bit of `selected` is set, else `old` or zero.
     fn chosen(&self, selected: Expr, value: Expr, old: Expr) -> Expr {
-        Expr::choice(
+        Expr::select(
             Cond::Ne,
+            64,
             low_bits(selected, 1),
             Expr::number(0),
             value,

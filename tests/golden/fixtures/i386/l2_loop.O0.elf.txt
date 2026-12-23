@@ -1,0 +1,70 @@
+# i386/l2_loop.O0.elf: elf i386 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401170 86 sum_while symtab,dwarf,unwind
+0x4011d0 75 count_down symtab,dwarf,unwind
+0x401220 99 sum_skip_odd symtab,dwarf,unwind
+0x401290 80 find_first symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern volatile int sink; /* address: 0x4022ec */
+/* end vlk prelude */
+
+== 0x401170 sum_while
+-- decompile
+/* vlk pseudo-C: sum_while @ 0x401170 */
+/* ref: 0x4022ec .bss */
+int sum_while(int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        result += (uint32_t)i;
+        sink = result;
+    }
+    return result;
+}
+-- references
+0x4022ec .bss
+
+== 0x4011d0 count_down
+-- decompile
+/* vlk pseudo-C: count_down @ 0x4011d0 */
+/* ref: 0x4022ec .bss */
+int count_down(int n) {
+    int32_t result = 0;
+    do {
+        result += 1U;
+        n -= 1U;
+        sink = result;
+    } while (n > 0);
+    return result;
+}
+-- references
+0x4022ec .bss
+
+== 0x401220 sum_skip_odd
+-- decompile
+/* vlk pseudo-C: sum_skip_odd @ 0x401220 */
+/* ref: 0x4022ec .bss */
+int sum_skip_odd(int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if ((i & 0x1) != 0) {
+            result += (uint32_t)i;
+            sink = result;
+        }
+    }
+    return result;
+}
+-- references
+0x4022ec .bss
+
+== 0x401290 find_first
+-- decompile
+/* vlk pseudo-C: find_first @ 0x401290 */
+int find_first(const int *p, int n, int v) {
+    for (int32_t i = 0; i < n; i++) {
+        if (p[i] == v) {
+            return i;
+        }
+    }
+    return -1;
+}

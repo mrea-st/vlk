@@ -22,17 +22,16 @@ static inline int32_t vlk_int32_from_double_sat(double x) {
 == 0x21019c average
 -- decompile
 /* vlk pseudo-C: average @ 0x21019c */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     uint64_t v3;
 
     if (n < 1) {
         return 0.0;
     }
     double v1 = 0.0;
-    int64_t v2 = (uint32_t)n;
     if ((uint32_t)n >= 4) {
-        double *v4 = values + 0x2;
-        v3 = v2 & 0x7ffffffc;
+        const double *v4 = values + 0x2;
+        v3 = n & 0x7ffffffc;
         uint64_t v5 = v3;
         do {
             double v6 = v4[-2];
@@ -43,20 +42,20 @@ double average(double *values, int n) {
             v4 += 0x4;
             v1 = v1 + v6 + v7 + v8 + v9;
         } while (v5 != 0);
-        if (v3 == v2) {
+        if (v3 == (uint32_t)n) {
             return v1 / n;
         }
     } else {
         v3 = 0;
     }
-    double *v16 = values + v3;
-    uint64_t v14 = v2 - v3;
+    const double *v13 = values + v3;
+    uint64_t v11 = (uint32_t)n - v3;
     do {
-        double v17 = *v16;
-        ++v16;
-        --v14;
-        v1 = v1 + v17;
-    } while (v14 != 0);
+        double v14 = *v13;
+        ++v13;
+        --v11;
+        v1 = v1 + v14;
+    } while (v11 != 0);
     return v1 / n;
 }
 

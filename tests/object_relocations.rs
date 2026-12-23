@@ -4,10 +4,13 @@
 use crate::common;
 
 use common::printed;
+use object::read::Object;
+use object::read::macho::{MachHeader, MachOFile32, Section};
 use vlk::loader::Pointer;
+use vlk::service::Binary;
 
 /// The function `name` as printed, without what comes before it.
-fn body(binary: &mut vlk::service::Binary, name: &str) -> String {
+fn body(binary: &mut Binary, name: &str) -> String {
     let code = printed(binary, name);
     code.split_once("vlk pseudo-C")
         .expect("a function")
@@ -66,5 +69,153 @@ fn what_lies_at_an_offset_in_a_section_is_named() {
         };
         let mode = u64::from(target == "thumb");
         assert_eq!(second, twice + mode, "{target}");
+    }
+}
+
+const SOURCE: &str = include_str!("cases/object_relocations/references.c");
+
+fn check(name: &str, binary: &mut Binary) {
+    let mut holds = |function: &str, expected: &[&str], absent: &[&str]| {
+        let code = printed(binary, function);
+        let code = code.split_once("vlk pseudo-C").expect("a function").1;
+        for text in expected {
+            assert!(code.contains(text), "{name}: no {text} in\n{code}");
+        }
+        for text in absent.iter().chain(&["not applied", "unresolved"]) {
+            assert!(!code.contains(text), "{name}: {text} in\n{code}");
+        }
+    };
+    let prefix = if underscored(name) { "_" } else { "" };
+    let of = |function: &str| format!("{prefix}{function}");
+    holds(&of("calls"), &["outside", "twice("], &["once("]);
+    holds(&of("leaves"), &["outside"], &["twice(", "once("]);
+    holds(&of("reads"), &["counter", "table", "hidden"], &[]);
+    holds(&of("near"), &["once(", "twice("], &["calls("]);
+    holds(&of("far"), &["once(", "twice("], &["calls("]);
+}
+
+/// Whether the symbols of the target begin with an underscore.
+fn underscored(target: &str) -> bool {
+    target.contains("apple") || target.contains("i686-pc-windows")
+}
+
+#[test]
+fn calls_and_addresses_are_those_of_the_relocations() {
+    let targets: [&[&str]; 19] = [
+        &["--target=armv7-apple-ios9"],
+        &["--target=armv7-apple-ios9", "-static"],
+        &["--target=armv7-apple-ios9", "-marm"],
+        &["--target=armv7-apple-ios9", "-marm", "-static"],
+        &["--target=armv7k-apple-watchos3"],
+        &["--target=i386-apple-macosx10.7"],
+        &["--target=i386-apple-macosx10.7", "-static"],
+        &["--target=arm64-apple-ios12"],
+        &["--target=x86_64-apple-macosx10.13"],
+        &["--target=thumbv7-pc-windows-msvc"],
+        &["--target=aarch64-pc-windows-msvc"],
+        &["--target=i686-pc-windows-msvc"],
+        &["--target=x86_64-pc-windows-msvc"],
+        &["--target=armv7a-linux-gnueabihf"],
+        &["--target=thumbv7m-none-eabi"],
+        &["--target=aarch64-linux-gnu"],
+        &["--target=i386-linux-gnu", "-fno-pic"],
+        &["--target=x86_64-linux-gnu"],
+        &["--target=powerpc-linux-gnu"],
+    ];
+    for target in targets {
+        let mut flags = target.to_vec();
+        flags.extend(["-O1", "-ffreestanding", "-Wno-incompatible-sysroot"]);
+        let name = target.join(" ");
+        if let Some(mut binary) = common::compiler::object("object-relocations", &flags, SOURCE) {
+            check(&name, &mut binary);
+        }
+    }
+}
+
+#[test]
+fn objects_of_32_bit_apple_targets_name_what_they_reach() {
+    for name in ["armv7.arm", "armv7.thumb", "armv7k"] {
+        let mut binary = common::fixture(format!("object_relocations/references.{name}.o"));
+        check(&format!("{name} apple"), &mut binary);
+    }
+}
+
+/// The file with another type in the relocations of its Thumb branches.
+fn with_unknown_branches(mut bytes: Vec<u8>) -> Vec<u8> {
+    let file = MachOFile32::<object::Endianness>::parse(&*bytes).expect("an object");
+    let endian = file.macho_header().endian().expect("a byte order");
+    let mut places = Vec::new();
+    for section in file.sections() {
+        let header = section.macho_section();
+        for (index, relocation) in section
+            .macho_relocations()
+            .expect("relocations")
+            .iter()
+            .enumerate()
+        {
+            if relocation.info(endian).r_type == object::macho::ARM_THUMB_RELOC_BR22 {
+                places.push(header.reloff(endian) as usize + index * 8 + 7);
+            }
+        }
+    }
+    assert!(!places.is_empty());
+    for place in places {
+        bytes[place] = bytes[place] & 0xf | 0xf0;
+    }
+    bytes
+}
+
+#[test]
+fn a_branch_of_an_unknown_type_goes_to_no_function() {
+    let path = common::fixtures_dir().join("object_relocations/references.armv7.thumb.o");
+    let bytes = std::fs::read(path).expect("the fixture");
+    let directory = common::scratch("unknown-branches");
+    let changed = directory.join("changed.o");
+    std::fs::write(&changed, with_unknown_branches(bytes)).expect("writing the object");
+    let mut binary = Binary::open(&changed).expect("the object");
+    for name in ["_calls", "_leaves"] {
+        let code = printed(&mut binary, name);
+        assert!(
+            code.contains("not applied") && code.contains("against _outside"),
+            "{code}"
+        );
+        let body = code.split_once("vlk pseudo-C").expect("a function").1;
+        for defined in ["once(", "twice(", "far("] {
+            assert!(!body.contains(defined), "{code}");
+        }
+    }
+}
+
+#[test]
+fn an_instruction_without_its_address_is_named() {
+    let source = "extern __thread int own; int thread(void) { return own; }";
+    for target in [
+        "x86_64-apple-macosx10.13",
+        "arm64-apple-ios12",
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "x86_64-pc-windows-msvc",
+    ] {
+        let target = format!("--target={target}");
+        let flags = [target.as_str(), "-O1", "-Wno-incompatible-sysroot"];
+        let Some(mut binary) = common::compiler::object("unresolved-address", &flags, source)
+        else {
+            continue;
+        };
+        let code = printed(
+            &mut binary,
+            if target.contains("apple") {
+                "_thread"
+            } else {
+                "thread"
+            },
+        );
+        assert!(
+            code.contains("relocation not applied at")
+                && code
+                    .split_once("vlk pseudo-C")
+                    .is_some_and(|(_, body)| body.contains("unresolved_own")),
+            "{target}:\n{code}"
+        );
     }
 }

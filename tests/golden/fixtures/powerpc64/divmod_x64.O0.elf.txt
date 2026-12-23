@@ -60,7 +60,7 @@ unsigned int u64(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: sdiv16x @ 0x10010390 */
 int sdiv16x(int x) {
-    return (__int128)(int64_t)x / (int64_t)16;
+    return x / 16;
 }
 
 == 0x100103c0 ldiv16x
@@ -74,17 +74,14 @@ long long ldiv16x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod3x @ 0x100103e0 */
 int umod3x(unsigned int x) {
-    int32_t v2 = (uint64_t)x * 0xaaaaaaab >> 32;
-    return x - (((uint32_t)v2 >> 1) + (v2 & 0xfffffffe));
+    return x % 3;
 }
 
 == 0x10010420 smod3x
 -- decompile
 /* vlk pseudo-C: smod3x @ 0x10010420 */
 int smod3x(int x) {
-    uint32_t v2 = (uint64_t)((int64_t)x * 0x55555556) >> 32;
-    int32_t v3 = v2 + (v2 >> 31);
-    return x - (v3 + ((uint64_t)v3 << 1 & 0xfffffffe));
+    return x % 3;
 }
 
 == 0x10010460 pmod8x
@@ -98,15 +95,14 @@ unsigned int pmod8x(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: pmod8s @ 0x10010490 */
 int pmod8s(int x) {
-    int32_t v2 = (uint32_t)(x >> 3) + ((x < 0) & ((x & 0x7) != 0));
-    return x - ((uint64_t)v2 << 3 & 0xfffffff8);
+    return x % 8;
 }
 
 == 0x100104c0 pmod16l
 -- decompile
 /* vlk pseudo-C: pmod16l @ 0x100104c0 */
 long long pmod16l(long long x) {
-    return x - (((uint64_t)(x >> 4) + ((x < 0) & ((x & 0xf) != 0))) << 4);
+    return x % 16;
 }
 
 == 0x100104f0 pdiv16l
@@ -127,14 +123,14 @@ long long lmod10x(long long x) {
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x10010560 */
 unsigned long long umod10x(unsigned long long x) {
-    return x - ((uint64_t)(((unsigned __int128)x * 0xcccccccccccccccd) >> 64) >> 3) * 10;
+    return x % 10;
 }
 
 == 0x100105a0 pdiv64
 -- decompile
 /* vlk pseudo-C: pdiv64 @ 0x100105a0 */
 int pdiv64(int x) {
-    return (__int128)(int64_t)x / (int64_t)64;
+    return x / 64;
 }
 
 == 0x100105d0 qdiv64
@@ -148,5 +144,5 @@ long long qdiv64(long long x) {
 -- decompile
 /* vlk pseudo-C: pdiv10 @ 0x100105f0 */
 int pdiv10(int x) {
-    return (__int128)(int64_t)x / (int64_t)10;
+    return x / 10;
 }

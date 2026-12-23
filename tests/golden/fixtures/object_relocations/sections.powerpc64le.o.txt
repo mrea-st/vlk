@@ -1,0 +1,101 @@
+# object_relocations/sections.powerpc64le.o: elf powerpc64 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x10000 68 begins symtab
+0x10050 60 calls symtab
+0x10090 36 leaves symtab
+0x100c0 44 maybe symtab
+0x100f0 32 address symtab
+0x10110 72 through symtab
+0x10160 32 stores symtab
+0x10180 24 once symtab
+0x101a0 48 twice symtab
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t first; /* address: 0x101d0 */
+extern uint32_t second; /* address: 0x101d4 */
+extern uint64_t handlers[]; /* address: 0x101d8 */
+
+int32_t once(int32_t a0);
+int32_t twice(int32_t a0);
+/* end vlk prelude */
+
+== 0x10000 begins
+-- decompile
+/* vlk pseudo-C: begins @ 0x10000 */
+/* ref: 0x101d0 .bss */
+int32_t begins(int32_t a0) {
+    first = a0;
+    return (uint32_t)once(a0) + 7;
+}
+-- references
+0x101d0 .bss
+
+== 0x10050 calls
+-- decompile
+/* vlk pseudo-C: calls @ 0x10050 */
+int32_t calls(int64_t a0) {
+    return (uint32_t)twice(a0) + 1;
+}
+
+== 0x10090 leaves
+-- decompile
+/* vlk pseudo-C: leaves @ 0x10090 */
+int32_t leaves(int32_t a0) {
+    return twice((int32_t)((uint32_t)a0 + 3));
+}
+
+== 0x100c0 maybe
+-- decompile
+/* vlk pseudo-C: maybe @ 0x100c0 */
+int32_t maybe(int32_t a0) {
+    if (a0 < 10) {
+        return 5;
+    }
+    return twice(a0);
+}
+
+== 0x100f0 address
+-- decompile
+/* vlk pseudo-C: address @ 0x100f0 */
+uint64_t address(void) {
+    return (uintptr_t)twice;
+}
+
+== 0x10110 through
+-- decompile
+/* vlk pseudo-C: through @ 0x10110 */
+/* ref: 0x101e0 .data */
+int64_t through(int64_t a0) {
+    return ((uint64_t (*)())handlers[1])(a0); /* pointer at 0x101e0, at first twice */
+}
+-- references
+0x101e0 .data
+
+== 0x10160 stores
+-- decompile
+/* vlk pseudo-C: stores @ 0x10160 */
+/* ref: 0x101d4 .bss */
+int64_t stores(int64_t a0) {
+    second = a0;
+    return a0;
+}
+-- references
+0x101d4 .bss
+
+== 0x10180 once
+-- decompile
+/* vlk pseudo-C: once @ 0x10180 */
+int32_t once(int32_t a0) {
+    return (uint32_t)a0 + 1;
+}
+
+== 0x101a0 twice
+-- decompile
+/* vlk pseudo-C: twice @ 0x101a0 */
+/* ref: 0x101d4 .bss */
+int32_t twice(int32_t a0) {
+    second += a0;
+    return (uint64_t)a0 << 1 & 0xfffffffe;
+}
+-- references
+0x101d4 .bss

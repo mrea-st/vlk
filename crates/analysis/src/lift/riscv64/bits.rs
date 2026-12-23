@@ -216,7 +216,8 @@ impl Lifter<'_> {
             0 => a,
             amount => Expr::bin(BinOp::Shl, a, Expr::number(amount.into())),
         };
-        let select = |cond: Cond, a: Expr, b: Expr| Expr::choice(cond, a.clone(), b.clone(), a, b);
+        let select =
+            |cond: Cond, a: Expr, b: Expr| Expr::select(cond, bits, a.clone(), b.clone(), a, b);
         let value = match op {
             Bits::ShiftAdd(amount) => Expr::bin(BinOp::Add, shifted(a, amount), b),
             Bits::ShiftAddWord(0) if second == Second::None => low(a),

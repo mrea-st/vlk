@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x30330 */
+extern volatile int sink; /* address: 0x30330 */
 /* end vlk prelude */
 
 == 0x20210 sum_while
@@ -17,13 +17,13 @@ int sum_while(int n) {
     if (n <= 0) {
         return 0;
     }
-    int32_t v1 = 0;
-    int32_t v2 = 0;
-    do {
-        v1 = (uint32_t)v2 + v1;
-        v2 = (uint32_t)v2 + 1;
+    uint32_t v1 = 0;
+    uint32_t v2 = 0;
+    while (n != (int32_t)v2) {
+        v1 += v2;
+        ++v2;
         sink = v1;
-    } while (n != v2);
+    }
     return v1;
 }
 -- references
@@ -37,14 +37,14 @@ int sum_while(int n) {
 int count_down(int n) {
     int32_t v1 = n < 2;
     uint32_t v2 = 1;
-    int64_t v5 = (v1 == 0 ? n : 0) | (v1 != 0);
-    int64_t v6 = v5;
+    int64_t v3 = (v1 == 0 ? n : 0) | (v1 != 0);
+    uint64_t v4 = v3;
     do {
         sink = v2;
-        v6 = (int32_t)(int64_t)((uint64_t)v6 - 1);
+        v4 = (int32_t)(v4 - 1);
         ++v2;
-    } while (v6 != 0);
-    return v5;
+    } while (v4 != 0);
+    return v3;
 }
 -- references
 0x30330 .bss
@@ -54,19 +54,17 @@ int count_down(int n) {
 /* vlk pseudo-C: sum_skip_odd @ 0x20290 */
 /* ref: 0x30330 .bss */
 int sum_skip_odd(int n) {
+    uint32_t result = 0;
     if (n <= 0) {
-        return 0;
+        return result;
     }
-    int32_t v1 = 0;
-    int32_t i = 0;
-    do {
+    for (uint32_t i = 0; n != (int32_t)i; i++) {
         if ((i & 0x1) != 0) {
-            v1 = (uint32_t)v1 + i;
-            sink = v1;
+            result += i;
+            sink = result;
         }
-        i = (uint32_t)i + 1;
-    } while (n != i);
-    return v1;
+    }
+    return result;
 }
 -- references
 0x30330 .bss
@@ -74,18 +72,18 @@ int sum_skip_odd(int n) {
 == 0x202d8 find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x202d8 */
-int find_first(int *p, int n, int v) {
+int find_first(const int *p, int n, int v) {
     if (n <= 0) {
         return -1;
     }
-    int32_t v1 = 0;
-    while (*p != v) {
-        n = (uint32_t)n - 1;
-        ++p;
-        v1 = (uint32_t)v1 + 1;
-        if (n == 0) {
-            return -1;
+    uint32_t v1 = 0;
+    while (n != 0) {
+        if (*p == v) {
+            return v1;
         }
+        n -= 1U;
+        ++p;
+        ++v1;
     }
-    return v1;
+    return -1;
 }

@@ -12,12 +12,24 @@
 0x206dc 336 abi_exhaust_seven_aligned symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct abi_hfa1 { double a; };
+struct abi_hfa2 { double a; double b; };
+struct abi_hfa3 { double a; double b; double c; };
+struct abi_hfa4 { double a; double b; double c; double d; };
+struct abi_mixed { double floating; unsigned long long integer; };
+struct abi_pair { unsigned long long low; unsigned long long high; };
+struct abi_pair_aligned { unsigned long long low; unsigned long long high; };
+struct abi_triple {
+    unsigned long long first;
+    unsigned long long second;
+    unsigned long long third;
+};
 /* end vlk prelude */
 
 == 0x20134 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x20134 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) {
     struct abi_pair result = {0};
     uint32_t value_bits = 0;
@@ -26,30 +38,24 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t local_2; /* [sp-1c] */
-    uint32_t local_3; /* [sp-20] */
 
-    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
-    local_2 = tail >> 32;
-    local_3 = tail;
-    uint32_t v4 = (uint32_t)tail;
-    uint32_t v5 = value_bits + v4;
-    int32_t v6 = value_bits_2 + (uint32_t)(tail >> 32) + (v5 - v4 > (v4 ^ 0xffffffff));
-    __builtin_memcpy(result_address, &(uint32_t){v5}, 4);
-    __builtin_memcpy(result_address + 0x4, &(uint32_t){v6}, 4);
-    int32_t v10 = local_1 ^ local_3;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){local_0 ^ local_2}, 4);
-    __builtin_memcpy(result_address + 0x8, &(uint32_t){v10}, 4);
+    int32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
+    int32_t v7 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
+    int32_t v8 = (uint32_t)(tail >> 32);
+    int32_t v9 = (uint32_t)tail;
+    uint32_t v2 = (uint32_t)tail;
+    uint32_t v3 = value_bits + v2;
+    uint32_t v4 = value_bits_2 + (uint32_t)(tail >> 32) + (v3 - v2 > (v2 ^ 0xffffffff));
+    __builtin_memcpy(result_address, &(uint32_t){v3}, 4);
+    __builtin_memcpy(result_address + 0x4, &(uint32_t){v4}, 4);
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v6 ^ v8}, 4);
+    __builtin_memcpy(result_address + 0x8, &(uint32_t){v7 ^ v9}, 4);
     return result;
 }
 
 == 0x20184 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x20184 */
-struct abi_mixed { __attribute__((aligned(8))) double floating; unsigned long long integer; };
 struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long delta, double bias) {
     struct abi_mixed result = {0};
     uint32_t value_bits = 0;
@@ -58,27 +64,21 @@ struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long del
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    uint32_t local_0; /* [sp-14] */
-    uint32_t local_1; /* [sp-18] */
-    uint32_t local_2; /* [sp-24] */
-    uint32_t local_3; /* [sp-28] */
 
-    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
-    local_2 = delta >> 32;
-    local_3 = delta;
+    int32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
+    int32_t v4 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
+    int32_t v5 = (uint32_t)(delta >> 32);
+    int32_t v6 = (uint32_t)delta;
     __builtin_memcpy(result_address + 0x4, &(uint32_t){value_bits_2}, 4);
     __builtin_memcpy(result_address, &(uint32_t){value_bits}, 4);
-    int32_t v2 = local_1 ^ local_3;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){local_0 ^ local_2}, 4);
-    __builtin_memcpy(result_address + 0x8, &(uint32_t){v2}, 4);
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v3 ^ v5}, 4);
+    __builtin_memcpy(result_address + 0x8, &(uint32_t){v4 ^ v6}, 4);
     return result;
 }
 
 == 0x201dc abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x201dc */
-struct abi_hfa1 { __attribute__((aligned(8))) double a; };
 struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
     struct abi_hfa1 result = {0};
     uint32_t value_bits = 0;
@@ -95,7 +95,6 @@ struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
 == 0x20210 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x20210 */
-struct abi_hfa2 { __attribute__((aligned(8))) double a; double b; };
 struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
     struct abi_hfa2 result = {0};
     uint32_t value_bits = 0;
@@ -116,8 +115,6 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
 == 0x20260 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x20260 */
-/* struct: r1 +0x0:uint32_t, +0x4:uint32_t, +0x8:uint32_t, +0xc:uint32_t, +0x10:uint32_t, +0x14:uint32_t */
-struct abi_hfa3 { __attribute__((aligned(8))) double a; double b; double c; };
 struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     struct abi_hfa3 result = {0};
     uint32_t value_bits = 0;
@@ -143,7 +140,6 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
 == 0x202b4 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x202b4 */
-struct abi_hfa4 { __attribute__((aligned(8))) double a; double b; double c; double d; };
 struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     struct abi_hfa4 result = {0};
     uint32_t value_bits = 0;
@@ -152,131 +148,93 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    uint32_t local_0; /* [sp-1c] */
-    uint32_t local_1; /* [sp-24] */
-    uint32_t local_2; /* [sp-28] */
-    uint32_t local_3; /* [sp-20] */
 
-    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
-    local_2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
-    local_3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
+    int32_t v8 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x14, 4);
+    int32_t v9 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4);
+    int32_t v10 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4);
+    int32_t v11 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x10, 4);
     int32_t v2 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
     int32_t v3 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
     __builtin_memcpy(result_address, &(uint32_t){value_bits}, 4);
     __builtin_memcpy(result_address + 0x4, &(uint32_t){value_bits_2}, 4);
     __builtin_memcpy(result_address + 0x8, &(uint32_t){v2}, 4);
     __builtin_memcpy(result_address + 0xc, &(uint32_t){v3}, 4);
-    int32_t v5 = local_1;
-    int32_t v10 = local_3;
-    int32_t v11 = local_0;
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){local_2}, 4);
-    __builtin_memcpy(result_address + 0x14, &(uint32_t){v5}, 4);
-    __builtin_memcpy(result_address + 0x18, &(uint32_t){v10}, 4);
-    __builtin_memcpy(result_address + 0x1c, &(uint32_t){v11}, 4);
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){v10}, 4);
+    __builtin_memcpy(result_address + 0x14, &(uint32_t){v9}, 4);
+    __builtin_memcpy(result_address + 0x18, &(uint32_t){v11}, 4);
+    __builtin_memcpy(result_address + 0x1c, &(uint32_t){v8}, 4);
     return result;
 }
 
 == 0x20318 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x20318 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 unsigned long long abi_exhaust_five(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair value, unsigned long long tail) {
     uint8_t *value_address = (uint8_t *)&value;
 
-    uint64_t v5 = (b & 0xffffffff) * 3;
+    uint64_t v1 = (b & 0xffffffff) * 3;
+    uint32_t v2 = v1;
+    uint32_t v3 = a + v2;
+    int64_t v5 = (uint64_t)(uint32_t)c * 5;
     uint32_t v6 = v5;
-    uint32_t v7 = (v5 >> 32) + (b >> 32) * 3;
-    uint32_t v8 = a + v6;
-    uint32_t v9 = (a >> 32) + v7 + (v8 - v6 > (v6 ^ 0xffffffff));
-    int64_t v40 = (uint64_t)(uint32_t)c * 5;
-    uint32_t v41 = v40;
-    uint32_t v42 = (v40 >> 32) + (uint32_t)(c >> 32) * 5;
-    v8 += v41;
-    v9 = v9 + v42 + (v8 - v41 > (v41 ^ 0xffffffff));
-    int64_t v43 = (uint64_t)(uint32_t)d * 7;
-    uint32_t v44 = v43;
-    uint32_t v45 = (v43 >> 32) + (uint32_t)(d >> 32) * 7;
-    v8 += v44;
-    v9 = v9 + v45 + (v8 - v44 > (v44 ^ 0xffffffff));
-    int64_t v46 = (uint64_t)(uint32_t)e * 11;
-    uint32_t v47 = v46;
-    uint32_t v48 = (v46 >> 32) + (uint32_t)(e >> 32) * 11;
-    v8 += v47;
-    v9 = v9 + v48 + (v8 - v47 > (v47 ^ 0xffffffff));
-    int64_t v49 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 13;
-    uint32_t v27 = v49;
-    v8 += v27;
-    v9 = (int64_t)((uint64_t)v9 + ((v49 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 13) + (v8 - v27 > (v27 ^ 0xffffffff)));
-    int64_t v50 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 17;
-    uint32_t v51 = v50;
-    uint32_t v52 = (v50 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 17;
-    v8 += v51;
-    v9 = v9 + v52 + (v8 - v51 > (v51 ^ 0xffffffff));
-    int64_t v53 = (uint64_t)(uint32_t)tail * 19;
-    uint32_t v54 = v53;
-    v8 += v54;
-    return v8 | ((uint64_t)v9 + ((v53 >> 32) + (uint32_t)(tail >> 32) * 19) + (v8 - v54 > (v54 ^ 0xffffffff))) << 32;
+    uint32_t v7 = v3 + v6;
+    int64_t v9 = (uint64_t)(uint32_t)d * 7;
+    uint32_t v10 = v9;
+    uint32_t v11 = v7 + v10;
+    int64_t v13 = (uint64_t)(uint32_t)e * 11;
+    uint32_t v14 = v13;
+    uint32_t v15 = v11 + v14;
+    int64_t v17 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 13;
+    uint32_t v18 = v17;
+    uint32_t v19 = v15 + v18;
+    int64_t v21 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 17;
+    uint32_t v22 = v21;
+    uint32_t v23 = v19 + v22;
+    int64_t v25 = (uint64_t)(uint32_t)tail * 19;
+    uint32_t v26 = v25;
+    uint32_t v27 = v23 + v26;
+    return v27 | ((a >> 32) + ((v1 >> 32) + (b >> 32) * 3) + (v3 - v2 > (v2 ^ 0xffffffff)) + ((v5 >> 32) + (uint32_t)(c >> 32) * 5) + (v7 - v6 > (v6 ^ 0xffffffff)) + ((v9 >> 32) + (uint32_t)(d >> 32) * 7) + (v11 - v10 > (v10 ^ 0xffffffff)) + ((v13 >> 32) + (uint32_t)(e >> 32) * 11) + (v15 - v14 > (v14 ^ 0xffffffff)) + ((v17 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 13) + (v19 - v18 > (v18 ^ 0xffffffff)) + ((v21 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 17) + (v23 - v22 > (v22 ^ 0xffffffff)) + ((v25 >> 32) + (uint32_t)(tail >> 32) * 19) + (v27 - v26 > (v26 ^ 0xffffffff))) << 32;
 }
 
 == 0x20420 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x20420 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair value, unsigned long long tail) {
     uint8_t *value_address = (uint8_t *)&value;
 
-    uint64_t v3 = (b & 0xffffffff) * 3;
-    uint32_t v4 = v3;
-    uint32_t v5 = (v3 >> 32) + (b >> 32) * 3;
-    uint32_t v6 = a + v4;
-    uint32_t v7 = (a >> 32) + v5 + (v6 - v4 > (v4 ^ 0xffffffff));
-    int64_t v47 = (uint64_t)(uint32_t)c * 5;
-    uint32_t v48 = v47;
-    uint32_t v49 = (v47 >> 32) + (uint32_t)(c >> 32) * 5;
-    v6 += v48;
-    v7 = v7 + v49 + (v6 - v48 > (v48 ^ 0xffffffff));
-    int64_t v50 = (uint64_t)(uint32_t)d * 7;
-    uint32_t v51 = v50;
-    uint32_t v52 = (v50 >> 32) + (uint32_t)(d >> 32) * 7;
-    v6 += v51;
-    v7 = v7 + v52 + (v6 - v51 > (v51 ^ 0xffffffff));
-    int64_t v53 = (uint64_t)(uint32_t)e * 11;
-    uint32_t v54 = v53;
-    v6 += v54;
-    v7 = (int64_t)((uint64_t)v7 + ((v53 >> 32) + (uint32_t)(e >> 32) * 11) + (v6 - v54 > (v54 ^ 0xffffffff)));
-    int64_t v55 = (uint64_t)(uint32_t)f * 13;
-    uint32_t v56 = v55;
-    v6 += v56;
-    v7 = (int64_t)((uint64_t)v7 + ((v55 >> 32) + (uint32_t)(f >> 32) * 13) + (v6 - v56 > (v56 ^ 0xffffffff)));
-    int64_t v57 = (uint64_t)(uint32_t)g * 17;
-    uint32_t v58 = v57;
-    uint32_t v59 = (v57 >> 32) + (uint32_t)(g >> 32) * 17;
-    v6 += v58;
-    v7 = v7 + v59 + (v6 - v58 > (v58 ^ 0xffffffff));
-    int64_t v60 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 19;
-    uint32_t v34 = v60;
-    v6 += v34;
-    v7 = (int64_t)((uint64_t)v7 + ((v60 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 19) + (v6 - v34 > (v34 ^ 0xffffffff)));
-    int64_t v61 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 23;
-    uint32_t v62 = v61;
-    v6 += v62;
-    v7 = (int64_t)((uint64_t)v7 + ((v61 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 23) + (v6 - v62 > (v62 ^ 0xffffffff)));
-    int64_t v63 = (uint64_t)(uint32_t)tail * 29;
-    uint32_t v64 = v63;
-    v6 += v64;
-    return v6 | ((uint64_t)v7 + ((v63 >> 32) + (uint32_t)(tail >> 32) * 29) + (v6 - v64 > (v64 ^ 0xffffffff))) << 32;
+    uint64_t v1 = (b & 0xffffffff) * 3;
+    uint32_t v2 = v1;
+    uint32_t v3 = a + v2;
+    int64_t v5 = (uint64_t)(uint32_t)c * 5;
+    uint32_t v6 = v5;
+    uint32_t v7 = v3 + v6;
+    int64_t v9 = (uint64_t)(uint32_t)d * 7;
+    uint32_t v10 = v9;
+    uint32_t v11 = v7 + v10;
+    int64_t v13 = (uint64_t)(uint32_t)e * 11;
+    uint32_t v14 = v13;
+    uint32_t v15 = v11 + v14;
+    int64_t v17 = (uint64_t)(uint32_t)f * 13;
+    uint32_t v18 = v17;
+    uint32_t v19 = v15 + v18;
+    int64_t v21 = (uint64_t)(uint32_t)g * 17;
+    uint32_t v22 = v21;
+    uint32_t v23 = v19 + v22;
+    int64_t v25 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 19;
+    uint32_t v26 = v25;
+    uint32_t v27 = v23 + v26;
+    int64_t v29 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 23;
+    uint32_t v30 = v29;
+    uint32_t v31 = v27 + v30;
+    int64_t v33 = (uint64_t)(uint32_t)tail * 29;
+    uint32_t v34 = v33;
+    uint32_t v35 = v31 + v34;
+    return v35 | ((a >> 32) + ((v1 >> 32) + (b >> 32) * 3) + (v3 - v2 > (v2 ^ 0xffffffff)) + ((v5 >> 32) + (uint32_t)(c >> 32) * 5) + (v7 - v6 > (v6 ^ 0xffffffff)) + ((v9 >> 32) + (uint32_t)(d >> 32) * 7) + (v11 - v10 > (v10 ^ 0xffffffff)) + ((v13 >> 32) + (uint32_t)(e >> 32) * 11) + (v15 - v14 > (v14 ^ 0xffffffff)) + ((v17 >> 32) + (uint32_t)(f >> 32) * 13) + (v19 - v18 > (v18 ^ 0xffffffff)) + ((v21 >> 32) + (uint32_t)(g >> 32) * 17) + (v23 - v22 > (v22 ^ 0xffffffff)) + ((v25 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 19) + (v27 - v26 > (v26 ^ 0xffffffff)) + ((v29 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 23) + (v31 - v30 > (v30 ^ 0xffffffff)) + ((v33 >> 32) + (uint32_t)(tail >> 32) * 29) + (v35 - v34 > (v34 ^ 0xffffffff))) << 32;
 }
 
 == 0x20570 abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x20570 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
-struct abi_triple {
-    __attribute__((aligned(8))) unsigned long long first;
-    unsigned long long second;
-    unsigned long long third;
-};
 struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long delta) {
     struct abi_triple result = {0};
     uint32_t value_bits = 0;
@@ -285,125 +243,86 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
     __builtin_memcpy(&value_bits_2, (unsigned char *)&value + 0x4, 4);
     uint8_t *value_address = (uint8_t *)&value + 0x8;
     uint8_t *result_address = (uint8_t *)&result;
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t local_2; /* [sp-1c] */
-    uint32_t local_3; /* [sp-20] */
 
-    local_0 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
-    local_1 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
-    local_2 = delta >> 32;
-    local_3 = delta;
-    uint32_t v4 = (uint32_t)delta;
-    uint32_t v5 = value_bits + v4;
-    uint32_t v6 = v5 - v4 > (v4 ^ 0xffffffff);
-    int32_t v7 = value_bits_2 + (uint32_t)(delta >> 32) + v6;
-    __builtin_memcpy(result_address, &(uint32_t){v5}, 4);
-    __builtin_memcpy(result_address + 0x4, &(uint32_t){v7}, 4);
-    int32_t v14 = local_1 ^ local_3;
-    __builtin_memcpy(result_address + 0xc, &(uint32_t){local_0 ^ local_2}, 4);
-    __builtin_memcpy(result_address + 0x8, &(uint32_t){v14}, 4);
-    uint32_t v15 = local_1;
-    uint32_t v16 = value_bits - v15;
-    int32_t v17 = value_bits_2 - local_0 - ((v16 + v15 >= v15) ^ 0x1);
-    __builtin_memcpy(result_address + 0x10, &(uint32_t){v16}, 4);
-    __builtin_memcpy(result_address + 0x14, &(uint32_t){v17}, 4);
+    uint32_t v9 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4);
+    uint32_t v6 = *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4);
+    int32_t v11 = (uint32_t)(delta >> 32);
+    int32_t v12 = (uint32_t)delta;
+    uint32_t v2 = (uint32_t)delta;
+    uint32_t v3 = value_bits + v2;
+    uint32_t v4 = value_bits_2 + (uint32_t)(delta >> 32) + (v3 - v2 > (v2 ^ 0xffffffff));
+    __builtin_memcpy(result_address, &(uint32_t){v3}, 4);
+    __builtin_memcpy(result_address + 0x4, &(uint32_t){v4}, 4);
+    __builtin_memcpy(result_address + 0xc, &(uint32_t){v9 ^ v11}, 4);
+    __builtin_memcpy(result_address + 0x8, &(uint32_t){v6 ^ v12}, 4);
+    uint32_t v15 = value_bits - v6;
+    __builtin_memcpy(result_address + 0x10, &(uint32_t){v15}, 4);
+    __builtin_memcpy(result_address + 0x14, &(uint32_t){value_bits_2 - v9 - ((v15 + v6 >= v6) ^ 0x1)}, 4);
     return result;
 }
 
 == 0x205d4 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x205d4 */
-struct abi_pair_aligned {
-    __attribute__((aligned(8))) unsigned long long low;
-    unsigned long long high;
-};
 unsigned long long abi_exhaust_five_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair_aligned value, unsigned long long tail) {
     uint8_t *value_address = (uint8_t *)&value;
 
-    uint64_t v5 = (b & 0xffffffff) * 3;
+    uint64_t v1 = (b & 0xffffffff) * 3;
+    uint32_t v2 = v1;
+    uint32_t v3 = a + v2;
+    int64_t v5 = (uint64_t)(uint32_t)c * 5;
     uint32_t v6 = v5;
-    uint32_t v7 = (v5 >> 32) + (b >> 32) * 3;
-    uint32_t v8 = a + v6;
-    uint32_t v9 = (a >> 32) + v7 + (v8 - v6 > (v6 ^ 0xffffffff));
-    int64_t v40 = (uint64_t)(uint32_t)c * 5;
-    uint32_t v41 = v40;
-    uint32_t v42 = (v40 >> 32) + (uint32_t)(c >> 32) * 5;
-    v8 += v41;
-    v9 = v9 + v42 + (v8 - v41 > (v41 ^ 0xffffffff));
-    int64_t v43 = (uint64_t)(uint32_t)d * 7;
-    uint32_t v44 = v43;
-    uint32_t v45 = (v43 >> 32) + (uint32_t)(d >> 32) * 7;
-    v8 += v44;
-    v9 = v9 + v45 + (v8 - v44 > (v44 ^ 0xffffffff));
-    int64_t v46 = (uint64_t)(uint32_t)e * 11;
-    uint32_t v47 = v46;
-    uint32_t v48 = (v46 >> 32) + (uint32_t)(e >> 32) * 11;
-    v8 += v47;
-    v9 = v9 + v48 + (v8 - v47 > (v47 ^ 0xffffffff));
-    int64_t v49 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 13;
-    uint32_t v27 = v49;
-    v8 += v27;
-    v9 = (int64_t)((uint64_t)v9 + ((v49 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 13) + (v8 - v27 > (v27 ^ 0xffffffff)));
-    int64_t v50 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 17;
-    uint32_t v51 = v50;
-    uint32_t v52 = (v50 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 17;
-    v8 += v51;
-    v9 = v9 + v52 + (v8 - v51 > (v51 ^ 0xffffffff));
-    int64_t v53 = (uint64_t)(uint32_t)tail * 19;
-    uint32_t v54 = v53;
-    v8 += v54;
-    return v8 | ((uint64_t)v9 + ((v53 >> 32) + (uint32_t)(tail >> 32) * 19) + (v8 - v54 > (v54 ^ 0xffffffff))) << 32;
+    uint32_t v7 = v3 + v6;
+    int64_t v9 = (uint64_t)(uint32_t)d * 7;
+    uint32_t v10 = v9;
+    uint32_t v11 = v7 + v10;
+    int64_t v13 = (uint64_t)(uint32_t)e * 11;
+    uint32_t v14 = v13;
+    uint32_t v15 = v11 + v14;
+    int64_t v17 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 13;
+    uint32_t v18 = v17;
+    uint32_t v19 = v15 + v18;
+    int64_t v21 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 17;
+    uint32_t v22 = v21;
+    uint32_t v23 = v19 + v22;
+    int64_t v25 = (uint64_t)(uint32_t)tail * 19;
+    uint32_t v26 = v25;
+    uint32_t v27 = v23 + v26;
+    return v27 | ((a >> 32) + ((v1 >> 32) + (b >> 32) * 3) + (v3 - v2 > (v2 ^ 0xffffffff)) + ((v5 >> 32) + (uint32_t)(c >> 32) * 5) + (v7 - v6 > (v6 ^ 0xffffffff)) + ((v9 >> 32) + (uint32_t)(d >> 32) * 7) + (v11 - v10 > (v10 ^ 0xffffffff)) + ((v13 >> 32) + (uint32_t)(e >> 32) * 11) + (v15 - v14 > (v14 ^ 0xffffffff)) + ((v17 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 13) + (v19 - v18 > (v18 ^ 0xffffffff)) + ((v21 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 17) + (v23 - v22 > (v22 ^ 0xffffffff)) + ((v25 >> 32) + (uint32_t)(tail >> 32) * 19) + (v27 - v26 > (v26 ^ 0xffffffff))) << 32;
 }
 
 == 0x206dc abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x206dc */
-struct abi_pair_aligned {
-    __attribute__((aligned(8))) unsigned long long low;
-    unsigned long long high;
-};
 unsigned long long abi_exhaust_seven_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair_aligned value, unsigned long long tail) {
     uint8_t *value_address = (uint8_t *)&value;
 
-    uint64_t v3 = (b & 0xffffffff) * 3;
-    uint32_t v4 = v3;
-    uint32_t v5 = (v3 >> 32) + (b >> 32) * 3;
-    uint32_t v6 = a + v4;
-    uint32_t v7 = (a >> 32) + v5 + (v6 - v4 > (v4 ^ 0xffffffff));
-    int64_t v47 = (uint64_t)(uint32_t)c * 5;
-    uint32_t v48 = v47;
-    uint32_t v49 = (v47 >> 32) + (uint32_t)(c >> 32) * 5;
-    v6 += v48;
-    v7 = v7 + v49 + (v6 - v48 > (v48 ^ 0xffffffff));
-    int64_t v50 = (uint64_t)(uint32_t)d * 7;
-    uint32_t v51 = v50;
-    uint32_t v52 = (v50 >> 32) + (uint32_t)(d >> 32) * 7;
-    v6 += v51;
-    v7 = v7 + v52 + (v6 - v51 > (v51 ^ 0xffffffff));
-    int64_t v53 = (uint64_t)(uint32_t)e * 11;
-    uint32_t v54 = v53;
-    v6 += v54;
-    v7 = (int64_t)((uint64_t)v7 + ((v53 >> 32) + (uint32_t)(e >> 32) * 11) + (v6 - v54 > (v54 ^ 0xffffffff)));
-    int64_t v55 = (uint64_t)(uint32_t)f * 13;
-    uint32_t v56 = v55;
-    v6 += v56;
-    v7 = (int64_t)((uint64_t)v7 + ((v55 >> 32) + (uint32_t)(f >> 32) * 13) + (v6 - v56 > (v56 ^ 0xffffffff)));
-    int64_t v57 = (uint64_t)(uint32_t)g * 17;
-    uint32_t v58 = v57;
-    uint32_t v59 = (v57 >> 32) + (uint32_t)(g >> 32) * 17;
-    v6 += v58;
-    v7 = v7 + v59 + (v6 - v58 > (v58 ^ 0xffffffff));
-    int64_t v60 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 19;
-    uint32_t v34 = v60;
-    v6 += v34;
-    v7 = (int64_t)((uint64_t)v7 + ((v60 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 19) + (v6 - v34 > (v34 ^ 0xffffffff)));
-    int64_t v61 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 23;
-    uint32_t v62 = v61;
-    v6 += v62;
-    v7 = (int64_t)((uint64_t)v7 + ((v61 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 23) + (v6 - v62 > (v62 ^ 0xffffffff)));
-    int64_t v63 = (uint64_t)(uint32_t)tail * 29;
-    uint32_t v64 = v63;
-    v6 += v64;
-    return v6 | ((uint64_t)v7 + ((v63 >> 32) + (uint32_t)(tail >> 32) * 29) + (v6 - v64 > (v64 ^ 0xffffffff))) << 32;
+    uint64_t v1 = (b & 0xffffffff) * 3;
+    uint32_t v2 = v1;
+    uint32_t v3 = a + v2;
+    int64_t v5 = (uint64_t)(uint32_t)c * 5;
+    uint32_t v6 = v5;
+    uint32_t v7 = v3 + v6;
+    int64_t v9 = (uint64_t)(uint32_t)d * 7;
+    uint32_t v10 = v9;
+    uint32_t v11 = v7 + v10;
+    int64_t v13 = (uint64_t)(uint32_t)e * 11;
+    uint32_t v14 = v13;
+    uint32_t v15 = v11 + v14;
+    int64_t v17 = (uint64_t)(uint32_t)f * 13;
+    uint32_t v18 = v17;
+    uint32_t v19 = v15 + v18;
+    int64_t v21 = (uint64_t)(uint32_t)g * 17;
+    uint32_t v22 = v21;
+    uint32_t v23 = v19 + v22;
+    int64_t v25 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address, 4) * 19;
+    uint32_t v26 = v25;
+    uint32_t v27 = v23 + v26;
+    int64_t v29 = (uint64_t)*(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x8, 4) * 23;
+    uint32_t v30 = v29;
+    uint32_t v31 = v27 + v30;
+    int64_t v33 = (uint64_t)(uint32_t)tail * 29;
+    uint32_t v34 = v33;
+    uint32_t v35 = v31 + v34;
+    return v35 | ((a >> 32) + ((v1 >> 32) + (b >> 32) * 3) + (v3 - v2 > (v2 ^ 0xffffffff)) + ((v5 >> 32) + (uint32_t)(c >> 32) * 5) + (v7 - v6 > (v6 ^ 0xffffffff)) + ((v9 >> 32) + (uint32_t)(d >> 32) * 7) + (v11 - v10 > (v10 ^ 0xffffffff)) + ((v13 >> 32) + (uint32_t)(e >> 32) * 11) + (v15 - v14 > (v14 ^ 0xffffffff)) + ((v17 >> 32) + (uint32_t)(f >> 32) * 13) + (v19 - v18 > (v18 ^ 0xffffffff)) + ((v21 >> 32) + (uint32_t)(g >> 32) * 17) + (v23 - v22 > (v22 ^ 0xffffffff)) + ((v25 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0x4, 4) * 19) + (v27 - v26 > (v26 ^ 0xffffffff)) + ((v29 >> 32) + *(uint32_t *)__builtin_memcpy((uint32_t[1]){0}, value_address + 0xc, 4) * 23) + (v31 - v30 > (v30 ^ 0xffffffff)) + ((v33 >> 32) + (uint32_t)(tail >> 32) * 29) + (v35 - v34 > (v34 ^ 0xffffffff))) << 32;
 }

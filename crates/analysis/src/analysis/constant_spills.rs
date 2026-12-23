@@ -428,6 +428,7 @@ pub(super) fn writes_only_frame(program: &Program, address: u64, blocks: &[Block
     }
     let convention = crate::lift::convention_of(program, address);
     let mut ir = FunctionIr::new(image.isa, convention, blocks.to_vec());
+    ir.big_endian = crate::lift::pairs32::high_first(image);
     ir.entry_alignment = super::lifted::entry_alignment(program, address);
     let sp = vlk_arch::arch::stack_pointer(image.isa);
     crate::passes::frame_slots::settle(&mut ir);
@@ -563,7 +564,7 @@ mod tests {
                 (BinOp::DivS, 2, 0),
                 (BinOp::ModS, 2, u64::MAX),
             ] {
-                let mut expr = Expr::bin(op, load.clone(), Expr::number(by));
+                let mut expr = Expr::inferred(op, load.clone(), Expr::number(by));
                 assert!(replace(&mut expr, sp, &mut pending, &mut |_| Some(0)));
                 assert_eq!(value(&expr), Some(expected & mask(bits)), "{op:?}");
             }

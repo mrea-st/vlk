@@ -8,7 +8,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t address_effect();
+int32_t address_effect(int32_t a0);
 /* end vlk prelude */
 
 == 0x1000001ed __wasm_call_ctors
@@ -54,6 +54,6 @@ int32_t address_branch(uint32_t *a0, uint32_t a1) {
 == 0x100000239 address_call
 -- decompile
 /* vlk pseudo-C: address_call @ 0x100000239 */
-int32_t address_call(int32_t a0) {
-    return ((uint32_t)(address_effect(a0))) + 7;
+int32_t address_call(void *a0) {
+    return (uint32_t)address_effect((uintptr_t)a0) + 7;
 }

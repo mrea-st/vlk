@@ -24,7 +24,7 @@ fn load(address: u64) -> Expr {
 
 fn condition(cond: Cond, lhs: Expr, rhs: Expr, then: Vec<Node>, els: Vec<Node>) -> Node {
     Node::If {
-        width: vlk_ir::ir::semantics::comparison_width(&lhs, &rhs),
+        width: vlk_ir::ir::testing::comparison_width(&lhs, &rhs),
         cond,
         lhs,
         rhs,
@@ -618,7 +618,7 @@ fn loop_continue_and_switch_break_keep_their_enclosing_targets() {
             Expr::number(0),
         )),
         Node::While {
-            width: vlk_ir::ir::semantics::comparison_width(&reg(3), &Expr::number(3)),
+            width: vlk_ir::ir::testing::comparison_width(&reg(3), &Expr::number(3)),
             prefix: Vec::new(),
             cond: Cond::Cc,
             lhs: reg(3),

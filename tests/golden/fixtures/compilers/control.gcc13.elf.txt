@@ -13,7 +13,7 @@
 == 0x201210 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x201210 */
-int matrix_trace(int *m, int n) {
+int matrix_trace(const int *m, int n) {
     if (n <= 0) {
         return 0;
     }
@@ -25,25 +25,21 @@ int matrix_trace(int *m, int n) {
         int64_t v5 = (int32_t)((uint32_t)v2 + v1);
         for (;;) {
             uint32_t v6 = v4 + 1;
-            if (v2 != v4) {
-                if (n == v6) {
-                    break;
-                }
-            } else {
-                v3 = (uint32_t)v3 + m[v5];
-                if (n == v6) {
-                    break;
-                }
+            if (v2 == v4) {
+                v3 += (uint32_t)m[v5];
+            }
+            if (n == v6) {
+                break;
             }
             v4 = v6;
         }
-        int32_t v8 = (uint32_t)v2 + 1;
-        v1 = (uint32_t)v1 + n;
+        v1 += (uint32_t)n;
         if (v2 == v4) {
-            return v3;
+            break;
         }
-        v2 = v8;
+        v2 += 1U;
     }
+    return v3;
 }
 
 == 0x201260 cleanup_on_error
@@ -61,11 +57,10 @@ int cleanup_on_error(int a, int b, int *out) {
 -- decompile
 /* vlk pseudo-C: fallthrough @ 0x201280 */
 int fallthrough(int x) {
-    int64_t v2 = 2;
     if (x == 2) {
         return 4;
     }
-    if ((uint32_t)x > v2) {
+    if (x > 2) {
         return (uint32_t)((x == 3) * 9) - 1;
     }
     if (x == 0) {
@@ -78,11 +73,10 @@ int fallthrough(int x) {
 -- decompile
 /* vlk pseudo-C: sparse @ 0x2012c0 */
 int sparse(int x) {
-    int64_t v2 = 1000;
     if (x == 1000) {
         return 30;
     }
-    if ((uint32_t)x > v2) {
+    if (x > 1000) {
         return (x == 10000 ? 40 : 0);
     }
     if (x == 1) {
@@ -94,56 +88,62 @@ int sparse(int x) {
 == 0x201310 short_circuit
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x201310 */
-int short_circuit(int *p, int n) {
-    if (p != 0 && n > 0) {
-        int32_t v1 = *p;
-        if (v1 == 1) {
-            return v1;
-        }
-        return p[(int64_t)n - 1] == 1;
+int short_circuit(const int *p, int n) {
+    if (p == 0 || n <= 0) {
+        return 0;
     }
-    return 0;
+    int32_t v1 = *p;
+    if (v1 == 1) {
+        return v1;
+    }
+    return p[(int64_t)n - 1] == 1;
 }
 
 == 0x201340 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x201340 */
-int skip_negatives(int *p, int n) {
+int skip_negatives(const int *p, int n) {
     if (n <= 0) {
         return 0;
     }
-    int32_t v2 = 0;
-    int *v3 = p + n;
+    int32_t v1 = 0;
+    const int *v2 = p + n;
     do {
-        int32_t v4 = *p;
-        v2 = (v4 >= 0 ? (uint32_t)v2 + v4 : v2);
+        int32_t v3 = *p;
+        v1 = (v3 >= 0 ? (uint32_t)v1 + v3 : v1);
         ++p;
-    } while (v3 != p);
-    return v2;
+    } while (v2 != p);
+    return v1;
 }
 
 == 0x201370 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x201370 */
-int find_pair(int *p, int n, int target) {
-    if (n > 0) {
-        uint32_t v1 = (uint32_t)n - 1;
-        int64_t v2 = 0;
-        if (v1 == 0) {
-            return -1;
-        }
-        do {
-            uint32_t v4 = p[v2];
-            int64_t v3 = (uint64_t)v2 + 1;
-            int64_t j = v3;
-            do {
-                if (p[j] + v4 == target) {
-                    return (uint64_t)n * v2 + j;
-                }
-                j = (uint64_t)j + 1;
-            } while (n > (int32_t)j);
-            v2 = v3;
-        } while (v2 != v1);
+int find_pair(const int *p, int n, int target) {
+    if (n <= 0) {
+        return -1;
     }
-    return -1;
+    uint32_t v1 = (uint32_t)n - 1;
+    int64_t v2 = 0;
+    if (v1 == 0) {
+        return -1;
+    }
+    for (;;) {
+        uint32_t v4 = p[v2];
+        int64_t v3 = (uint64_t)v2 + 1;
+        int64_t v5 = v3;
+        for (;;) {
+            if (p[v5] + v4 == target) {
+                return (uint64_t)n * v2 + v5;
+            }
+            v5 += 1ULL;
+            if (n <= (int32_t)v5) {
+                v2 = v3;
+                if (v2 != v1) {
+                    break;
+                }
+                return -1;
+            }
+        }
+    }
 }

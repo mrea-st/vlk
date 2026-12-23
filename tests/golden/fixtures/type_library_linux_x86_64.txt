@@ -21,17 +21,12 @@
 0x1200 3 main symtab,unwind,call
 0x1204 13 _fini symtab
 /* vlk prelude */
+#include <grp.h>
 #include <signal.h>
-#include <stddef.h>
 #include <stdint.h>
-
-struct group {
-    __attribute__((aligned(8))) char *gr_name;
-    char *gr_passwd;
-    unsigned int gr_gid;
-    uint8_t gap_0x14[0x4];
-    char **gr_mem;
-};
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 extern uint64_t __cxa_finalize_3fe0; /* address: 0x3fe0 */
 extern uint64_t __dso_handle; /* address: 0x4038 */
@@ -39,13 +34,9 @@ extern uint64_t __gmon_start___3fd0; /* address: 0x3fd0 */
 extern uint8_t completed_0; /* address: 0x4040 */
 
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
-int (fsync)(int);
-int (mprotect)(void *, size_t, int);
-int (shutdown)(int, int);
-int main(int, char **, char **);
-int32_t deregister_tm_clones();
-int32_t register_tm_clones();
-struct group; int (getgrgid_r)(unsigned int, struct group *, char *, size_t, struct group **);
+int main(void);
+int64_t deregister_tm_clones(void);
+int64_t register_tm_clones(void);
 uint64_t __gmon_start__();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
@@ -54,6 +45,7 @@ void (__cxa_finalize)(void *);
 == 0x1000 _init
 -- decompile
 /* vlk pseudo-C: _init @ 0x1000 */
+/* ref: 0x3fd0 .got */
 int64_t _init(void) {
     int64_t v1 = __gmon_start___3fd0;
     if (v1 != 0) {
@@ -61,60 +53,84 @@ int64_t _init(void) {
     }
     return v1;
 }
+-- references
+0x3fd0 .got
 
 == 0x1030 shutdown
 -- decompile
+-- references
+0x4000 .got.plt
 
 == 0x1040 pthread_kill
 -- decompile
+-- references
+0x4008 .got.plt
 
 == 0x1050 kill
 -- decompile
+-- references
+0x4010 .got.plt
 
 == 0x1060 getgrgid_r
 -- decompile
+-- references
+0x4018 .got.plt
 
 == 0x1070 fsync
 -- decompile
+-- references
+0x4020 .got.plt
 
 == 0x1080 mprotect
 -- decompile
+-- references
+0x4028 .got.plt
 
 == 0x1090 __cxa_finalize
 -- decompile
+-- references
+0x3fe0 .got
 
 == 0x10a0 _start
 -- decompile
 /* vlk pseudo-C: _start @ 0x10a0 */
-int32_t _start(int64_t a0, int64_t a1, void (*a2)(void)) {
+/* ref: 0x3fc0 .got */
+void _start(int64_t a0, int64_t a1, void (*a2)(void)) {
     uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v1;
-    int64_t local_0; /* [sp-8] */
-    int64_t *local_1; /* [sp-10] */
+    uint64_t v2; /* rax on entry */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; } local_0; /* [sp-8] */
 
-    int64_t v2 = *(uint64_t *)rsp;
-    local_0 = v1;
-    local_1 = &local_0;
-    /* unresolved call signature */ ((int (*)())__libc_start_main)((int (*)(int, char **, char **))main, v2, (char **)(rsp + 8), 0x0, 0x0, a2);
+    int64_t v1 = *(uint64_t *)rsp;
+    local_0.f_0 = v2;
+    __libc_start_main((int (*)(int, char **, char **))main, v1, (char **)(rsp + 8), 0, 0, a2, &local_0.f_0);
+    __builtin_trap();
 }
+-- references
+0x3fc0 .got
 
 == 0x10d0 deregister_tm_clones
 -- decompile
 /* vlk pseudo-C: deregister_tm_clones @ 0x10d0 */
-int32_t deregister_tm_clones(void) {
-    return (uintptr_t)(&completed_0);
+/* ref: 0x4040 .bss */
+int64_t deregister_tm_clones(void) {
+    return (uintptr_t)&completed_0;
 }
+-- references
+0x4040 .bss
 
 == 0x1100 register_tm_clones
 -- decompile
 /* vlk pseudo-C: register_tm_clones @ 0x1100 */
-int32_t register_tm_clones(void) {
+int64_t register_tm_clones(void) {
     return 0;
 }
 
 == 0x1140 __do_global_dtors_aux
 -- decompile
 /* vlk pseudo-C: __do_global_dtors_aux @ 0x1140 */
+/* ref: 0x3fe0 .got */
+/* ref: 0x4038 .data */
+/* ref: 0x4040 .bss */
 void __do_global_dtors_aux(void) {
     if (completed_0 != 0) {
         return;
@@ -125,11 +141,15 @@ void __do_global_dtors_aux(void) {
     deregister_tm_clones();
     completed_0 = 1;
 }
+-- references
+0x3fe0 .got
+0x4038 .data
+0x4040 .bss
 
 == 0x1180 frame_dummy
 -- decompile
 /* vlk pseudo-C: frame_dummy @ 0x1180 */
-int32_t frame_dummy(void) {
+int64_t frame_dummy(void) {
     return register_tm_clones();
 }
 
@@ -137,7 +157,7 @@ int32_t frame_dummy(void) {
 -- decompile
 /* vlk pseudo-C: linux_group @ 0x1190 */
 int32_t linux_group(struct group *resultbuf) {
-    getgrgid_r(7, resultbuf, 0x0, 0, 0x0);
+    getgrgid_r(7, resultbuf, 0, 0, 0);
     return resultbuf->gr_gid;
 }
 

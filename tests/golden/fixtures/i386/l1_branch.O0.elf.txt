@@ -1,0 +1,43 @@
+# i386/l1_branch.O0.elf: elf i386 no entry, 3 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401130 52 classify symtab,dwarf,unwind
+0x401170 59 clamp symtab,dwarf,unwind
+0x4011b0 50 sign_of symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x401130 classify
+-- decompile
+/* vlk pseudo-C: classify @ 0x401130 */
+int classify(int x) {
+    if (x < 0) {
+        return -1;
+    }
+    if (x != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+== 0x401170 clamp
+-- decompile
+/* vlk pseudo-C: clamp @ 0x401170 */
+int clamp(int x, int lo, int hi) {
+    if (x < lo) {
+        return lo;
+    }
+    if (x <= hi) {
+        return x;
+    }
+    return hi;
+}
+
+== 0x4011b0 sign_of
+-- decompile
+/* vlk pseudo-C: sign_of @ 0x4011b0 */
+int sign_of(int x) {
+    if (x <= 0) {
+        return (x < 0 ? -1 : 0);
+    }
+    return 1;
+}

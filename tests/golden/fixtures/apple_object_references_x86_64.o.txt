@@ -6,8 +6,6 @@
 0x1000 16 _strlen plt
 0x1010 16 _printf plt
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -19,15 +17,18 @@ extern uint32_t shared_counter; /* address: 0x2000 */
 == 0x0 _counter_plus
 -- decompile
 /* vlk pseudo-C: _counter_plus @ 0x0 */
+/* ref: 0x2000 .extern */
 int counter_plus(int delta) {
     return delta + shared_counter;
 }
+-- references
+0x2000 .extern
 
 == 0x20 _greet
 -- decompile
 /* vlk pseudo-C: _greet @ 0x20 */
 /* ref: 0x89 "hello %s\n" */
-unsigned long greet(char *who) {
+unsigned long greet(const char *who) {
     printf("hello %s\n", who);
     return strlen(who);
 }
@@ -38,8 +39,8 @@ unsigned long greet(char *who) {
 -- decompile
 /* vlk pseudo-C: _name_of @ 0x50 */
 /* ref: 0x94 __const */
-char *name_of(unsigned char index) {
-    return (char *)((int64_t)(int32_t)_names_rel[index - (uint32_t)(index * 171 >> 9) * 3 & 0xff] + 148);
+const char *name_of(unsigned char index) {
+    return (const char *)((int32_t)_names_rel[index % 3] + (uintptr_t)_names_rel);
 }
 -- references
 0x94 __const

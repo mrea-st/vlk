@@ -1,0 +1,46 @@
+# i386/arith_mixed.O0.elf: elf i386 no entry, 4 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401150 23 sum3 symtab,dwarf,unwind
+0x401170 63 helper symtab,dwarf,unwind
+0x4011b0 19 pair_sum symtab,dwarf,unwind
+0x4011d0 68 sum_arr symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct pair { int a; int b; };
+/* end vlk prelude */
+
+== 0x401150 sum3
+-- decompile
+/* vlk pseudo-C: sum3 @ 0x401150 */
+int sum3(int a, int b, int c) {
+    return (uint32_t)a + b + c;
+}
+
+== 0x401170 helper
+-- decompile
+/* vlk pseudo-C: helper @ 0x401170 */
+int helper(int x) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < x; i++) {
+        result += (uint32_t)i * i;
+    }
+    return result;
+}
+
+== 0x4011b0 pair_sum
+-- decompile
+/* vlk pseudo-C: pair_sum @ 0x4011b0 */
+int pair_sum(struct pair *p) {
+    return (uint32_t)p->a + p->b;
+}
+
+== 0x4011d0 sum_arr
+-- decompile
+/* vlk pseudo-C: sum_arr @ 0x4011d0 */
+int sum_arr(const int *p, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        result += (uint32_t)p[i];
+    }
+    return result;
+}

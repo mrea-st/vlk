@@ -14,11 +14,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t is_even();
-uint64_t is_odd();
-uint64_t square();
-uint64_t sum9();
-uint64_t twice();
+int32_t is_even(int32_t a0);
+int32_t is_odd(int32_t a0);
+int32_t square(uint32_t a0);
+int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8);
+int32_t twice(uint32_t a0);
 /* end vlk prelude */
 
 == 0x10000023a __wasm_call_ctors
@@ -64,59 +64,60 @@ int32_t apply_table(uint32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x100000284 */
 int32_t apply_pointer(void *a0, int32_t a1) {
-    return (((uint32_t (*)())a0)(a1)) + 1;
+    return ((uint32_t (*)())a0)(a1) + 1;
 }
 
 == 0x100000299 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x100000299 */
 int32_t factorial(int32_t a0) {
-    int32_t result = 1;
-    if (a0 >= 2) {
-        uint32_t v3 = (uint32_t)a0 - 1;
-        uint32_t v5 = v3 & 0x7;
-        result = 1;
-        if ((uint32_t)a0 - 2 >= 7) {
-            uint32_t v6 = 0;
-            int32_t v7 = -(v3 & 0xfffffff8);
-            result = 1;
-            do {
-                uint32_t v15 = a0 + v6;
-                result = (v15 - 7) * ((v15 - 6) * ((v15 - 5) * ((v15 - 4) * ((v15 - 3) * ((v15 - 2) * ((v15 - 1) * (v15 * result)))))));
-                v6 -= 8;
-            } while (v7 != v6);
-            if (v5 == 0) {
-                return result;
-            }
-            a0 += v6;
-        }
-        do {
-            result = (uint32_t)a0 * result;
-            a0 = (uint32_t)a0 - 1;
-            --v5;
-        } while (v5 != 0);
+    int32_t v2 = 1;
+    if (a0 < 2) {
+        return v2;
     }
-    return result;
+    uint32_t v3 = (uint32_t)a0 - 1;
+    uint32_t v5 = v3 & 0x7;
+    int32_t v11 = 1;
+    if ((uint32_t)a0 - 2 >= 7) {
+        uint32_t v6 = 0;
+        int32_t v7 = -(v3 & 0xfffffff8);
+        v11 = 1;
+        do {
+            uint32_t v12 = a0 + v6;
+            v11 = (v12 - 7) * ((v12 - 6) * ((v12 - 5) * ((v12 - 4) * ((v12 - 3) * ((v12 - 2) * ((v12 - 1) * (v12 * v11)))))));
+            v6 -= 8;
+        } while (v7 != v6);
+        if (v5 == 0) {
+            return v11;
+        }
+        a0 += v6;
+    }
+    do {
+        v11 *= (uint32_t)a0;
+        a0 -= 1U;
+        --v5;
+    } while (v5 != 0);
+    return v11;
 }
 
 == 0x100000349 is_odd
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x100000349 */
 int32_t is_odd(int32_t a0) {
-    if (a0 != 0) {
-        return is_even((uint32_t)a0 - 1);
+    if (a0 == 0) {
+        return 0;
     }
-    return 0;
+    return is_even((uint32_t)a0 - 1);
 }
 
 == 0x100000361 is_even
 -- decompile
 /* vlk pseudo-C: is_even @ 0x100000361 */
 int32_t is_even(int32_t a0) {
-    if (a0 != 0) {
-        return is_odd((uint32_t)a0 - 1);
+    if (a0 == 0) {
+        return 1;
     }
-    return 1;
+    return is_odd((uint32_t)a0 - 1);
 }
 
 == 0x100000379 sum9
@@ -136,38 +137,33 @@ int32_t call_sum9(int32_t a0) {
 == 0x1000003b1 sum_varargs
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x1000003b1 */
-int32_t sum_varargs(int32_t a0, int32_t a1) {
-    uintptr_t v2;
-    uintptr_t v7;
-    uintptr_t v10;
-    uintptr_t v14;
-
-    v2 = (uint32_t)a1;
-    if (a0 >= 1) {
-        uint32_t v3 = a0 & 0x3;
-        int32_t v4 = 0;
-        if ((uint32_t)a0 >= 4) {
-            a0 &= 0x7ffffffc;
-            v4 = 0;
-            do {
-                v7 = (uint64_t)(uint32_t)v2 + 4;
-                uint32_t v9 = *(uint32_t *)(uintptr_t)(uint32_t)v2;
-                v10 = (uint64_t)(uint32_t)v2 + 8;
-                v14 = (uint64_t)(uint32_t)v2 + 12;
-                v2 = (uint64_t)(uint32_t)v2 + 16;
-                v4 = *(uint32_t *)(uintptr_t)(uint32_t)v14 + (*(uint32_t *)(uintptr_t)(uint32_t)v10 + (*(uint32_t *)(uintptr_t)(uint32_t)v7 + (v9 + v4)));
-                a0 = (uint32_t)a0 - 4;
-            } while (a0 != 0);
-            if (v3 == 0) {
-                return v4;
-            }
-        }
-        do {
-            v4 = *(uint32_t *)(uintptr_t)(uint32_t)v2 + v4;
-            v2 = (v2 + 4) & 0xffffffff;
-            --v3;
-        } while (v3 != 0);
-        return v4;
+int32_t sum_varargs(int32_t a0, uint32_t *a1) {
+    if (a0 < 1) {
+        return 0;
     }
-    return 0;
+    uint32_t v2 = a0 & 0x3;
+    int32_t v3 = 0;
+    uintptr_t v4 = (uintptr_t)a1;
+    if ((uint32_t)a0 >= 4) {
+        a0 &= 0x7ffffffc;
+        v3 = 0;
+        do {
+            uint32_t v8 = *(uint32_t *)v4;
+            uint32_t v11 = *(uint32_t *)(v4 + 0x4);
+            uintptr_t v12 = v4 + 12;
+            uint32_t v14 = *(uint32_t *)(v4 + 0x8);
+            v4 += 16;
+            v3 = *(uint32_t *)v12 + (v14 + (v11 + (v8 + v3)));
+            a0 -= 4U;
+        } while (a0 != 0);
+        if (v2 == 0) {
+            return v3;
+        }
+    }
+    do {
+        v3 += *(uint32_t *)v4;
+        v4 += 4;
+        --v2;
+    } while (v2 != 0);
+    return v3;
 }

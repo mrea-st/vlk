@@ -15,26 +15,24 @@ static const uint8_t g_10158[4] = {7, 6, 4, 8}; /* address: 0x10158 */
 == 0x11204 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x11204 */
-int matrix_trace(int *m, int n) {
+int matrix_trace(const int *m, int n) {
     if (0 >= n) {
         return 0;
     }
-    uint64_t v1 = 0;
-    int32_t v2 = 0;
+    uint32_t v2 = 0;
     uint64_t v3 = (int64_t)n + 1;
     uint64_t v4 = -(int64_t)n;
-    do {
+    for (uint64_t v1 = 0; v1 != n; v1++) {
         uint64_t v5 = v4 + v1;
-        int *v6 = m + v1 * v3;
+        const int *v6 = m + v1 * v3;
         uint64_t j = v1;
         do {
             if (j == 0) {
-                v2 = (uint32_t)*v6 + v2;
+                v2 += *v6;
             }
             --j;
         } while (j != v5);
-        ++v1;
-    } while (v1 != n);
+    }
     return v2;
 }
 
@@ -42,11 +40,11 @@ int matrix_trace(int *m, int n) {
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x11248 */
 int cleanup_on_error(int a, int b, int *out) {
-    if (((uint64_t)a >> 63 | ((uint64_t)b < 1)) == 0) {
-        *out = (int64_t)a / b;
-        return 0;
+    if (((uint64_t)a >> 63 | ((uint64_t)b < 1)) != 0) {
+        return -1;
     }
-    return -1;
+    *out = (int64_t)a / b;
+    return 0;
 }
 
 == 0x11260 fallthrough
@@ -73,24 +71,25 @@ int sparse(int x) {
         case 10000:
             return 40;
         default:
-            return 0;
+            break;
         }
-    } else {
-        switch (x) {
-        case 1:
-            return 10;
-        case 100:
-            return 20;
-        default:
-            return 0;
-        }
+        return 0;
     }
+    switch (x) {
+    case 1:
+        return 10;
+    case 100:
+        return 20;
+    default:
+        break;
+    }
+    return 0;
 }
 
 == 0x112b8 short_circuit
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x112b8 */
-int short_circuit(int *p, int n) {
+int short_circuit(const int *p, int n) {
     if ((((uintptr_t)p < 1) | (n < 1)) != 0) {
         return 0;
     }
@@ -104,51 +103,54 @@ int short_circuit(int *p, int n) {
 == 0x112e2 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x112e2 */
-int skip_negatives(int *p, int n) {
-    int32_t result = 0;
-    if (0 < n) {
-        int *v3 = p + n;
-        do {
-            int32_t v4 = *p;
-            ++p;
-            result = (uint32_t)result + (v4 & -(0 < v4));
-        } while (p != v3);
+int skip_negatives(const int *p, int n) {
+    uint32_t result = 0;
+    if (0 >= n) {
+        return result;
     }
+    const int *v2 = p + n;
+    do {
+        int32_t v3 = *p;
+        ++p;
+        result += v3 & -(0 < v3);
+    } while (p != v2);
     return result;
 }
 
 == 0x11304 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x11304 */
-int find_pair(int *p, int n, int target) {
+int find_pair(const int *p, int n, int target) {
     int32_t v2 = -1;
-    if (0 < n) {
-        uint64_t v3 = 0;
-        uint32_t v4 = (uint32_t)n + 1;
-        int64_t v5 = (uintptr_t)(p + 0x1);
-        uint64_t v6 = (int64_t)n - 1;
-        int32_t v7 = 1;
-        do {
-            uint64_t v8 = v3;
-            ++v3;
-            if (v3 < n) {
-                int32_t v11 = p[v8];
-                uint64_t v12 = v6;
-                int32_t *v13 = (int32_t *)v5;
-                int32_t v14 = v7;
-                do {
-                    if ((int32_t)((uint32_t)*v13 + v11) == target) {
-                        return v14;
-                    }
-                    --v12;
-                    v14 = (uint32_t)v14 + 1;
-                    ++v13;
-                } while (v12 != 0);
-            }
-            v7 += v4;
-            v5 = (uint64_t)v5 + 4;
-            --v6;
-        } while (v3 != n);
+    if (0 >= n) {
+        return v2;
+    }
+    uint64_t v3 = 0;
+    uint32_t v4 = (uint32_t)n + 1;
+    int64_t v5 = (uintptr_t)(p + 0x1);
+    uint64_t v6 = (int64_t)n - 1;
+    uint32_t v7 = 1;
+    while (v3 != n) {
+        uint64_t v8 = v3;
+        ++v3;
+        if (v3 < n) {
+            uint32_t v9 = p[v8];
+            uint64_t v10 = v6;
+            int32_t *v11 = (int32_t *)v5;
+            uint32_t v12 = v7;
+            do {
+                if ((int32_t)(*v11 + v9) == target) {
+                    int32_t v13 = v12;
+                    return v13;
+                }
+                --v10;
+                ++v12;
+                ++v11;
+            } while (v10 != 0);
+        }
+        v7 += v4;
+        v5 += 4ULL;
+        --v6;
     }
     return v2;
 }

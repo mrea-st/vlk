@@ -6,26 +6,20 @@
 0x201d4 64 compare_doubles symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct average_s1 { uint32_t f_0; uint32_t f_4; };
 /* end vlk prelude */
 
 == 0x20104 average
 -- decompile
 /* vlk pseudo-C: average @ 0x20104 */
-double average(double *values, int n) {
-    uintptr_t v1;
-    int32_t i; /* [sp-1c] */
-    uint32_t local_1; /* [sp-24] */
-
-    for (i = 0; i < n; i++) {
-        v1 = (uintptr_t)values;
-        uint32_t v2 = i;
-        int32_t v4 = *(uint32_t *)((v1 + (v2 << 3)) & 0xffffffff);
-        int32_t v5 = *(uint32_t *)((v1 + (v2 << 3) + 4) & 0xffffffff);
+double average(const double *values, int n) {
+    for (int32_t i = 0; i < n; i++) {
+        struct average_s1 *v1 = (struct average_s1 *)values;
+        int32_t v4 = v1[i].f_0;
+        int32_t v5 = v1[i].f_4;
     }
-    if (n < 1) {
-    }
-    local_1 = 0;
-    return ((union { uint64_t bits; double value; }){ .bits = (uint64_t)local_1 << 32 }).value;
+    return 0.0;
 }
 
 == 0x20180 lerp
@@ -46,7 +40,7 @@ int truncate_to_int(double x) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x201b8 */
 double widen(float x) {
-    uint64_t v1;
+    uint64_t v1; /* r1 on entry */
 
     return ((union { uint64_t bits; double value; }){ .bits = (uint32_t)v1 | (uint64_t)((union { float value; uint32_t bits; }){ .value = x }).bits << 32 }).value;
 }

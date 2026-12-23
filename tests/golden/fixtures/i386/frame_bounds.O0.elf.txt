@@ -1,0 +1,41 @@
+# i386/frame_bounds.O0.elf: elf i386 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401100 267 frame_bounds symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct S1 { uint32_t f_0; uint32_t f_4; };
+/* end vlk prelude */
+
+== 0x401100 frame_bounds
+-- decompile
+/* vlk pseudo-C: frame_bounds @ 0x401100 */
+unsigned long long frame_bounds(unsigned long long seed) {
+    struct S1 *local_0; /* [sp-210] */
+    _Alignas(16) volatile unsigned long long values[0x40]; /* [sp-20c] */
+    uint32_t local_2; /* [sp-218] */
+    uint32_t local_3; /* [sp-21c] */
+
+    local_0 = (struct S1 *)((uint8_t *)&values);
+    do {
+        int32_t v1 = (uint32_t)seed;
+        struct S1 *v2 = local_0;
+        v2->f_4 = seed >> 32;
+        v2->f_0 = v1;
+        uint64_t v3 = (uint64_t)(uint32_t)seed * 0x19660d;
+        uint32_t v4 = v3 + 0x3c6ef35f;
+        __builtin_memcpy((uint8_t *)&seed + 0x0, &(uint32_t){v4}, 4);
+        __builtin_memcpy((uint8_t *)&seed + 0x4, &(uint32_t){(v3 >> 32) + (uint32_t)(seed >> 32) * 0x19660d + (v4 - 0x3c6ef35f >= 0xc3910ca1)}, 4);
+        local_0 = (struct S1 *)((uint8_t *)local_0 + 0x8);
+    } while (local_0 != (void *)(values + 0x40));
+    local_2 = 0;
+    local_3 = 0;
+    local_0 = (struct S1 *)((uint8_t *)&values);
+    do {
+        struct S1 *v5 = local_0;
+        int32_t v6 = v5->f_0;
+        local_2 ^= v5->f_4;
+        local_3 ^= v6;
+        local_0 = (struct S1 *)((uint8_t *)local_0 + 0x8);
+    } while (local_0 != (void *)(values + 0x40));
+    return local_3 | (uint64_t)local_2 << 32;
+}

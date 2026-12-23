@@ -1,4 +1,4 @@
-# metrics/memory.win64.O2.stripped.dll: pe x86_64 no entry, 8 functions, 0 lift failures, 0 unsupported, 2 gotos
+# metrics/memory.win64.O2.stripped.dll: pe x86_64 no entry, 8 functions, 0 lift failures, 0 unsupported, 1 gotos
 0x180001000 288 - prologue
 0x180001120 192 - prologue
 0x1800011e0 32 - prologue
@@ -30,61 +30,61 @@ static inline uint64_t vlk_interleave_low8(uint64_t a, uint64_t b) {
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 void sub_180001000(uint32_t *a0, uint32_t *a1, uint32_t a2) {
-    uint64_t v7;
+    uint64_t v3;
 
     if (a2 == 0) {
         return;
     }
-    uint64_t v1 = a2;
     if ((((uintptr_t)a1 - (uintptr_t)a0 >= -31) | (a2 < 4)) == 0) {
         if (a2 >= 32) {
-            v7 = v1 & 0xffffffe0;
+            v3 = a2 & 0xffffffe0;
             int64_t i = 0;
             do {
                 __builtin_memmove(a0 + i / 4, a1 + i / 4, 32);
-                i = (uint64_t)i + 32;
-            } while (v7 != i);
-            if (v7 == v1) {
+                i += 32ULL;
+            } while (v3 != i);
+            if (v3 == a2) {
                 return;
             }
-            if ((v1 & 0x1c) == 0) {
+            if ((a2 & 0x1c) == 0) {
                 goto L_1800010a6;
             }
         } else {
-            v7 = 0;
+            v3 = 0;
         }
-        int64_t v13 = v7;
-        v7 = v1 & 0xfffffffc;
+        int64_t v8 = v3;
+        v3 = a2 & 0xfffffffc;
         do {
-            a0[v13 / 4] = a1[v13 / 4];
-            v13 = (uint64_t)v13 + 4;
-        } while (v7 != v13);
-        if (v7 == v1) {
+            a0[v8 / 4] = a1[v8 / 4];
+            v8 += 4ULL;
+        } while (v3 != v8);
+        if (v3 == a2) {
             return;
         }
     } else {
-        v7 = 0;
+        v3 = 0;
     }
 L_1800010a6:;
-    int64_t v15 = v7;
-    uint64_t v16 = v1 & 0x3;
-    if (v16 != 0) {
-        v15 = v7;
-        do {
-            *((uint8_t *)a0 + v15) = *((uint8_t *)a1 + v15);
-            v15 = (uint64_t)v15 + 1;
-            --v16;
-        } while (v16 != 0);
+    int64_t v9 = v3;
+    uint64_t v10 = a2 & 0x3;
+    if (v10 != 0) {
+        v9 = v3;
+        while (v10 != 0) {
+            *((uint8_t *)a0 + v9) = *((uint8_t *)a1 + v9);
+            v9 += 1ULL;
+            --v10;
+        }
     }
-    if (v7 - v1 <= -4) {
-        do {
-            *((uint8_t *)a0 + v15) = *((uint8_t *)a1 + v15);
-            *((uint8_t *)a0 + v15 + 0x1) = *((uint8_t *)a1 + v15 + 0x1);
-            *((uint8_t *)a0 + v15 + 0x2) = *((uint8_t *)a1 + v15 + 0x2);
-            *((uint8_t *)a0 + v15 + 0x3) = *((uint8_t *)a1 + v15 + 0x3);
-            v15 = (uint64_t)v15 + 4;
-        } while (v1 != v15);
+    if (v3 - a2 > -4) {
+        return;
     }
+    do {
+        *((uint8_t *)a0 + v9) = *((uint8_t *)a1 + v9);
+        *((uint8_t *)a0 + v9 + 0x1) = *((uint8_t *)a1 + v9 + 0x1);
+        *((uint8_t *)a0 + v9 + 0x2) = *((uint8_t *)a1 + v9 + 0x2);
+        *((uint8_t *)a0 + v9 + 0x3) = *((uint8_t *)a1 + v9 + 0x3);
+        v9 += 4ULL;
+    } while (a2 != v9);
 }
 
 == 0x180001120 -
@@ -93,14 +93,16 @@ L_1800010a6:;
 void sub_180001120(uint8_t *a0, int32_t a1, uint32_t a2) {
     int64_t v2;
 
-    if (a2 == 0) {
+    switch (a2) {
+    case 0:
         return;
-    }
-    uint32_t v1 = a2;
-    if (a2 >= 4) {
+    case 1 ... 3:
+        v2 = 0;
+        break;
+    default:;
         uint32_t v3 = a1 & 0xff;
         if (a2 >= 32) {
-            v2 = v1 & 0xffffffe0;
+            v2 = a2 & 0xffffffe0;
             uint64_t v4 = vlk_interleave_low8(v3, v3);
             v4 = v4 & 0xffff | (v4 & 0xffff) << 16 | (v4 & 0xffff) << 32 | v4 << 48;
             int64_t i = 0;
@@ -109,36 +111,34 @@ void sub_180001120(uint8_t *a0, int32_t a1, uint32_t a2) {
                 *(uint64_t *)(a0 + (int64_t)((uint64_t)i + 0x8)) = v4;
                 *(uint64_t *)(a0 + (int64_t)((uint64_t)i + 0x10)) = v4;
                 *(uint64_t *)(a0 + (int64_t)((uint64_t)i + 0x18)) = v4;
-                i = (uint64_t)i + 32;
+                i += 32ULL;
             } while (v2 != i);
-            if ((uint32_t)v2 == v1) {
+            if ((uint32_t)v2 == a2) {
                 return;
             }
-            if ((v1 & 0x1c) == 0) {
-                goto L_1800011d0;
+            if ((a2 & 0x1c) == 0) {
+                break;
             }
         } else {
             v2 = 0;
         }
         int64_t v8 = v2;
-        v2 = v1 & 0xfffffffc;
-        uint32_t v11 = vlk_interleave_low8(v3, v3);
-        v11 = v11 & 0xffff | v11 << 16 | (uint64_t)v11 << 32 | (uint64_t)v11 << 48;
+        v2 = a2 & 0xfffffffc;
+        uint16_t v11 = vlk_interleave_low8(v3, v3);
+        int32_t v10 = v11 | (uint64_t)v11 << 16;
         do {
-            *(uint32_t *)(a0 + v8) = v11;
-            v8 = (uint64_t)v8 + 4;
+            *(uint32_t *)(a0 + v8) = v10;
+            v8 += 4ULL;
         } while (v2 != v8);
-        if ((uint32_t)v2 == v1) {
+        if ((uint32_t)v2 == a2) {
             return;
         }
-    } else {
-        v2 = 0;
+        break;
     }
-L_1800011d0:
     do {
         a0[v2] = a1;
-        v2 = (uint64_t)v2 + 1;
-    } while (v1 != v2);
+        v2 += 1ULL;
+    } while (a2 != v2);
 }
 
 == 0x1800011e0 -
@@ -150,7 +150,7 @@ int32_t sub_1800011e0(const char *a0) {
     int32_t v1 = 0;
     do {
         v2 = v1;
-        v1 = (uint32_t)v1 + 1;
+        v1 += 1U;
     } while (a0[v2] != 0);
     return (uint32_t)v1 - 1;
 }
@@ -170,9 +170,9 @@ int32_t sub_180001200(int32_t a0, int32_t a1) {
 /* vlk pseudo-C: sub_180001220 @ 0x180001220 */
 /* ref: 0x180003000 .data */
 int64_t sub_180001220(int32_t a0, int32_t a1, int32_t a2) {
-    uint32_t *v2 = (uint32_t *)(0x180003000 + ((a0 & 0x3) << 5));
-    v2[a1 & 0x7] = a2;
-    return (uintptr_t)v2;
+    uint32_t *v1 = (uint32_t *)((uintptr_t)&g_180003000 + ((a0 & 0x3) << 5));
+    v1[a1 & 0x7] = a2;
+    return (uintptr_t)v1;
 }
 -- references
 0x180003000 .data

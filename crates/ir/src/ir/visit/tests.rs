@@ -224,7 +224,7 @@ fn a_replaced_register_gives_the_bits_it_was_read_at() {
 
 #[test]
 fn a_division_by_a_known_number_faults_only_where_its_quotient_may_not_fit() {
-    let by = |op, divisor| Expr::bin(op, Expr::reg(0, 64), divisor);
+    let by = |op, divisor| Expr::inferred(op, Expr::reg(0, 64), divisor);
     for (value, expected) in [
         (by(BinOp::DivU, Expr::reg(1, 64)), true),
         (by(BinOp::DivU, Expr::number(0)), true),

@@ -46,8 +46,8 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
-struct S2 { uint64_t f_0; uint32_t f_8; };
+struct S1 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
+struct S2 { void *f_0; uint32_t f_8; };
 struct S3 { uint8_t gap_0x0[0x2c]; uint32_t f_2c; uint8_t gap_0x30[0x8]; uint64_t f_38; };
 struct S4 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0x10]; uint64_t f_38; };
 struct S5 { uint8_t gap_0x0[0x24]; uint32_t f_24; uint8_t gap_0x28[0xc]; uint32_t f_34; };
@@ -61,22 +61,23 @@ extern uint8_t Other_vtable_0; /* address: 0x1800022b8 */
 extern uint8_t Root_vtable_0; /* address: 0x180002008 */
 extern uint8_t Single_vtable_0; /* address: 0x180002028 */
 extern uint8_t Virtual_vtable_24; /* address: 0x180002088 */
+extern uint8_t g_180002078; /* address: 0x180002078 */
 
-int32_t sub_180001060();
-int32_t sub_180001100();
-int64_t dispatch();
-int64_t sub_180001070();
-int64_t sub_180001170();
-int64_t sub_180001630();
+int32_t dispatch(uint64_t *a0);
+int32_t sub_180001060(uint32_t *a0);
+int32_t sub_180001100(uint32_t *a0);
+int64_t sub_180001070(uint64_t *a0);
+int64_t sub_180001170(uint64_t *a0);
+int64_t sub_180001600(int64_t a0, int32_t a1);
+int64_t sub_180001630(uint64_t a0, int32_t a1);
+struct S1 *sub_180001040(struct S1 *a0, int64_t a1);
+struct S1 *sub_1800010b0(struct S1 *a0, int64_t a1);
+struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2);
 uint64_t _imported_value__YAHH_Z();
-uint64_t sub_180001040();
-uint64_t sub_1800010b0();
-uint64_t sub_180001120();
-uint64_t sub_180001600();
-void sub_180001000();
-void sub_180001510();
-void sub_180001520();
-void sub_180001540();
+void sub_180001000(struct S1 *a0, int32_t a1);
+void sub_180001510(void);
+void sub_180001520(uint64_t *a0);
+void sub_180001540(void);
 /* end vlk prelude */
 
 == 0x180001000 -
@@ -85,7 +86,7 @@ void sub_180001540();
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 /* ref: 0x180002008 .rdata */
 void sub_180001000(struct S1 *a0, int32_t a1) {
-    a0->f_0 = (uintptr_t)(&Root_vtable_0);
+    a0->f_0 = &Root_vtable_0;
     a0->f_8 = a1;
 }
 -- references
@@ -109,7 +110,7 @@ L_180001024:
 /* ref: 0x180002028 .rdata */
 struct S1 *sub_180001040(struct S1 *a0, int64_t a1) {
     sub_180001000(a0, a1);
-    a0->f_0 = (uintptr_t)(&Single_vtable_0);
+    a0->f_0 = &Single_vtable_0;
     return a0;
 }
 -- references
@@ -118,8 +119,8 @@ struct S1 *sub_180001040(struct S1 *a0, int64_t a1) {
 == 0x180001060 -
 -- decompile
 /* vlk pseudo-C: sub_180001060 @ 0x180001060 */
-int32_t sub_180001060(struct S1 *a0) {
-    return a0->f_8 + 1;
+int32_t sub_180001060(uint32_t *a0) {
+    return a0[2] + 1;
 }
 
 == 0x180001070 -
@@ -129,9 +130,9 @@ int32_t sub_180001060(struct S1 *a0) {
 /* ref: 0x180002028 .rdata */
 /* ref: 0x1800030e0 .data */
 int64_t sub_180001070(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Single_vtable_0);
-    g_1800030e0 += 1;
-    return (uintptr_t)(&Single_vtable_0);
+    *a0 = (uintptr_t)&Single_vtable_0;
+    ++g_1800030e0;
+    return (uintptr_t)&Single_vtable_0;
 }
 -- references
 0x180002028 .rdata
@@ -140,7 +141,7 @@ int64_t sub_180001070(uint64_t *a0) {
 == 0x180001090 -
 -- decompile
 /* vlk pseudo-C: sub_180001090 @ 0x180001090 */
-int64_t sub_180001090(void) {
+int32_t sub_180001090(void) {
     uint64_t v1;
 
     return 7;
@@ -157,9 +158,9 @@ L_180001096:
 /* ref: 0x180002068 .rdata */
 struct S1 *sub_1800010b0(struct S1 *a0, int64_t a1) {
     sub_180001000(a0, a1);
-    sub_180001520(&a0->f_10);
-    a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
-    a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
+    sub_180001520((uint64_t *)&a0->f_10);
+    a0->f_0 = &Multiple_vtable_0;
+    a0->f_10 = &Multiple_vtable_16;
     return a0;
 }
 -- references
@@ -192,12 +193,12 @@ L_180001107:
 /* ref: 0x180002088 .rdata */
 struct S2 *sub_180001120(struct S2 *a0, int64_t a1, int32_t a2) {
     if (a2 != 0) {
-        a0->f_0 = 0x180002078;
+        a0->f_0 = &g_180002078;
         sub_180001000((uint8_t *)a0 + 0x18, a1);
     }
-    *(uint64_t *)((uint8_t *)a0 + *(int32_t *)(a0->f_0 + 0x4)) = (uintptr_t)(&Virtual_vtable_24);
-    int64_t v2 = *(int32_t *)(a0->f_0 + 0x4);
-    *(uint32_t *)((uint8_t *)a0 + v2 - 0x4) = (uint64_t)v2 - 24;
+    *(uint64_t *)((uint8_t *)a0 + *(int32_t *)((uint8_t *)a0->f_0 + 0x4)) = (uintptr_t)&Virtual_vtable_24;
+    int32_t v2 = *(uint32_t *)((uint8_t *)a0->f_0 + 0x4);
+    *(uint32_t *)((uint8_t *)a0 + v2 - 0x4) = (uint32_t)v2 - 24;
     a0->f_8 = 4;
     return a0;
 }
@@ -219,7 +220,7 @@ L_180001180:
 == 0x180001190 dispatch
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x180001190 */
-int64_t dispatch(uint64_t *a0) {
+int32_t dispatch(uint64_t *a0) {
     return ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
 }
 
@@ -239,17 +240,17 @@ int32_t single(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x10]; int64_t f_10; } local_0; /* [sp-28] */
 
     local_0.f_10 = -2;
-    sub_180001040(local_0.gap_0, (uint64_t)(a0 & 0xffffffff));
-    int32_t v3 = dispatch(local_0.gap_0);
-    sub_180001070(local_0.gap_0);
-    return v3;
+    sub_180001040(local_0.gap_0, a0 & 0xffffffff);
+    int32_t v1 = dispatch((uint64_t *)(local_0.gap_0));
+    sub_180001070((uint64_t *)(local_0.gap_0));
+    return v1;
 }
 
 == 0x1800011f0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011f0 @ 0x1800011f0 */
 int64_t sub_1800011f0(int64_t a0, uint64_t a1) {
-    return sub_180001070(a1 + 32);
+    return sub_180001070((uint64_t *)(a1 + 32));
 }
 
 == 0x180001210 multiple
@@ -259,9 +260,9 @@ int32_t multiple(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-20] */
     _Alignas(16) uint8_t local_1[0x8]; /* [sp-10] */
 
-    sub_1800010b0(local_0, (uint64_t)(a0 & 0xffffffff));
-    uint32_t v3 = dispatch(local_0);
-    return ((uint32_t)(sub_180001100(local_1))) + v3;
+    sub_1800010b0(local_0, a0 & 0xffffffff);
+    uint32_t v1 = dispatch((uint64_t *)(local_0));
+    return (uint32_t)sub_180001100((uint32_t *)(local_1)) + v1;
 }
 
 == 0x180001240 virtual_base
@@ -273,10 +274,10 @@ int32_t virtual_base(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x28]; uint32_t *f_28; uint8_t gap_30[0x20]; int64_t f_50; } local_0; /* [sp-68] */
 
     local_0.f_50 = -2;
-    sub_180001120((uint8_t *)&local_0 + 0x28, (uint64_t)(a0 & 0xffffffff), 1);
-    int32_t v2 = dispatch((uint8_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
+    sub_180001120((uint8_t *)&local_0 + 0x28, a0 & 0xffffffff, 1);
+    int32_t v1 = dispatch((uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x28) + (int32_t)local_0.f_28[1]));
     sub_180001540();
-    return v2;
+    return v1;
 }
 
 == 0x180001290 -
@@ -434,10 +435,10 @@ int32_t catch_cleanup(int32_t a0) {
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x14]; uint32_t f_14; int64_t f_18; } local_0; /* [sp-30] */
 
     local_0.f_18 = -2;
-    sub_180001040(local_0.gap_0, (uint64_t)(a0 & 0xffffffff));
-    uint32_t v3 = sub_180001060(local_0.gap_0);
-    local_0.f_14 = _imported_value__YAHH_Z(v3);
-    sub_180001070(local_0.gap_0);
+    sub_180001040(local_0.gap_0, a0 & 0xffffffff);
+    uint32_t v1 = sub_180001060((uint32_t *)(local_0.gap_0));
+    local_0.f_14 = _imported_value__YAHH_Z(v1);
+    sub_180001070((uint64_t *)(local_0.gap_0));
     return local_0.f_14;
 }
 -- references
@@ -447,7 +448,7 @@ int32_t catch_cleanup(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_1800014b0 @ 0x1800014b0 */
 int64_t sub_1800014b0(int64_t a0, uint64_t a1) {
-    return sub_180001070(a1 + 40);
+    return sub_180001070((uint64_t *)(a1 + 40));
 }
 
 == 0x1800014d0 catch_cleanup__catch_0
@@ -473,7 +474,7 @@ void sub_180001510(void) {
 /* vlk pseudo-C: sub_180001520 @ 0x180001520 */
 /* ref: 0x1800022b8 .rdata */
 void sub_180001520(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Other_vtable_0);
+    *a0 = (uintptr_t)&Other_vtable_0;
 }
 -- references
 0x1800022b8 .rdata
@@ -482,7 +483,7 @@ void sub_180001520(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001530 @ 0x180001530 */
 int64_t sub_180001530(uint32_t *a0) {
-    return sub_180001170((uint8_t *)a0 + (int32_t)-a0[-1]);
+    return sub_180001170((uint64_t *)((uint8_t *)a0 + (int32_t)-a0[-1]));
 }
 
 == 0x180001540 -
@@ -502,7 +503,7 @@ int64_t sub_180001550(uint64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001560 @ 0x180001560 */
 int64_t sub_180001560(uint32_t *a0, int64_t a1) {
-    return sub_180001630((uint8_t *)a0 + (int32_t)-a0[-1], a1);
+    return sub_180001630((uintptr_t)((uint8_t *)a0 + (int32_t)-a0[-1]), a1);
 }
 
 == 0x180001570 -

@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_analysis::passes::memory::{private_slot, spill_range};
-use vlk_ir::ir::{Expr, FunctionIr};
+use vlk_ir::ir::{Call, Expr, FunctionIr, StmtKind};
 use vlk_types::types::{CType, type_of};
 
 use super::{Layout, Local, scalar_storage_size, stack_pointer};
@@ -50,9 +50,23 @@ pub(super) fn places(
         .filter(|access| access.width != 0)
         .map(|access| access.key)
         .collect();
+    let sp = stack_pointer(ir.isa);
+    let handed: FxHashSet<Key> = ir
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Call(Call { args, .. }) => args.as_ref(),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|argument| places::key(argument, sp))
+        .collect();
     // A stack pointer moved to a parameter goes on to what lies beside it, so an address
-    // that is only taken is not that of the parameter alone.
-    let named = |key: Key, slot: i64| read.contains(&key) || !in_parameter(ir, slot);
+    // that is only taken is not that of the parameter alone, unless a call gets it.
+    let named = |key: Key, slot: i64| {
+        read.contains(&key) || handed.contains(&key) || !in_parameter(ir, slot)
+    };
     let mut places = Places::default();
     // The value of the stack pointer names no variable, so one that it held before it
     // moved keeps its name.
@@ -137,6 +151,11 @@ fn slots(
                 .iter()
                 .filter_map(|width| parameter_part(ir, slot, *width))
                 .collect();
+            // Only the address of the parameter is taken.
+            if widths.is_empty() {
+                let param = ir.stack_params.iter().find(|param| param.offset == slot);
+                widths.extend(param.and_then(|param| scalar_storage_size(&param.ty, ir.isa)));
+            }
             if let Some(variable) = parameter_variable(ir, slot, &widths, &place.parts) {
                 place.variable = Some(variable);
             }

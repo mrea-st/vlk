@@ -5,7 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_one();
+int32_t tail_one(uint32_t a0);
 /* end vlk prelude */
 
 == 0x1001012c tail_one

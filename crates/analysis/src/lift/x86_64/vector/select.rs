@@ -224,8 +224,9 @@ fn as_many(form: &Form, lifter: &mut Lifter, selected: Expr, lanes: u32) -> Expr
     }
     let count = Expr::apply(Operation::PopCount(64), vec![selected]);
     let count = form.hold(lifter, count);
-    Expr::choice(
+    Expr::select(
         Cond::Eq,
+        64,
         count.clone(),
         Expr::number(64),
         Expr::number(u64::MAX),

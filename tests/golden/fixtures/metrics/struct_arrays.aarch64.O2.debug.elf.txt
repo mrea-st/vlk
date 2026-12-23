@@ -4,12 +4,14 @@
 0x2101a0 68 item_last_key symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct cell { int x; int y; int z; };
+struct item { long key; int count; short kind; uint8_t gap_0xe[0x2]; };
 /* end vlk prelude */
 
 == 0x210174 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x210174 */
-struct item { __attribute__((aligned(8))) long key; int count; short kind; uint8_t gap_0xe[0x2]; };
 int item_weight(struct item *items, int i) {
     struct item *v1 = items + i;
     return (uint32_t)v1->count * v1->kind;
@@ -18,7 +20,6 @@ int item_weight(struct item *items, int i) {
 == 0x210188 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x210188 */
-struct cell { __attribute__((aligned(4))) int x; int y; int z; };
 void cell_set(struct cell *cells, long i, int v) {
     struct cell *v1 = cells + i;
     v1->x = v;
@@ -28,20 +29,19 @@ void cell_set(struct cell *cells, long i, int v) {
 == 0x2101a0 item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x2101a0 */
-struct item { __attribute__((aligned(8))) long key; int count; short kind; uint8_t gap_0xe[0x2]; };
 long item_last_key(struct item *items, int n) {
+    int64_t v2 = 0;
     if (n < 1) {
         return 0;
     }
-    int64_t v2 = 0;
     uint64_t v3 = (uint32_t)n;
     uint8_t *v4 = (uint8_t *)&items->count;
-    do {
+    while (v3 != 0) {
         if (*(int32_t *)v4 >= 1) {
             v2 = *(uint64_t *)(v4 - 0x8);
         }
         --v3;
         v4 += 0x10;
-    } while (v3 != 0);
+    }
     return v2;
 }

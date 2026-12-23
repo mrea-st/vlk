@@ -12,19 +12,19 @@ struct S1 { int32_t f_0; int32_t f_4; };
 == 0x111c4 sum3
 -- decompile
 /* vlk pseudo-C: sum3 @ 0x111c4 */
-int32_t sum3(int32_t a0, int32_t a1, int32_t a2) {
-    return (uint32_t)a0 + a1 + a2;
+int32_t sum3(uint32_t a0, uint32_t a1, uint32_t a2) {
+    return a0 + a1 + a2;
 }
 
 == 0x111ca helper
 -- decompile
 /* vlk pseudo-C: helper @ 0x111ca */
-int32_t helper(int64_t a0) {
+uint32_t helper(int64_t a0) {
     if (0 >= a0) {
         return 0;
     }
-    int64_t v1 = ((unsigned __int128)(((uint64_t)a0 - 0x1) << 32) * (((uint64_t)a0 - 0x2) << 32)) >> 64;
-    return a0 + ((v1 >> 1) + (v1 & 0xfffffffffffffffe)) + (uint32_t)(int32_t)(((int64_t)((uint64_t)v1 * (int64_t)((uint64_t)a0 - 3)) & 0xffffffff) >> 1) * 0x55555556 - 1;
+    uint64_t v1 = ((unsigned __int128)(((uint64_t)a0 - 0x1) << 32) * (((uint64_t)a0 - 0x2) << 32)) >> 64;
+    return a0 + ((v1 >> 1) + (v1 & 0xfffffffffffffffe)) + (((v1 * (int64_t)((uint64_t)a0 - 3)) & 0xffffffff) >> 1) * 0x55555556 - 1;
 }
 
 == 0x1120a pair_sum
@@ -38,14 +38,15 @@ int32_t pair_sum(struct S1 *a0) {
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x11212 */
 int32_t sum_arr(uint32_t *a0, int64_t a1) {
-    int32_t result = 0;
-    if (0 < a1) {
-        uint32_t *v3 = a0 + a1;
-        do {
-            uint32_t v4 = *a0;
-            ++a0;
-            result += v4;
-        } while (a0 != v3);
+    uint32_t result = 0;
+    if (0 >= a1) {
+        return result;
     }
+    uint32_t *v2 = a0 + a1;
+    do {
+        uint32_t v3 = *a0;
+        ++a0;
+        result += v3;
+    } while (a0 != v2);
     return result;
 }

@@ -24,8 +24,6 @@
 0x178 8 _generic_code symtab,dynamic
 0x180 8 _exception_return symtab,dynamic
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
 #include <stdint.h>
 
 #ifndef VLK_EXCEPTION_RETURN
@@ -218,6 +216,6 @@ int64_t generic_code(int64_t a0, int64_t a1) {
 == 0x180 _exception_return
 -- decompile
 /* vlk pseudo-C: _exception_return @ 0x180 */
-int32_t exception_return(uint64_t a0, uint64_t a1) {
+void exception_return(uint64_t a0, uint64_t a1) {
     vlk_exception_return();
 }

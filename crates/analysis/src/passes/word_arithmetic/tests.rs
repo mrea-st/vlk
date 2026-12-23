@@ -17,7 +17,7 @@ fn word(index: u16) -> Expr {
 }
 
 fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
-    Expr::bin(op, lhs, rhs)
+    Expr::inferred(op, lhs, rhs)
 }
 
 fn low(expr: Expr) -> Expr {

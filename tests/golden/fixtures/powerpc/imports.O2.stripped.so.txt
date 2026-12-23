@@ -15,37 +15,34 @@
 
 extern uint32_t sink; /* address: 0x30610 */
 
-int32_t sub_103b4();
-uint64_t sub_10464();
+int32_t sub_103b4(uint8_t *a0, uint32_t a1);
+int32_t sub_10464(uint32_t a0);
 /* end vlk prelude */
 
 == 0x10360 report
 -- decompile
 /* vlk pseudo-C: report @ 0x10360 */
 int32_t report(const char *s) {
-    int32_t s_2 = (uintptr_t)s;
+    uintptr_t s_2 = (uintptr_t)s;
     puts(s);
-    uint32_t len = (uint32_t)(strlen((const char *)(uintptr_t)(uint32_t)s_2));
-    return ((uint32_t)(sub_103b4(s_2, 3))) + len;
+    uint32_t len = strlen((const char *)s_2);
+    return (uint32_t)sub_103b4((uint8_t *)s_2, 3) + len;
 }
 
 == 0x103b4 -
 -- decompile
 /* vlk pseudo-C: sub_103b4 @ 0x103b4 */
 /* ref: 0x30610 .bss */
-int32_t sub_103b4(uint32_t a0, uint32_t a1) {
-    uint32_t v1 = *(uint8_t *)(uintptr_t)a0;
-    int32_t v2 = 0;
-    if (v1 == 0) {
-        return 0;
-    }
-    do {
-        v2 = a1 * v1 + v2;
-        sink = v2;
-        v1 = *(uint8_t *)(uintptr_t)(a0 + 1);
+int32_t sub_103b4(uint8_t *a0, uint32_t a1) {
+    uint32_t v1 = *a0;
+    int32_t result = 0;
+    while (v1 != 0) {
+        result += a1 * v1;
+        sink = result;
+        v1 = a0[1];
         ++a0;
-    } while (v1 != 0);
-    return v2;
+    }
+    return result;
 }
 -- references
 0x30610 .bss
@@ -79,11 +76,11 @@ int32_t sub_10464(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x104a8 */
 int32_t copy(void *a0, const char *s) {
-    int32_t dst = (uintptr_t)a0;
-    int32_t src = (uintptr_t)s;
-    uint32_t len = (uint32_t)(strlen(s));
-    memcpy((void *)(uintptr_t)(uint32_t)dst, (const void *)(uintptr_t)(uint32_t)src, len + 1);
-    return sub_103b4(dst, 1);
+    uintptr_t dst = (uintptr_t)a0;
+    uintptr_t src = (uintptr_t)s;
+    uint32_t len = strlen(s);
+    memcpy((void *)dst, (const void *)src, len + 1);
+    return sub_103b4((uint8_t *)dst, 1);
 }
 
 == 0x10500 puts

@@ -20,24 +20,24 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g_sink; /* address: 0x10020ad4 */
+extern volatile int g_sink; /* address: 0x10020ad4 */
 
-void c0();
-void c1();
-void c10();
-void c11();
-void c12();
-void c13();
-void c14();
-void c15();
-void c2();
-void c3();
-void c4();
-void c5();
-void c6();
-void c7();
-void c8();
-void c9();
+void c0(void);
+void c1(void);
+void c10(void);
+void c11(void);
+void c12(void);
+void c13(void);
+void c14(void);
+void c15(void);
+void c2(void);
+void c3(void);
+void c4(void);
+void c5(void);
+void c6(void);
+void c7(void);
+void c8(void);
+void c9(void);
 /* end vlk prelude */
 
 == 0x1001032c dense
@@ -108,9 +108,9 @@ int dense(int x) {
     }
     if (v1 == 25) {
         c15();
-        return g_sink;
+    } else {
+        g_sink = 0;
     }
-    g_sink = 0;
     return g_sink;
 }
 -- references
@@ -121,7 +121,7 @@ int dense(int x) {
 /* vlk pseudo-C: c0 @ 0x10010510 */
 /* ref: 0x10020ad4 .bss */
 void c0(void) {
-    g_sink += 11;
+    g_sink += 11U;
 }
 -- references
 0x10020ad4 .bss
@@ -131,7 +131,7 @@ void c0(void) {
 /* vlk pseudo-C: c1 @ 0x10010564 */
 /* ref: 0x10020ad4 .bss */
 void c1(void) {
-    g_sink ^= 18;
+    g_sink ^= 0x12;
 }
 -- references
 0x10020ad4 .bss
@@ -141,7 +141,7 @@ void c1(void) {
 /* vlk pseudo-C: c2 @ 0x100105b8 */
 /* ref: 0x10020ad4 .bss */
 void c2(void) {
-    g_sink -= 25;
+    g_sink -= 25U;
 }
 -- references
 0x10020ad4 .bss
@@ -151,7 +151,7 @@ void c2(void) {
 /* vlk pseudo-C: c3 @ 0x1001060c */
 /* ref: 0x10020ad4 .bss */
 void c3(void) {
-    g_sink |= 32;
+    g_sink |= 0x20;
 }
 -- references
 0x10020ad4 .bss
@@ -161,7 +161,7 @@ void c3(void) {
 /* vlk pseudo-C: c4 @ 0x10010660 */
 /* ref: 0x10020ad4 .bss */
 void c4(void) {
-    g_sink += 39;
+    g_sink += 39U;
 }
 -- references
 0x10020ad4 .bss
@@ -171,7 +171,7 @@ void c4(void) {
 /* vlk pseudo-C: c5 @ 0x100106b4 */
 /* ref: 0x10020ad4 .bss */
 void c5(void) {
-    g_sink ^= 46;
+    g_sink ^= 0x2e;
 }
 -- references
 0x10020ad4 .bss
@@ -181,7 +181,7 @@ void c5(void) {
 /* vlk pseudo-C: c6 @ 0x10010708 */
 /* ref: 0x10020ad4 .bss */
 void c6(void) {
-    g_sink -= 53;
+    g_sink -= 53U;
 }
 -- references
 0x10020ad4 .bss
@@ -191,7 +191,7 @@ void c6(void) {
 /* vlk pseudo-C: c7 @ 0x1001075c */
 /* ref: 0x10020ad4 .bss */
 void c7(void) {
-    g_sink |= 60;
+    g_sink |= 0x3c;
 }
 -- references
 0x10020ad4 .bss
@@ -201,7 +201,7 @@ void c7(void) {
 /* vlk pseudo-C: c8 @ 0x100107b0 */
 /* ref: 0x10020ad4 .bss */
 void c8(void) {
-    g_sink += 67;
+    g_sink += 67U;
 }
 -- references
 0x10020ad4 .bss
@@ -211,7 +211,7 @@ void c8(void) {
 /* vlk pseudo-C: c9 @ 0x10010804 */
 /* ref: 0x10020ad4 .bss */
 void c9(void) {
-    g_sink ^= 74;
+    g_sink ^= 0x4a;
 }
 -- references
 0x10020ad4 .bss
@@ -221,7 +221,7 @@ void c9(void) {
 /* vlk pseudo-C: c10 @ 0x10010858 */
 /* ref: 0x10020ad4 .bss */
 void c10(void) {
-    g_sink -= 81;
+    g_sink -= 81U;
 }
 -- references
 0x10020ad4 .bss
@@ -231,7 +231,7 @@ void c10(void) {
 /* vlk pseudo-C: c11 @ 0x100108ac */
 /* ref: 0x10020ad4 .bss */
 void c11(void) {
-    g_sink |= 88;
+    g_sink |= 0x58;
 }
 -- references
 0x10020ad4 .bss
@@ -241,7 +241,7 @@ void c11(void) {
 /* vlk pseudo-C: c12 @ 0x10010900 */
 /* ref: 0x10020ad4 .bss */
 void c12(void) {
-    g_sink += 95;
+    g_sink += 95U;
 }
 -- references
 0x10020ad4 .bss
@@ -251,7 +251,7 @@ void c12(void) {
 /* vlk pseudo-C: c13 @ 0x10010954 */
 /* ref: 0x10020ad4 .bss */
 void c13(void) {
-    g_sink ^= 102;
+    g_sink ^= 0x66;
 }
 -- references
 0x10020ad4 .bss
@@ -261,7 +261,7 @@ void c13(void) {
 /* vlk pseudo-C: c14 @ 0x100109a8 */
 /* ref: 0x10020ad4 .bss */
 void c14(void) {
-    g_sink -= 109;
+    g_sink -= 109U;
 }
 -- references
 0x10020ad4 .bss
@@ -271,7 +271,7 @@ void c14(void) {
 /* vlk pseudo-C: c15 @ 0x100109fc */
 /* ref: 0x10020ad4 .bss */
 void c15(void) {
-    g_sink |= 116;
+    g_sink |= 0x74;
 }
 -- references
 0x10020ad4 .bss

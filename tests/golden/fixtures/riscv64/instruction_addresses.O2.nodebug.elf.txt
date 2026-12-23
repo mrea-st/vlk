@@ -9,7 +9,7 @@
 
 extern uint32_t address_effect_value; /* address: 0x12268 */
 
-uint64_t address_effect();
+void address_effect(int32_t a0);
 /* end vlk prelude */
 
 == 0x1121c address_effect
@@ -25,15 +25,15 @@ void address_effect(int32_t a0) {
 == 0x11226 address_add
 -- decompile
 /* vlk pseudo-C: address_add @ 0x11226 */
-int32_t address_add(int32_t a0) {
-    return (uint32_t)a0 + 7;
+int32_t address_add(uint32_t a0) {
+    return a0 + 7;
 }
 
 == 0x1122a address_store
 -- decompile
 /* vlk pseudo-C: address_store @ 0x1122a */
 int32_t address_store(uint32_t *a0, uint32_t a1) {
-    int32_t v1 = a1 + 3;
+    uint32_t v1 = a1 + 3;
     *a0 = v1;
     return v1;
 }
@@ -42,7 +42,7 @@ int32_t address_store(uint32_t *a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x11234 */
 int32_t address_branch(uint32_t *a0, uint32_t a1) {
-    int32_t v2;
+    uint32_t v2;
 
     if ((a1 & 0x1) == 0) {
         v2 = a1 ^ 0x55;
@@ -50,13 +50,13 @@ int32_t address_branch(uint32_t *a0, uint32_t a1) {
         v2 = a1 + 3;
     }
     *a0 = v2;
-    return (uint32_t)v2 + 7;
+    return v2 + 7;
 }
 
 == 0x1124c address_call
 -- decompile
 /* vlk pseudo-C: address_call @ 0x1124c */
-int32_t address_call(int64_t a0) {
+int32_t address_call(uint32_t a0) {
     address_effect((uint64_t)a0 << 32 >> 32);
-    return (uint64_t)a0 + 7;
+    return a0 + 7;
 }

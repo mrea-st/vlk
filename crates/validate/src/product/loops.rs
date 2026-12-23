@@ -275,14 +275,8 @@ fn sum(terms: Vec<Expr>) -> Expr {
         .unwrap_or(Expr::number(0))
 }
 
-fn below(counter: &Expr, limit: &Expr, cond: Cond) -> Expr {
-    Expr::choice(
-        cond,
-        counter.clone(),
-        limit.clone(),
-        Expr::number(1),
-        Expr::number(0),
-    )
+fn below(counter: &Expr, limit: &Expr, width: u8, cond: Cond) -> Expr {
+    Expr::holds(cond, width, counter.clone(), limit.clone())
 }
 
 pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
@@ -325,12 +319,14 @@ pub(super) fn candidates(before: &[Block], after: &[Block]) -> Vec<Candidate> {
                     let counter = Expr::reg(*index, 64);
                     let mut bounds: Vec<Expr> = [Cond::Cc, Cond::Ls]
                         .into_iter()
-                        .map(|cond| below(&counter, limit, cond))
+                        .map(|cond| below(&counter, limit, 64, cond))
                         .collect();
                     // Where it starts, as the branches into the loop leave
                     // the limit, signed or not.
                     if let Some((start, _)) = here.starts.get(index) {
-                        bounds.extend([Cond::Cc, Cond::Lt].map(|cond| below(start, limit, cond)));
+                        bounds.extend(
+                            [Cond::Cc, Cond::Lt].map(|cond| below(start, limit, *width, cond)),
+                        );
                     }
                     for holds in bounds {
                         found.push(if on == 0 {

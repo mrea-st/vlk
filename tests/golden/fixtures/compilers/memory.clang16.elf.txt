@@ -18,7 +18,7 @@ uint64_t sub_0();
 == 0x201220 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x201220 */
-void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
+void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
     if (n == 0) {
         return;
     }
@@ -29,7 +29,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
             int64_t i = 0;
             do {
                 __builtin_memmove(dst + i, src + i, 32);
-                i = (uint64_t)i + 32;
+                i += 32ULL;
             } while (v1 != i);
             if (v1 == n) {
                 return;
@@ -40,35 +40,32 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
         } else {
             v1 = 0;
         }
-        int64_t v7 = v1;
+        int64_t v6 = v1;
         v1 = n & 0xfffffffffffffff8;
         do {
-            *(uint64_t *)(dst + v7) = *(uint64_t *)(src + v7);
-            v7 = (uint64_t)v7 + 8;
-        } while (v1 != v7);
+            *(uint64_t *)(dst + v6) = *(uint64_t *)(src + v6);
+            v6 += 8ULL;
+        } while (v1 != v6);
         if (v1 == n) {
             return;
         }
     }
 L_2012a6:;
-    uint64_t v9 = ~v1 + n;
-    uint64_t i_2 = n & 0x3;
-    if (i_2 != 0) {
-        do {
-            dst[v1] = src[v1];
-            v1 = (uint64_t)v1 + 1;
-            --i_2;
-        } while (i_2 != 0);
+    uint64_t v7 = ~v1 + n;
+    for (uint64_t i_2 = n & 0x3; i_2 != 0; i_2--) {
+        dst[v1] = src[v1];
+        v1 += 1ULL;
     }
-    if (v9 >= 3) {
-        do {
-            dst[v1] = src[v1];
-            dst[(int64_t)((uint64_t)v1 + 1)] = src[(int64_t)((uint64_t)v1 + 1)];
-            dst[(int64_t)((uint64_t)v1 + 2)] = src[(int64_t)((uint64_t)v1 + 2)];
-            dst[(int64_t)((uint64_t)v1 + 3)] = src[(int64_t)((uint64_t)v1 + 3)];
-            v1 = (uint64_t)v1 + 4;
-        } while (n != v1);
+    if (v7 < 3) {
+        return;
     }
+    do {
+        dst[v1] = src[v1];
+        dst[(int64_t)((uint64_t)v1 + 1)] = src[(int64_t)((uint64_t)v1 + 1)];
+        dst[(int64_t)((uint64_t)v1 + 2)] = src[(int64_t)((uint64_t)v1 + 2)];
+        dst[(int64_t)((uint64_t)v1 + 3)] = src[(int64_t)((uint64_t)v1 + 3)];
+        v1 += 4ULL;
+    } while (n != v1);
 }
 
 == 0x201310 fill_bytes
@@ -84,7 +81,7 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
 == 0x201320 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x201320 */
-unsigned long string_length(char *s) {
+unsigned long string_length(const char *s) {
     return __builtin_strlen(s);
 }
 
@@ -111,14 +108,14 @@ void grid_set(int row, int col, int value) {
 == 0x201380 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x201380 */
-long pointer_distance(int *begin, int *end) {
+long pointer_distance(const int *begin, const int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x201390 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x201390 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

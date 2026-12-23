@@ -16,7 +16,7 @@ extern int grid[]; /* address: 0x220350 */
 == 0x210214 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x210214 */
-void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
+void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
     if (n == 0) {
         return;
     }
@@ -50,11 +50,11 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
         v1 = n & 0xfffffffffffffff8;
         uint64_t *v19 = (uint64_t *)(src + v18);
         uint64_t *v20 = (uint64_t *)(dst + v18);
-        v18 = (uint64_t)v18 - v1;
+        v18 -= (uint64_t)v1;
         do {
             int64_t v21 = *v19;
             ++v19;
-            v18 = (uint64_t)v18 + 8;
+            v18 += 8ULL;
             *v20 = v21;
             ++v20;
         } while (v18 != 0);
@@ -65,7 +65,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
 L_2102a4:;
     uint64_t v14 = n - v1;
     uint8_t *v15 = dst + v1;
-    uint8_t *v16 = src + v1;
+    uint8_t *v16 = (uint8_t *)(src + v1);
     do {
         uint8_t v17 = *v16;
         ++v16;
@@ -79,15 +79,12 @@ L_2102a4:;
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x2102c4 */
 void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
-    if (n == 0) {
-        return;
-    }
 }
 
 == 0x2102d0 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x2102d0 */
-unsigned long string_length(char *s) {
+unsigned long string_length(const char *s) {
     return __builtin_strlen(s);
 }
 
@@ -114,14 +111,14 @@ void grid_set(int row, int col, int value) {
 == 0x210320 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x210320 */
-long pointer_distance(int *begin, int *end) {
+long pointer_distance(const int *begin, const int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x21032c read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x21032c */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

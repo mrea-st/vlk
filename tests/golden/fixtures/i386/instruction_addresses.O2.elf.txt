@@ -1,0 +1,60 @@
+# i386/instruction_addresses.O2.elf: elf i386 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401180 23 address_effect symtab,dwarf,unwind
+0x401198 8 address_add symtab,dwarf,unwind
+0x4011a0 14 address_store symtab,dwarf,unwind
+0x4011b0 30 address_branch symtab,dwarf,unwind
+0x4011d0 38 address_call symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern volatile unsigned int address_effect_value; /* address: 0x402204 */
+
+uint32_t address_effect(uint32_t value);
+/* end vlk prelude */
+
+== 0x401180 address_effect
+-- decompile
+/* vlk pseudo-C: address_effect @ 0x401180 */
+/* ref: 0x402204 .bss */
+uint32_t address_effect(uint32_t value) {
+    int32_t v1 = value;
+    address_effect_value = v1;
+    return v1;
+}
+-- references
+0x402204 .bss
+
+== 0x401198 address_add
+-- decompile
+/* vlk pseudo-C: address_add @ 0x401198 */
+unsigned int address_add(unsigned int value) {
+    return value + 7;
+}
+
+== 0x4011a0 address_store
+-- decompile
+/* vlk pseudo-C: address_store @ 0x4011a0 */
+unsigned int address_store(unsigned int *pointer, unsigned int value) {
+    uint32_t v1 = value + 3;
+    *pointer = v1;
+    return v1;
+}
+
+== 0x4011b0 address_branch
+-- decompile
+/* vlk pseudo-C: address_branch @ 0x4011b0 */
+unsigned int address_branch(unsigned int *pointer, unsigned int value) {
+    uint32_t v1 = value;
+    uint32_t v3 = ((v1 & 0x1) == 0 ? v1 ^ 0x55 : v1 + 3);
+    *pointer = v3;
+    return v3 + 7;
+}
+
+== 0x4011d0 address_call
+-- decompile
+/* vlk pseudo-C: address_call @ 0x4011d0 */
+unsigned int address_call(unsigned int value) {
+    int32_t v1 = value;
+    address_effect(v1);
+    return (uint32_t)v1 + 7;
+}

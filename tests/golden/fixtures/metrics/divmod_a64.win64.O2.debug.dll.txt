@@ -53,14 +53,14 @@ unsigned int udiv64(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: hdiv3 @ 0x180001030 */
 unsigned long long hdiv3(unsigned long long x) {
-    return (uint64_t)(((unsigned __int128)x * 0xaaaaaaaaaaaaaaab) >> 64) >> 1;
+    return x / 3;
 }
 
 == 0x180001050 hdiv10
 -- decompile
 /* vlk pseudo-C: hdiv10 @ 0x180001050 */
 unsigned long long hdiv10(unsigned long long x) {
-    return (uint64_t)(((unsigned __int128)x * 0xcccccccccccccccd) >> 64) >> 3;
+    return x / 10;
 }
 
 == 0x180001070 sdiv3
@@ -130,21 +130,21 @@ long long lmod10(long long x) {
 -- decompile
 /* vlk pseudo-C: umod10b @ 0x180001180 */
 unsigned long long umod10b(unsigned long long x) {
-    return x - ((uint64_t)(((unsigned __int128)x * 0xcccccccccccccccd) >> 64) >> 2 & 0xfffffffffffffffe) * 5;
+    return x % 10;
 }
 
 == 0x1800011b0 lmod16
 -- decompile
 /* vlk pseudo-C: lmod16 @ 0x1800011b0 */
 long long lmod16(long long x) {
-    return x - ((x >= 0 ? x : (int64_t)((uint64_t)x + 15)) & 0xfffffffffffffff0);
+    return x % 16;
 }
 
 == 0x1800011d0 smod4
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x1800011d0 */
 int smod4(int x) {
-    return x - ((x >= 0 ? x : (uint32_t)x + 3) & 0xfffffffffffffffc);
+    return x % 4;
 }
 
 == 0x1800011e0 negate

@@ -18,8 +18,8 @@ int classify(int x) {
 /* vlk pseudo-C: clamp @ 0x20220 */
 int clamp(int x, int lo, int hi) {
     int32_t v1 = x < hi;
-    int32_t v5 = x < lo;
-    return (v5 != 0 ? lo : 0) | (v5 == 0 ? (v1 != 0 ? x : 0) | (v1 == 0 ? hi : 0) : 0);
+    int32_t v2 = x < lo;
+    return (v2 != 0 ? lo : 0) | (v2 == 0 ? (v1 != 0 ? x : 0) | (v1 == 0 ? hi : 0) : 0);
 }
 
 == 0x20248 sign_of

@@ -1179,7 +1179,7 @@ fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
     let width = if op.reads_sign() {
         *width
     } else {
-        vlk_ir::ir::semantics::comparison_width(lhs, rhs)
+        vlk_ir::ir::semantics::operand_width(lhs, rhs) as u8
     };
     let quotient = matches!(op, BinOp::DivS | BinOp::DivU);
     let value = match zero {

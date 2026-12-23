@@ -5,7 +5,7 @@ use vlk_ir::ir::{RegRef, Stmt};
 
 #[test]
 fn smt_normalized_pointers_preserve_assignments_and_addresses() {
-    use vlk_smt::smt::{Proofs, raw_bin};
+    use vlk_smt::smt::Proofs;
 
     if !Proofs::available() {
         return;
@@ -17,7 +17,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
     for phase in [1, size / 2, size - 1, u64::MAX, 1 << 63] {
         for delta in [0, size, size * 2, u64::MAX, 1 << 63] {
             let register = VARIABLE_BASE;
-            let before = raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::number(delta));
+            let before = Expr::unfolded(BinOp::Add, Expr::reg(register, 64), Expr::number(delta));
             let mut ir = FunctionIr::single_block(isa, vec![]);
             ir.blocks = vec![vlk_ir::ir::Block {
                 start: 0,
@@ -43,7 +43,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
             assert_eq!(normalize(&mut ir, &[(register, phase)]), vec![register]);
             let substitution = [(
                 register,
-                raw_bin(BinOp::Sub, Expr::reg(register, 64), Expr::number(phase)),
+                Expr::unfolded(BinOp::Sub, Expr::reg(register, 64), Expr::number(phase)),
             )];
             for (original, stmt) in original.iter().zip(&ir.blocks[0].stmts) {
                 let (value, assigned) = match &stmt.kind {
@@ -53,7 +53,7 @@ fn smt_normalized_pointers_preserve_assignments_and_addresses() {
                 };
                 let value = vlk_ir::ir::visit::substitute_values(value.clone(), &substitution);
                 let mut restored = if assigned {
-                    raw_bin(BinOp::Add, value, Expr::number(phase))
+                    Expr::unfolded(BinOp::Add, value, Expr::number(phase))
                 } else {
                     value
                 };

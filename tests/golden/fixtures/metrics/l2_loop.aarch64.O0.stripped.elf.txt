@@ -14,12 +14,9 @@ extern uint32_t g_220380; /* address: 0x220380 */
 /* vlk pseudo-C: sub_2101d4 @ 0x2101d4 */
 /* ref: 0x220380 .bss */
 int32_t sub_2101d4(int32_t a0) {
-    uint32_t result; /* [sp-8] */
-    int32_t i; /* [sp-c] */
-
-    result = 0;
-    for (i = 0; i < a0; i++) {
-        result += i;
+    int32_t result = 0;
+    for (int32_t i = 0; i < a0; i++) {
+        result += (uint32_t)i;
         g_220380 = result;
     }
     return result;
@@ -32,16 +29,12 @@ int32_t sub_2101d4(int32_t a0) {
 /* vlk pseudo-C: sub_210238 @ 0x210238 */
 /* ref: 0x220380 .bss */
 int32_t sub_210238(int32_t a0) {
-    int32_t local_0; /* [sp-4] */
-    uint32_t result; /* [sp-8] */
-
-    local_0 = a0;
-    result = 0;
+    int32_t result = 0;
     do {
-        result += 1;
-        local_0 -= 1;
+        result += 1U;
+        a0 -= 1U;
         g_220380 = result;
-    } while (local_0 > 0);
+    } while (a0 > 0);
     return result;
 }
 -- references
@@ -52,13 +45,10 @@ int32_t sub_210238(int32_t a0) {
 /* vlk pseudo-C: sub_21028c @ 0x21028c */
 /* ref: 0x220380 .bss */
 int32_t sub_21028c(int32_t a0) {
-    uint32_t result; /* [sp-8] */
-    int32_t i; /* [sp-c] */
-
-    result = 0;
-    for (i = 0; i < a0; i++) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < a0; i++) {
         if ((i & 0x1) != 0) {
-            result += i;
+            result += (uint32_t)i;
             g_220380 = result;
         }
     }
@@ -71,9 +61,7 @@ int32_t sub_21028c(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_210300 @ 0x210300 */
 int32_t sub_210300(uint32_t *a0, int32_t a1, int32_t a2) {
-    int32_t i; /* [sp-1c] */
-
-    for (i = 0; i < a1; i++) {
+    for (int32_t i = 0; i < a1; i++) {
         if (a0[i] == a2) {
             return i;
         }

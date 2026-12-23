@@ -46,7 +46,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; uint64_t f_10; };
+struct Multiple_vtable { uint64_t slots[3]; uint64_t (*method_3)(); };
+struct Other_base { unsigned char bytes[8]; };
+struct Root_base { unsigned char bytes[8]; };
+struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
+struct S1 { void *f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; void *f_10; };
 struct S2 { uint64_t *f_0; uint64_t f_8; };
 struct S3 { uint64_t *f_0; uint32_t f_8; };
 struct S4 { uint64_t f_0; uint32_t f_8; };
@@ -60,25 +64,25 @@ extern uint8_t Single_vtable_0; /* address: 0x202e58 */
 extern uint8_t Virtual_vtable_0; /* address: 0x202ee0 */
 extern uint8_t Virtual_vtable_16; /* address: 0x202f18 */
 
-int32_t sub_201a30();
-int32_t sub_201a60();
-int32_t sub_201a78();
-int32_t sub_201a80();
-int32_t sub_201ad0();
-int32_t sub_201b08();
-int32_t sub_201b60();
-int32_t sub_201b90();
-int32_t sub_201dc0();
-int64_t sub_201be0();
+int32_t sub_201a78(uint32_t *a0);
+int32_t sub_201b08(uint32_t *a0);
+int32_t sub_201b90(struct S4 *a0);
+int64_t sub_201be0(uint64_t *a0);
 uint64_t imported_value();
+uint64_t sub_201a30(struct S1 *a0, int32_t a1);
+uint64_t sub_201a60(struct S1 *a0, int64_t a1);
+uint64_t sub_201a80(uint64_t *a0);
+uint64_t sub_201ad0(struct S1 *a0, int64_t a1);
+uint64_t sub_201b60(struct S1 *a0, int64_t a1);
+uint64_t sub_201dc0(uint64_t *a0);
 uint64_t vlk_exception_selector(void);
-uint64_t vlk_exception_value(void);
-void (_Unwind_Resume)(void *);
+_Noreturn void (_Unwind_Resume)(void *);
 void (__cxa_end_catch)(void);
 void *(__cxa_begin_catch)(void *);
-void sub_201a5a();
-void sub_201b20();
-void sub_201bc0();
+void *vlk_exception_value(void);
+void sub_201a5a(void);
+void sub_201b20(void);
+void sub_201bc0(void);
 /* end vlk prelude */
 
 == 0x201a30 -
@@ -86,10 +90,10 @@ void sub_201bc0();
 /* C++ object initialization or destruction: Root vtable at 0x202e30. */
 /* vlk pseudo-C: sub_201a30 @ 0x201a30 */
 /* ref: 0x202e30 .data.rel.ro */
-int32_t sub_201a30(struct S1 *a0, int32_t a1) {
-    a0->f_0 = (uintptr_t)(&Root_vtable_0);
+uint64_t sub_201a30(struct S1 *a0, int32_t a1) {
+    a0->f_0 = &Root_vtable_0;
     a0->f_8 = a1;
-    return (uintptr_t)(&Root_vtable_0);
+    return (uintptr_t)&Root_vtable_0;
 }
 -- references
 0x202e30 .data.rel.ro
@@ -125,10 +129,10 @@ void sub_201a5a(void) {
 /* C++ object initialization or destruction: Single vtable at 0x202e58. */
 /* vlk pseudo-C: sub_201a60 @ 0x201a60 */
 /* ref: 0x202e58 .data.rel.ro */
-int32_t sub_201a60(struct S1 *a0, int64_t a1) {
+uint64_t sub_201a60(struct S1 *a0, int64_t a1) {
     sub_201a30(a0, a1);
-    a0->f_0 = (uintptr_t)(&Single_vtable_0);
-    return (uintptr_t)(&Single_vtable_0);
+    a0->f_0 = &Single_vtable_0;
+    return (uintptr_t)&Single_vtable_0;
 }
 -- references
 0x202e58 .data.rel.ro
@@ -136,8 +140,8 @@ int32_t sub_201a60(struct S1 *a0, int64_t a1) {
 == 0x201a78 -
 -- decompile
 /* vlk pseudo-C: sub_201a78 @ 0x201a78 */
-int32_t sub_201a78(struct S1 *a0) {
-    return a0->f_8 + 1;
+int32_t sub_201a78(uint32_t *a0) {
+    return a0[2] + 1;
 }
 
 == 0x201a80 -
@@ -146,10 +150,10 @@ int32_t sub_201a78(struct S1 *a0) {
 /* vlk pseudo-C: sub_201a80 @ 0x201a80 */
 /* ref: 0x202e58 .data.rel.ro */
 /* ref: 0x204160 .bss */
-int32_t sub_201a80(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Single_vtable_0);
-    g_204160 += 1;
-    return (uintptr_t)(&Single_vtable_0);
+uint64_t sub_201a80(uint64_t *a0) {
+    *a0 = (uintptr_t)&Single_vtable_0;
+    ++g_204160;
+    return (uintptr_t)&Single_vtable_0;
 }
 -- references
 0x202e58 .data.rel.ro
@@ -191,12 +195,12 @@ void sub_201ac0(void) {
 /* vlk pseudo-C: sub_201ad0 @ 0x201ad0 */
 /* ref: 0x202e80 .data.rel.ro */
 /* ref: 0x202eb0 .data.rel.ro */
-int32_t sub_201ad0(struct S1 *a0, int64_t a1) {
+uint64_t sub_201ad0(struct S1 *a0, int64_t a1) {
     sub_201a30(a0, a1);
-    sub_201dc0(&a0->f_10);
-    a0->f_0 = (uintptr_t)(&Multiple_vtable_0);
-    a0->f_10 = (uintptr_t)(&Multiple_vtable_16);
-    return (uintptr_t)(&Multiple_vtable_16);
+    sub_201dc0((uint64_t *)&a0->f_10);
+    a0->f_0 = &Multiple_vtable_0;
+    a0->f_10 = &Multiple_vtable_16;
+    return (uintptr_t)&Multiple_vtable_16;
 }
 -- references
 0x202e80 .data.rel.ro
@@ -212,15 +216,15 @@ int32_t sub_201b00(uint32_t *a0) {
 == 0x201b08 -
 -- decompile
 /* vlk pseudo-C: sub_201b08 @ 0x201b08 */
-int32_t sub_201b08(struct S1 *a0) {
-    return a0->f_8 + 3;
+int32_t sub_201b08(uint32_t *a0) {
+    return a0[2] + 3;
 }
 
 == 0x201b10 -
 -- decompile
 /* vlk pseudo-C: sub_201b10 @ 0x201b10 */
 int32_t sub_201b10(uint64_t a0) {
-    return sub_201b08(a0 - 16);
+    return sub_201b08((uint32_t *)(a0 - 16));
 }
 
 == 0x201b1a -
@@ -268,12 +272,12 @@ int64_t sub_201b40(struct S3 *a0, struct S2 *a1) {
 /* vlk pseudo-C: sub_201b60 @ 0x201b60 */
 /* ref: 0x202ee0 .data.rel.ro */
 /* ref: 0x202f18 .data.rel.ro */
-int32_t sub_201b60(struct S1 *a0, int64_t a1) {
+uint64_t sub_201b60(struct S1 *a0, int64_t a1) {
     sub_201a30(&a0->f_10, a1);
-    a0->f_0 = (uintptr_t)(&Virtual_vtable_0);
-    a0->f_10 = (uintptr_t)(&Virtual_vtable_16);
+    a0->f_0 = &Virtual_vtable_0;
+    a0->f_10 = &Virtual_vtable_16;
     a0->f_8 = 4;
-    return (uintptr_t)(&Virtual_vtable_16);
+    return (uintptr_t)&Virtual_vtable_16;
 }
 -- references
 0x202ee0 .data.rel.ro
@@ -332,16 +336,12 @@ int64_t sub_201bd0(uint64_t *a0) {
 -- decompile
 /* vlk pseudo-C: sub_201be0 @ 0x201be0 */
 int64_t sub_201be0(uint64_t *a0) {
-    return ((uint64_t (*)())(*(uint64_t *)*a0))(); /* vtable slot 0 */
+    return /* unknown call arguments */ ((uint64_t (*)())(*(uint64_t *)*a0))(a0); /* vtable slot 0 */
 }
 
 == 0x201be8 -
 -- decompile
 /* vlk pseudo-C: sub_201be8 @ 0x201be8 */
-struct Multiple_vtable { uint64_t slots[3]; uint64_t (*method_3)(); };
-struct Root_base { unsigned char bytes[8]; };
-struct Other_base { unsigned char bytes[8]; };
-struct Multiple { union { struct Multiple_vtable *vtable; struct Root_base base_Root; }; unsigned char padding_1[8]; struct Other_base base_Other; };
 int64_t sub_201be8(uint64_t *a0) {
     return ((struct Multiple *)(a0))->vtable->method_3(a0); /* vtable slot 3: sub_201b08 */
 }
@@ -352,14 +352,14 @@ int64_t sub_201be8(uint64_t *a0) {
 int32_t sub_201bf0(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60(local_0, (uint64_t)(a0 & 0xffffffff));
-    int32_t v3 = sub_201be0(local_0);
-    sub_201a80(local_0);
-    return v3;
+    sub_201a60(local_0, a0 & 0xffffffff);
+    int32_t v1 = sub_201be0((uint64_t *)(local_0));
+    sub_201a80((uint64_t *)(local_0));
+    return v1;
 /* landing pad: an exception thrown by a call at 0x201c02-0x201c0a arrives here */
 L_201c1c:
-    sub_201a80(local_0);
-    _Unwind_Resume((void *)vlk_exception_value());
+    sub_201a80((uint64_t *)(local_0));
+    _Unwind_Resume(vlk_exception_value());
 }
 
 == 0x201c30 -
@@ -368,9 +368,9 @@ L_201c1c:
 int32_t sub_201c30(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
-    sub_201ad0(local_0, (uint64_t)(a0 & 0xffffffff));
-    uint32_t v3 = sub_201be0(local_0);
-    return ((uint32_t)(sub_201b08(local_0))) + v3;
+    sub_201ad0(local_0, a0 & 0xffffffff);
+    uint32_t v1 = sub_201be0((uint64_t *)(local_0));
+    return (uint32_t)sub_201b08((uint32_t *)(local_0)) + v1;
 }
 
 == 0x201c60 -
@@ -379,9 +379,8 @@ int32_t sub_201c30(int32_t a0) {
 int64_t sub_201c60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-28] */
 
-    sub_201b60(local_0, (uint64_t)(a0 & 0xffffffff));
-    void *v2 = (void *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18));
-    return sub_201be0(v2);
+    sub_201b60(local_0, a0 & 0xffffffff);
+    return sub_201be0((uint64_t *)((uintptr_t)(local_0) + *(uint64_t *)(*(uint64_t *)(local_0) - 0x18)));
 }
 
 == 0x201c90 -
@@ -394,7 +393,7 @@ int64_t sub_201c90(int64_t a0) {
     return imported_value(a0);
 /* landing pad: an exception thrown by a call at 0x201c91-0x201c96 arrives here */
 L_201c98:;
-    uint32_t *v2 = __cxa_begin_catch((void *)vlk_exception_value());
+    uint32_t *v2 = __cxa_begin_catch(vlk_exception_value());
     uint32_t v3 = *v2;
     __cxa_end_catch();
     return v3;
@@ -409,31 +408,28 @@ L_201c98:;
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201cb0 @ 0x201cb0 */
 int64_t sub_201cb0(int64_t a0) {
-    int64_t v1;
     uint32_t *v4;
-    uint32_t v7;
+    uint32_t v8;
 
     return imported_value(a0);
-L_201cb8:
-    return v1;
 /* landing pad: an exception thrown by a call at 0x201cb3-0x201cb8 arrives here */
 L_201cbf:;
     int32_t v2 = vlk_exception_selector();
-    void *v3 = (void *)vlk_exception_value();
-    if (v2 != 3) {
+    void *v3 = vlk_exception_value();
+    if (v2 == 3) {
+        v4 = __cxa_begin_catch(v3);
+        v8 = 1;
+    } else {
         v4 = __cxa_begin_catch(v3);
         if (v2 != 2) {
             __cxa_end_catch();
             return 0xffffffff;
         }
-        v7 = 2;
-    } else {
-        v4 = __cxa_begin_catch(v3);
-        v7 = 1;
+        v8 = 2;
     }
-    v7 += *v4;
+    v8 += *v4;
     __cxa_end_catch();
-    return v7;
+    return v8;
 }
 
 == 0x201d00 -
@@ -448,35 +444,38 @@ L_201cbf:;
    Exception dispatch is described by unwind metadata. */
 /* vlk pseudo-C: sub_201d00 @ 0x201d00 */
 int64_t sub_201d00(int64_t a0) {
-    int64_t v1;
+    int64_t v9;
 
     return imported_value(a0);
-L_201d09:
-    return v1;
 /* landing pad: an exception thrown by a call at 0x201d04-0x201d09 arrives here */
 L_201d11:;
     int32_t v2 = vlk_exception_selector();
-    void *v3 = (void *)vlk_exception_value();
+    void *v3 = vlk_exception_value();
     if (v2 == 2) {
         uint32_t *v4 = __cxa_begin_catch(v3);
-        int64_t v10 = imported_value(*v4);
-        v10 &= 0xffffffff;
-        __cxa_end_catch();
-        return v10;
-    /* landing pad: an exception thrown by a call at 0x201d27-0x201d2c arrives here */
-    L_201d30:
-        v2 = vlk_exception_selector();
-        v3 = (void *)vlk_exception_value();
-        __cxa_end_catch();
+        v9 = imported_value(*v4);
+        v9 = v9 & 0xffffffff;
+    } else {
+        if (v2 != 1) {
+            _Unwind_Resume(v3);
+        }
+        uint32_t *v8 = __cxa_begin_catch(v3);
+        v9 = *v8 + 3;
     }
-L_201d3b:
-    if (v2 != 1) {
-        _Unwind_Resume(v3);
-    }
-    uint32_t *v9 = __cxa_begin_catch(v3);
-    uint32_t v11 = *v9 + 3;
     __cxa_end_catch();
-    return v11;
+    return v9;
+/* landing pad: an exception thrown by a call at 0x201d27-0x201d2c arrives here */
+L_201d30:;
+    int32_t v10 = vlk_exception_selector();
+    void *v11 = vlk_exception_value();
+    __cxa_end_catch();
+    if (v10 != 1) {
+        _Unwind_Resume(v11);
+    }
+    uint32_t *v12 = __cxa_begin_catch(v11);
+    uint32_t v13 = *v12 + 3;
+    __cxa_end_catch();
+    return v13;
 }
 
 == 0x201d60 -
@@ -488,17 +487,15 @@ L_201d3b:
 int32_t sub_201d60(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x10]; /* [sp-18] */
 
-    sub_201a60(local_0, (uint64_t)(a0 & 0xffffffff));
-    int32_t v7 = imported_value(((uint32_t)(sub_201a78(local_0))));
-    int32_t v5 = v7;
-    sub_201a80(local_0);
-    return v5;
-L_201d8b:
-    return v5;
+    sub_201a60(local_0, a0 & 0xffffffff);
+    int32_t v4 = imported_value((uint32_t)sub_201a78((uint32_t *)(local_0)));
+    int32_t v3 = v4;
+    sub_201a80((uint64_t *)(local_0));
+    return v3;
 /* landing pad: an exception thrown by a call at 0x201d7a-0x201d81 arrives here */
 L_201d93:
-    sub_201a80(local_0);
-    __cxa_begin_catch((void *)vlk_exception_value());
+    sub_201a80((uint64_t *)(local_0));
+    __cxa_begin_catch(vlk_exception_value());
     __cxa_end_catch();
     return -2;
 }
@@ -514,9 +511,9 @@ void sub_201db2(void) {
 /* C++ object initialization or destruction: Other vtable at 0x202f78. */
 /* vlk pseudo-C: sub_201dc0 @ 0x201dc0 */
 /* ref: 0x202f78 .data.rel.ro */
-int32_t sub_201dc0(uint64_t *a0) {
-    *a0 = (uintptr_t)(&Other_vtable_0);
-    return (uintptr_t)(&Other_vtable_0);
+uint64_t sub_201dc0(uint64_t *a0) {
+    *a0 = (uintptr_t)&Other_vtable_0;
+    return (uintptr_t)&Other_vtable_0;
 }
 -- references
 0x202f78 .data.rel.ro

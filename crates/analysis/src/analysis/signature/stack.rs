@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 
 use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Place, analysis, forward_on_known_ways, replace};
-use vlk_ir::ir::frame::{Frame, Rules, State};
+use vlk_ir::ir::frame::{Address, Frame, Rules, State};
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 use vlk_types::types::Convention;
 
@@ -33,6 +33,8 @@ struct CallerFrame {
     start: i64,
     slot_bytes: i64,
     go_assembly: bool,
+    /// Whether every argument is on the stack, of the callees too.
+    passes_on_stack: bool,
     /// Whether the body may write an argument's slot before reading it:
     /// then only a read of bytes it has not written reads an argument.
     tracks_writes: bool,
@@ -44,12 +46,15 @@ struct FrameUses {
     extent: FxHashMap<i64, i64>,
     written: Vec<(i64, i64)>,
     handed: Vec<i64>,
+    /// A callee gets the address of the first argument.
+    hands_first: bool,
     pointees: FxHashMap<i64, u8>,
     extended: std::collections::BTreeSet<i64>,
     beyond: bool,
 }
 
-/// Arguments are loads from the caller's frame up to the last one read. Under Go's
+/// Arguments are loads from the caller's frame up to the last one read, or the first
+/// alone where the body only hands on its address. Under Go's
 /// assembly ABI results follow: what the body writes past the last argument read, or
 /// a slot whose address it hands to a call.
 pub(super) fn stack_arguments(
@@ -69,6 +74,7 @@ pub(super) fn stack_arguments(
         start,
         slot_bytes: i64::from(vlk_arch::arch::pointer_bytes(isa)),
         go_assembly: convention.go_assembly(),
+        passes_on_stack: convention.arguments().is_empty() && !convention.go_assembly(),
         tracks_writes: matches!(
             convention,
             Convention::Aapcs32
@@ -244,6 +250,9 @@ impl CallerFrame {
                             .map(|at| self.slot(at)),
                     );
                 }
+                StmtKind::Call(_) if self.passes_on_stack => {
+                    uses.hands_first |= self.hands_first(&state);
+                }
                 _ => {}
             }
             if let Some(bytes) = self.stored(stmt, &state) {
@@ -257,6 +266,24 @@ impl CallerFrame {
                 arguments.insert(register, slot);
             }
         }
+    }
+
+    /// Whether a call at `state` gets the address of the first argument, which no
+    /// list of further ones starts at: C names an argument before it. A function that
+    /// aligns its stack keeps that address for itself, but its calls are at no known
+    /// distance from the entry.
+    fn hands_first(&self, state: &State) -> bool {
+        let Some(sp) = state.displacement() else {
+            return false;
+        };
+        (sp..0)
+            .step_by(self.slot_bytes as usize)
+            .take(STACK_SLOTS)
+            .any(|at| {
+                state
+                    .slot(Address::stack(at), self.slot_bytes as u8)
+                    .is_some_and(|held| held.stack() == Some(self.start))
+            })
     }
 
     /// The argument slot an address is based on, when the argument's value
@@ -308,7 +335,7 @@ impl CallerFrame {
                 ..StackFrame::default()
             };
         }
-        let last = uses.last;
+        let last = uses.last.or(uses.hands_first.then_some(self.start));
         // A result follows every argument read. An address handed on may be
         // that of the arguments, unless some argument is read before it.
         let past = |at: i64| last.is_none_or(|last| at > last);

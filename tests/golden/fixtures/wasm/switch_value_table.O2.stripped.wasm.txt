@@ -3,8 +3,6 @@
 0x100000188 37 dispatch dynamic
 /* vlk prelude */
 #include <stdint.h>
-
-extern uint8_t g_10000[]; /* address: 0x10000 */
 /* end vlk prelude */
 
 == 0x100000185 __wasm_call_ctors
@@ -17,12 +15,10 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x100000188 */
 int32_t dispatch(uint8_t *a0) {
-    uintptr_t v2;
-
     int32_t result = 0;
-    v2 = (uintptr_t)(a0 + 0xfffffff6);
-    if ((uint32_t)v2 <= 4) {
-        result = g_10000[(uint32_t)v2];
+    uintptr_t v2 = (uintptr_t)(a0 - 0xa);
+    if (v2 <= 4) {
+        result = *(uint8_t *)(v2 + 0x10000);
     }
     return result;
 }

@@ -32,14 +32,14 @@
 -- decompile
 /* vlk pseudo-C: udiv3 @ 0x10010370 */
 uint32_t udiv3(uint32_t a0) {
-    return (uint64_t)a0 * 0xaaaaaaab >> 32 >> 1;
+    return a0 / 3;
 }
 
 == 0x10010390 udiv10
 -- decompile
 /* vlk pseudo-C: udiv10 @ 0x10010390 */
 uint32_t udiv10(uint32_t a0) {
-    return (uint64_t)a0 * 0xcccccccd >> 32 >> 3;
+    return a0 / 10;
 }
 
 == 0x100103b0 udiv64
@@ -53,76 +53,70 @@ uint32_t udiv64(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: hdiv3 @ 0x100103d0 */
 uint64_t hdiv3(uint64_t a0) {
-    return (uint64_t)(((unsigned __int128)a0 * 0xaaaaaaaaaaaaaaab) >> 64) >> 1;
+    return a0 / 3;
 }
 
 == 0x10010400 hdiv10
 -- decompile
 /* vlk pseudo-C: hdiv10 @ 0x10010400 */
 uint64_t hdiv10(uint64_t a0) {
-    return (uint64_t)(((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64) >> 3;
+    return a0 / 10;
 }
 
 == 0x10010430 sdiv3
 -- decompile
 /* vlk pseudo-C: sdiv3 @ 0x10010430 */
 int32_t sdiv3(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x55555556) >> 32;
-    return v1 + ((uint32_t)v1 >> 31);
+    return a0 / 3;
 }
 
 == 0x10010460 sdiv10
 -- decompile
 /* vlk pseudo-C: sdiv10 @ 0x10010460 */
 int32_t sdiv10(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x66666667) >> 32;
-    return (v1 >> 2) + ((uint32_t)v1 >> 31);
+    return a0 / 10;
 }
 
 == 0x10010490 sdiv16
 -- decompile
 /* vlk pseudo-C: sdiv16 @ 0x10010490 */
 int32_t sdiv16(int32_t a0) {
-    return (uint32_t)(a0 >> 4) + ((a0 < 0) & ((a0 & 0xf) != 0));
+    return a0 / 16;
 }
 
 == 0x100104b0 ldiv16
 -- decompile
 /* vlk pseudo-C: ldiv16 @ 0x100104b0 */
 int64_t ldiv16(int64_t a0) {
-    return (uint64_t)(a0 >> 4) + ((a0 < 0) & ((a0 & 0xf) != 0));
+    return a0 / 16;
 }
 
 == 0x100104d0 smod3
 -- decompile
 /* vlk pseudo-C: smod3 @ 0x100104d0 */
 int32_t smod3(int32_t a0) {
-    uint32_t v1 = (uint64_t)((int64_t)a0 * 0x55555556) >> 32;
-    int32_t v2 = v1 + (v1 >> 31);
-    return a0 - (v2 + ((uint64_t)v2 << 1 & 0xfffffffe));
+    return a0 % 3;
 }
 
 == 0x10010510 umod3
 -- decompile
 /* vlk pseudo-C: umod3 @ 0x10010510 */
-int32_t umod3(uint32_t a0) {
-    uint32_t v1 = (uint64_t)a0 * 0xaaaaaaab >> 32;
-    return a0 - ((v1 >> 1) + (v1 & 0xfffffffe));
+uint32_t umod3(uint32_t a0) {
+    return a0 % 3;
 }
 
 == 0x10010540 umod10
 -- decompile
 /* vlk pseudo-C: umod10 @ 0x10010540 */
-int32_t umod10(uint32_t a0) {
-    return a0 - ((uint64_t)a0 * 0xcccccccd >> 32 >> 3) * 10;
+uint32_t umod10(uint32_t a0) {
+    return a0 % 10;
 }
 
 == 0x10010570 smod10
 -- decompile
 /* vlk pseudo-C: smod10 @ 0x10010570 */
 int32_t smod10(int32_t a0) {
-    int32_t v1 = (uint64_t)((int64_t)a0 * 0x66666667) >> 32;
-    return a0 - ((v1 >> 2) + ((uint32_t)v1 >> 31)) * 10;
+    return a0 % 10;
 }
 
 == 0x100105b0 lmod10
@@ -143,15 +137,14 @@ uint64_t umod10b(uint64_t a0) {
 -- decompile
 /* vlk pseudo-C: lmod16 @ 0x10010630 */
 int64_t lmod16(int64_t a0) {
-    return a0 - (((uint64_t)(a0 >> 4) + ((a0 < 0) & ((a0 & 0xf) != 0))) << 4);
+    return a0 % 16;
 }
 
 == 0x10010650 smod4
 -- decompile
 /* vlk pseudo-C: smod4 @ 0x10010650 */
 int32_t smod4(int32_t a0) {
-    int32_t v2 = (uint32_t)(a0 >> 2) + ((a0 < 0) & ((a0 & 0x3) != 0));
-    return a0 - ((uint64_t)v2 << 2 & 0xfffffffc);
+    return a0 % 4;
 }
 
 == 0x10010680 negate
@@ -171,15 +164,14 @@ int32_t is_neg(int32_t a0) {
 == 0x100106c0 is_zero
 -- decompile
 /* vlk pseudo-C: is_zero @ 0x100106c0 */
-uint32_t is_zero(int32_t a0) {
-    uint32_t v1 = __builtin_clzg((uint32_t)a0, 32);
-    return v1 >> 5;
+uint32_t is_zero(uint32_t a0) {
+    return __builtin_clzg(a0, 32) >> 5;
 }
 
 == 0x100106e0 is_pos
 -- decompile
 /* vlk pseudo-C: is_pos @ 0x100106e0 */
-int64_t is_pos(int64_t a0) {
+int32_t is_pos(int64_t a0) {
     return -(uint64_t)a0 >> 63;
 }
 

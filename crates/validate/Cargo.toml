@@ -25,6 +25,7 @@ vlk-smt.workspace = true
 vlk-types.workspace = true
 
 [dev-dependencies]
+vlk-ir = { path = "../ir", features = ["testing"] }
 vlk-eval = { path = "../eval" }
 
 [lints]

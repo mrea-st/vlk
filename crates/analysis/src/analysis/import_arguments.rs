@@ -467,26 +467,61 @@ fn calls_absent(image: &Image, stmt: &Stmt) -> bool {
         && !image.imports.contains_key(target))
 }
 
+/// The convention of the call `stmt` of a Go function through a pointer, where it is another
+/// language's and the call names no argument: only assembly makes one.
+fn leaves_go(image: &Image, function: u64, stmt: &Stmt) -> Option<Convention> {
+    match &stmt.kind {
+        StmtKind::Call(Call {
+            kind,
+            through: Some(_),
+            args: None,
+            convention,
+            ..
+        }) if *kind != CallKind::Syscall
+            && !convention.go_registers()
+            && image.go_code(function) =>
+        {
+            Some(*convention)
+        }
+        _ => None,
+    }
+}
+
 /// Calls, by their block and position, with the registers they hand on.
 pub(crate) type Handed = Vec<((usize, usize), Vec<u16>)>;
 
 /// The calls in `blocks` that show no argument themselves and hand on what the function
 /// was given, each with the argument registers that still hold it: those of code the
-/// image does not have, and those through a variable that take what the function takes
-/// which it holds first.
+/// image does not have, those of Go's assembly to another language, whose first argument
+/// registers may be the same, and those through a variable that take what the function
+/// takes which it holds first.
 pub(crate) fn handed_unseen(
     program: &Program,
     summaries: crate::lift::Summaries<'_>,
     blocks: &[Block],
 ) -> Handed {
     let image = program.image();
-    let absent = |stmt: &Stmt| calls_absent(image, stmt);
+    let Some(function) = blocks.first().map(|block| block.start) else {
+        return Vec::new();
+    };
+    let registers = crate::lift::convention_of(program, function).arguments();
+    // How many registers the call may hand on, where nothing tells its arguments.
+    let open = |stmt: &Stmt| {
+        if calls_absent(image, stmt) {
+            return Some(registers.len());
+        }
+        let shared = registers
+            .iter()
+            .zip(leaves_go(image, function, stmt)?.arguments())
+            .take_while(|(own, called)| own == called)
+            .count();
+        (shared != 0).then_some(shared)
+    };
     let first = super::indirect::taken_by_first(program, summaries, blocks);
-    if first.is_empty() && !blocks.iter().flat_map(|block| &block.stmts).any(absent) {
+    let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+    if first.is_empty() && !stmts.any(|stmt| open(stmt).is_some()) {
         return Vec::new();
     }
-    let function = blocks[0].start;
-    let registers = crate::lift::convention_of(program, function).arguments();
     let known = register_parameters(program, function, blocks);
     let mut found = Vec::new();
     for (index, entry) in entries(image, blocks, registers).into_iter().enumerate() {
@@ -498,12 +533,15 @@ pub(crate) fn handed_unseen(
                 .take_while(|(_, sources)| sources.iter().eq([&Source::Entered]))
                 .map(|(register, _)| *register)
                 .collect();
-            let count = if absent(stmt) {
+            let count = if let Some(open) = open(stmt) {
                 // An argument the function sets itself shows which it passes.
                 handed
-                    .iter()
-                    .rposition(|register| known.get(register) == Some(&true))
-                    .filter(|_| handed.len() == registers.len())
+                    .get(..open)
+                    .and_then(|handed| {
+                        handed
+                            .iter()
+                            .rposition(|register| known.get(register) == Some(&true))
+                    })
                     .map(|last| last + 1)
             } else {
                 first.get(&(index, position)).copied().filter(|count| {

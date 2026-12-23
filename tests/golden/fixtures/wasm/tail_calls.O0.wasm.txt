@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_one();
+int32_t tail_one(uint32_t a0);
 /* end vlk prelude */
 
 == 0x10000019c __wasm_call_ctors
@@ -25,8 +25,8 @@ int32_t tail_one(uint32_t a0) {
 == 0x1000001cc tail_two
 -- decompile
 /* vlk pseudo-C: tail_two @ 0x1000001cc */
-int32_t tail_two(int32_t a0) {
-    return tail_one((uint32_t)a0 + 2);
+int32_t tail_two(uint32_t a0) {
+    return tail_one(a0 + 2);
 }
 
 == 0x100000209 tail_three

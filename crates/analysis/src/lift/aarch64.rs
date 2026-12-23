@@ -64,7 +64,8 @@ pub(super) struct Lifter<'a> {
     image: &'a vlk_loader::loader::Image,
     /// The convention of a call through a register: the procedure call
     /// standard's in Go's assembly, which calls C code such as the vDSO
-    /// that way and keeps values in the registers C preserves.
+    /// that way and keeps values in the registers C preserves. Assembly of
+    /// Go's register ABI shows by its stack pointer that it calls C.
     indirect: vlk_types::types::Convention,
 }
 
@@ -74,7 +75,7 @@ impl<'a> Lifter<'a> {
         let indirect = if crate::lift::convention_of(program, addr).go_assembly() {
             vlk_types::types::Convention::of(image.isa, image.format, false)
         } else {
-            crate::lift::language_convention(image, addr)
+            crate::lift::pointer_convention(image, addr)
         };
         Self {
             out: super::Emitter::default(),
@@ -363,10 +364,11 @@ fn link(lifter: &mut Lifter, pc: u64) {
     lifter.assign(dest, Expr::number(pc.wrapping_add(4)));
 }
 
-/// A branch to `target` where `value` is, or is not, zero.
-fn branch_on_zero(lifter: &mut Lifter, value: Expr, target: u64, non_zero: bool) {
-    lifter.out.stmts.push(Stmt::brif(
+/// A branch to `target` where the low `width` bits of `value` are, or are not, zero.
+fn branch_on_zero(lifter: &mut Lifter, value: Expr, width: u8, target: u64, non_zero: bool) {
+    lifter.out.stmts.push(Stmt::branch_if(
         if non_zero { Cond::Ne } else { Cond::Eq },
+        width,
         value,
         Expr::number(0),
         target,
@@ -501,16 +503,17 @@ fn lift_instruction(lifter: &mut Lifter, instruction: &Instruction, pc: u64) -> 
         }
         O::CBZ | O::CBNZ => {
             // `cbz w0` tests only the low half.
-            let value = lifter.operand(operands[0], register_width(operands[0])?)?;
+            let width = register_width(operands[0])?;
+            let value = lifter.operand(operands[0], width)?;
             let target = lifter.target_of(instruction, pc)?;
-            branch_on_zero(lifter, value, target, instruction.opcode == O::CBNZ);
+            branch_on_zero(lifter, value, width, target, instruction.opcode == O::CBNZ);
             return Some(true);
         }
         O::TBZ | O::TBNZ => {
             let bit = Expr::number(1 << (immediate(operands[1])? & 63));
             let value = Expr::bin(BinOp::And, lifter.operand(operands[0], 64)?, bit);
             let target = lifter.target_of(instruction, pc)?;
-            branch_on_zero(lifter, value, target, instruction.opcode == O::TBNZ);
+            branch_on_zero(lifter, value, 64, target, instruction.opcode == O::TBNZ);
             return Some(true);
         }
         O::BR | O::BRAA | O::BRAAZ | O::BRAB | O::BRABZ => {

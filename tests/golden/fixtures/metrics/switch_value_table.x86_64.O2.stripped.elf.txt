@@ -15,7 +15,8 @@ int32_t sub_201170(int32_t a0) {
     if (v1 > 4) {
         return 0;
     }
-    return g_200120[v1];
+    int32_t v3 = g_200120[v1];
+    return v3;
 }
 -- references
 0x200120 .rodata

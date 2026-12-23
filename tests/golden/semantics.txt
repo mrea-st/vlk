@@ -1,4 +1,4 @@
-# 37280 functions, 417939 compared runs
+# 37301 functions, 418191 compared runs
 # runs left unfinished:
 #   an exception return (C and C++): 12
 #   cache maintenance requires external memory state (Go): 3

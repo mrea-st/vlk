@@ -22,9 +22,9 @@ struct S1 {
 };
 struct S3 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint64_t f_18; };
 
-int32_t sub_210200();
-int32_t sub_2102c0();
-void sub_2101bc();
+int32_t sub_210200(struct S1 *a0, int32_t a1);
+int32_t sub_2102c0(struct S1 *a0, int32_t a1);
+void sub_2101bc(struct S1 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x2101bc -
@@ -32,8 +32,8 @@ void sub_2101bc();
 /* vlk pseudo-C: sub_2101bc @ 0x2101bc */
 void sub_2101bc(struct S1 *a0, int32_t a1) {
     uint16_t *v1 = (uint16_t *)((uint8_t *)a0 + 0x24 + ((a1 & 0xf) << 2));
-    *v1 += 1;
-    a0->f_10 += 1;
+    ++*v1;
+    ++a0->f_10;
 }
 
 == 0x210200 -
@@ -49,8 +49,8 @@ int32_t sub_210200(struct S1 *a0, int32_t a1) {
         *v1 = (uintptr_t)(v2 + 0x1);
         a0->f_8[a0->f_20 + a0->f_1c] = *v2;
         uint32_t *v3 = a0->f_0;
-        v3[2] -= 1;
-        a0->f_1c += 1;
+        --v3[2];
+        ++a0->f_1c;
     }
     return 0;
 }
@@ -59,19 +59,18 @@ int32_t sub_210200(struct S1 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_2102c0 @ 0x2102c0 */
 int32_t sub_2102c0(struct S1 *a0, int32_t a1) {
-    int32_t v2 = sub_210200(a0, a1 & 0xffffffff);
-    if (v2 == 0 && a0->f_1c != 0) {
-        uint8_t v5 = a0->f_8[a0->f_20];
-        sub_2101bc(a0, v5);
-        a0->f_20 += 1;
-        a0->f_1c -= 1;
-        a0->f_64 = a0->f_18 & 0x1 | a0->f_64 << 1;
-        if ((a0->f_70 & 0x8000000000000000) != 0) {
-            a0->f_70 = a0->f_20;
-        }
-        return a0->f_68;
+    int32_t v1 = sub_210200(a0, a1);
+    if (v1 != 0 || a0->f_1c == 0) {
+        return -1;
     }
-    return -1;
+    sub_2101bc(a0, a0->f_8[a0->f_20]);
+    ++a0->f_20;
+    --a0->f_1c;
+    a0->f_64 = a0->f_18 & 0x1 | a0->f_64 << 1;
+    if ((a0->f_70 & 0x8000000000000000) != 0) {
+        a0->f_70 = a0->f_20;
+    }
+    return a0->f_68;
 }
 
 == 0x2103a0 -
@@ -79,10 +78,10 @@ int32_t sub_2102c0(struct S1 *a0, int32_t a1) {
 /* vlk pseudo-C: sub_2103a0 @ 0x2103a0 */
 int32_t sub_2103a0(struct S3 *a0, int32_t a1) {
     struct S1 *v1 = a0->f_10;
-    if (v1 != 0 && v1->f_0 == a0) {
-        int32_t v4 = sub_2102c0(v1, (uint32_t)a1);
-        a0->f_18 += v1->f_10;
-        return v4;
+    if (v1 == 0 || v1->f_0 != a0) {
+        return -2;
     }
-    return -2;
+    int32_t v4 = sub_2102c0(v1, a1);
+    a0->f_18 += v1->f_10;
+    return v4;
 }

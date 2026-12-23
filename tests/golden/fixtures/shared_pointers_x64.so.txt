@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint64_t g_24b0; /* address: 0x24b0 */
+extern uint64_t table_ptr; /* address: 0x34b8 */
 /* end vlk prelude */
 
 == 0x13d0 helper_one
@@ -33,6 +33,9 @@ int32_t target(uint32_t a0) {
 == 0x1400 use_ptr
 -- decompile
 /* vlk pseudo-C: use_ptr @ 0x1400 */
-int64_t use_ptr(void) {
-    return ((uint64_t (*)())(*(uint64_t *)g_24b0))();
+/* ref: 0x34b8 .data */
+int64_t use_ptr(int64_t a0) {
+    return ((uint64_t (*)())table_ptr)(a0); /* pointer at 0x34b8, at first target */
 }
+-- references
+0x34b8 .data

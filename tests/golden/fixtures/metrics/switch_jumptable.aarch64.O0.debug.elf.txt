@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g; /* address: 0x2204fc */
+extern volatile int g; /* address: 0x2204fc */
 /* end vlk prelude */
 
 == 0x21018c d7
@@ -11,78 +11,69 @@ extern uint32_t g; /* address: 0x2204fc */
 /* vlk pseudo-C: d7 @ 0x21018c */
 /* ref: 0x2204fc .bss */
 int d7(int x) {
-    int j; /* [sp-8] */
-    int j_2; /* [sp-c] */
-    int j_3; /* [sp-10] */
-    int j_4; /* [sp-14] */
-    int j_5; /* [sp-18] */
-    int j_6; /* [sp-1c] */
-    int j_7; /* [sp-20] */
-    int j_8; /* [sp-24] */
-    int j_9; /* [sp-28] */
-    int j_10; /* [sp-2c] */
-
     if (x == 0) {
-        for (j = 0; j < 1; j++) {
-            g += j;
+        int32_t v2 = 0;
+        while (v2 < 1) {
+            g = g;
+            v2 = 1;
         }
         return g;
     }
     if (x == 1) {
-        for (j_2 = 0; j_2 < 2; j_2++) {
-            g += j_2;
+        for (int32_t i = 0; i < 2; i++) {
+            g += (uint32_t)i;
         }
         return g;
     }
     if (x == 2) {
-        for (j_3 = 0; j_3 < 3; j_3++) {
-            g += j_3;
+        for (int32_t i_2 = 0; i_2 < 3; i_2++) {
+            g += (uint32_t)i_2;
         }
         return g;
     }
-    if ((uint32_t)x - 3 == 0) {
-        for (j_4 = 0; j_4 < 4; j_4++) {
-            g += j_4;
+    if (x == 3) {
+        for (int32_t i_3 = 0; i_3 < 4; i_3++) {
+            g += (uint32_t)i_3;
         }
         return g;
     }
-    if ((uint32_t)x - 4 == 0) {
-        for (j_5 = 0; j_5 < 5; j_5++) {
-            g += j_5;
+    if (x == 4) {
+        for (int32_t i_4 = 0; i_4 < 5; i_4++) {
+            g += (uint32_t)i_4;
         }
         return g;
     }
-    if ((uint32_t)x - 5 == 0) {
-        for (j_6 = 0; j_6 < 6; j_6++) {
-            g += j_6;
+    if (x == 5) {
+        for (int32_t i_5 = 0; i_5 < 6; i_5++) {
+            g += (uint32_t)i_5;
         }
         return g;
     }
-    if ((uint32_t)x - 6 == 0) {
-        for (j_7 = 0; j_7 < 7; j_7++) {
-            g += j_7;
+    if (x == 6) {
+        for (int32_t i_6 = 0; i_6 < 7; i_6++) {
+            g += (uint32_t)i_6;
         }
         return g;
     }
-    if ((uint32_t)x - 7 == 0) {
-        for (j_8 = 0; j_8 < 8; j_8++) {
-            g += j_8;
+    if (x == 7) {
+        for (int32_t i_7 = 0; i_7 < 8; i_7++) {
+            g += (uint32_t)i_7;
         }
         return g;
     }
-    if ((uint32_t)x - 8 == 0) {
-        for (j_9 = 0; j_9 < 9; j_9++) {
-            g += j_9;
+    if (x == 8) {
+        for (int32_t i_8 = 0; i_8 < 9; i_8++) {
+            g += (uint32_t)i_8;
         }
         return g;
     }
-    if ((uint32_t)x - 9 == 0) {
-        for (j_10 = 0; j_10 < 10; j_10++) {
-            g += j_10;
-        }
+    if (x != 9) {
+        g = 0xffffffff;
         return g;
     }
-    g = 0xffffffff;
+    for (int32_t i_9 = 0; i_9 < 10; i_9++) {
+        g += (uint32_t)i_9;
+    }
     return g;
 }
 -- references

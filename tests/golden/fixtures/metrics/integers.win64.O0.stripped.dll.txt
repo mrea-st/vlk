@@ -24,7 +24,7 @@ int32_t sub_180001000(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_180001020 @ 0x180001020 */
 int32_t sub_180001020(int32_t a0, int32_t a1) {
-    return (a0 & 0xff) * (a1 & 0xff);
+    return (uint8_t)a0 * (uint8_t)a1;
 }
 
 == 0x180001040 -
@@ -56,11 +56,11 @@ uint32_t sub_1800010a0(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
 int32_t sub_1800010d0(int32_t a0) {
-    uint32_t v2 = a0;
+    uint32_t v1 = a0;
     int32_t result = 0;
-    while (v2 != 0) {
-        v2 = v2 - 1 & v2;
-        result = (uint32_t)result + 1;
+    while (v1 != 0) {
+        v1 &= v1 - 1;
+        result += 1U;
     }
     return result;
 }
@@ -68,7 +68,7 @@ int32_t sub_1800010d0(int32_t a0) {
 == 0x180001110 -
 -- decompile
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
-int32_t sub_180001110(uint32_t a0) {
+uint32_t sub_180001110(uint32_t a0) {
     return a0 >> 24 | a0 >> 8 & 0xff00 | a0 << 8 & 0xff0000 | a0 << 24;
 }
 
@@ -76,32 +76,27 @@ int32_t sub_180001110(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_180001150 @ 0x180001150 */
 int32_t sub_180001150(int32_t a0, int32_t a1, int32_t a2) {
-    int32_t v1;
+    int32_t result;
 
     if (a0 >= a1) {
-        v1 = a1;
+        result = a1;
     } else {
-        v1 = a0;
+        result = a0;
     }
-    if (v1 >= a2) {
-        return a2;
+    if (result >= a2) {
+        result = a2;
     }
-    return v1;
+    return result;
 }
 
 == 0x1800011b0 -
 -- decompile
 /* vlk pseudo-C: sub_1800011b0 @ 0x1800011b0 */
 int32_t sub_1800011b0(int32_t a0) {
-    uint64_t v1;
-    int64_t result; /* [sp-8] */
-
-    result = v1;
-    *(uint32_t *)((uint8_t *)&result + 0x4) = a0;
     if (a0 >= 0) {
-        return *(uint32_t *)((uint8_t *)&result + 0x4);
+        return a0;
     }
-    return -*(uint32_t *)((uint8_t *)&result + 0x4);
+    return -(uint32_t)a0;
 }
 
 == 0x1800011e0 -

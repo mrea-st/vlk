@@ -62,45 +62,47 @@
 0x1190 12 _swift_endAccess plt
 0x119c 12 _swift_getTypeByMangledNameInContext2 plt
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
 #include <stdint.h>
 #include <string.h>
 
 struct S1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; uint64_t f_20; };
 struct S2 { uint8_t gap_0x0[0x20]; uint8_t f_20; uint8_t gap_0x21[0x7]; uint64_t f_28; };
 struct S3 { uint8_t gap_0x0[0x10]; int64_t f_10; uint64_t f_18; };
-struct S4 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
-struct S5 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
-struct S6 { uint64_t f_0; uint8_t f_8; };
-struct S7 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
-struct S8 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
+struct S4 { uint64_t f_0; uint64_t f_8; };
+struct S5 { uint32_t f_0; uint8_t gap_0x4[0xc]; uint8_t f_10; };
+struct S6 { uint64_t f_0; uint64_t f_8; uint8_t f_10; };
+struct S7 { uint64_t f_0; uint8_t f_8; };
+struct S8 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint8_t f_8; uint8_t f_9; };
+struct S9 { uint64_t f_0; uint8_t f_8; uint8_t f_9; };
 struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 {
     uint8_t gap_0x0[0x10];
     void *f_10;
     uint64_t f_18;
 };
 struct sub_e34_s1 { uint8_t gap_0x0[0x10]; uint64_t f_10; uint64_t f_18; };
+struct vlk_results2 { int64_t r0; int64_t r1; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern uint64_t _swiftEmptyArrayStorage_41d8; /* address: 0x41d8 */
+/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
+extern uint8_t __s6shapes5PointV1xSivpMV; /* address: 0x11a8 */
 extern uint8_t __s6shapes5PointVN; /* address: 0x4068 */
 extern uint8_t __s6shapes5ShapeON; /* address: 0x4100 */
 extern uint8_t __s6shapes7CounterCN; /* address: 0x81d0 */
+extern uint8_t g_11f0; /* address: 0x11f0 */
+extern uint8_t g_4178; /* address: 0x4178 */
+extern uint8_t g_8278; /* address: 0x8278 */
+extern uint8_t g_82d8; /* address: 0x82d8 */
 
-/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-int64_t sub_10c4();
-/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-int64_t sub_e34();
-/* Initial pointer: _swiftEmptyArrayStorage, byte addend 0. */
-uint64_t swift_allocObject();
-int32_t sub_f5c();
+int32_t sub_f5c(struct S5 *a0, int32_t a1);
+int64_t shapes_Point_x_getter___Swift_Int(int64_t a0);
+int64_t shapes_Point_y_setter___Swift_Int(int64_t a0);
+int64_t sub_10c4(uint64_t *a0, uint64_t *a1);
+int64_t sub_cec(int64_t a0);
+struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2);
+struct vlk_results2 sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3);
 uint64_t malloc_size();
 uint64_t objc_opt_self();
-uint64_t shapes_Point_y_setter___Swift_Int();
-uint64_t sub_cec();
-uint64_t sub_f7c();
 uint64_t swift_allocObject();
 uint64_t swift_beginAccess();
 uint64_t swift_bridgeObjectRelease();
@@ -108,7 +110,6 @@ uint64_t swift_bridgeObjectRetain();
 uint64_t swift_deallocClassInstance();
 uint64_t swift_endAccess();
 uint64_t swift_getTypeByMangledNameInContext2();
-void shapes_Point_x_getter___Swift_Int();
 /* end vlk prelude */
 
 == 0x990 shapes.Point.x.getter : Swift.Int
@@ -122,7 +123,7 @@ int64_t shapes_Point_x_getter___Swift_Int(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: shapes.Point.x.setter : Swift.Int @ 0x994 */
 int64_t shapes_Point_x_setter___Swift_Int(int64_t a0) {
-    uint64_t v1;
+    uint64_t v1; /* x20 on entry */
 
     *(uint64_t *)v1 = a0;
     return a0;
@@ -146,7 +147,7 @@ int64_t shapes_Point_y_getter___Swift_Int(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: shapes.Point.y.setter : Swift.Int @ 0x9b4 */
 int64_t shapes_Point_y_setter___Swift_Int(int64_t a0) {
-    uint64_t v1;
+    uint64_t v1; /* x20 on entry */
 
     *(uint64_t *)(v1 + 0x8) = a0;
     return a0;
@@ -170,7 +171,7 @@ int32_t variable_initialization_expression_of_shapes_Counter_count___Swift_Int(v
 -- decompile
 /* vlk pseudo-C: shapes.Counter.count.getter : Swift.Int @ 0x9d4 */
 int64_t shapes_Counter_count_getter___Swift_Int(void) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
     swift_beginAccess(v3 + 16, local_0, 0, 0);
@@ -181,7 +182,7 @@ int64_t shapes_Counter_count_getter___Swift_Int(void) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.count.setter : Swift.Int @ 0xa04 */
 int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     int64_t v2 = swift_beginAccess(v3 + 16, local_0, 1, 0);
@@ -193,10 +194,10 @@ int64_t shapes_Counter_count_setter___Swift_Int(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.count.modify : Swift.Int @ 0xa40 */
 uint64_t shapes_Counter_count_modify___Swift_Int(int64_t a0) {
-    uint64_t v2;
+    uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 16, a0, 33, 0);
-    return 0x1118;
+    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90;
 }
 
 == 0xa70 variable initialization expression of shapes.Counter.label : Swift.String
@@ -210,7 +211,7 @@ int32_t variable_initialization_expression_of_shapes_Counter_label___Swift_Strin
 -- decompile
 /* vlk pseudo-C: shapes.Counter.label.getter : Swift.String @ 0xa7c */
 int64_t shapes_Counter_label_getter___Swift_String(void) {
-    uint64_t v4;
+    uint64_t v4; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     swift_beginAccess(v4 + 24, local_0, 0, 0);
@@ -223,7 +224,7 @@ int64_t shapes_Counter_label_getter___Swift_String(void) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.label.setter : Swift.String @ 0xac4 */
 int64_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
-    uint64_t v1;
+    uint64_t v1; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-48] */
 
     swift_beginAccess(v1 + 24, local_0, 1, 0);
@@ -237,21 +238,20 @@ int64_t shapes_Counter_label_setter___Swift_String(int64_t a0, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.label.modify : Swift.String @ 0xb14 */
 uint64_t shapes_Counter_label_modify___Swift_String(int64_t a0) {
-    uint64_t v2;
+    uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 24, a0, 33, 0);
-    return 0x1118;
+    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x90;
 }
 
 == 0xb44 shapes.Counter.__allocating_init() -> shapes.Counter
 -- decompile
 /* vlk pseudo-C: shapes.Counter.__allocating_init() -> shapes.Counter @ 0xb44 */
 int64_t shapes_Counter___allocating_init_____shapes_Counter(void) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
 
-    struct S1 *v1 = (struct S1 *)(swift_allocObject(v3, 40, 7));
-    v1->f_10 = 0;
-    v1->f_18 = 0;
+    struct S1 *v1 = (struct S1 *)swift_allocObject(v3, 40, 7);
+    __builtin_memset((uint8_t *)v1 + 0x10, 0x0, 16);
     v1->f_20 = 0xe000000000000000;
     return (uintptr_t)v1;
 }
@@ -260,7 +260,7 @@ int64_t shapes_Counter___allocating_init_____shapes_Counter(void) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.init() -> shapes.Counter @ 0xb70 */
 int64_t shapes_Counter_init_____shapes_Counter(void) {
-    uint64_t v1;
+    uint64_t v1; /* x20 on entry */
 
     __builtin_memset((void *)(v1 + 0x10), 0x0, 16);
     *(uint64_t *)(v1 + 0x20) = 0xe000000000000000;
@@ -271,13 +271,14 @@ int64_t shapes_Counter_init_____shapes_Counter(void) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.bump(by: Swift.Int) -> Swift.Int @ 0xb84 */
 int64_t shapes_Counter_bump_by__Swift_Int____Swift_Int(int64_t a0) {
-    uint64_t v5;
+    uint64_t v5; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     swift_beginAccess(v5 + 16, local_0, 1, 0);
     int64_t v2 = *(uint64_t *)(v5 + 0x10);
     int64_t v3 = (uint64_t)v2 + a0;
-    if (((v2 ^ (int64_t)((uint64_t)v2 + a0)) & (a0 ^ (int64_t)((uint64_t)v2 + a0))) < 0) {
+    int64_t t1 = (uint64_t)v2 + a0;
+    if (((v2 ^ t1) & (a0 ^ t1)) < 0) {
         __builtin_trap();
     }
     *(uint64_t *)(v5 + 0x10) = v3;
@@ -288,7 +289,7 @@ int64_t shapes_Counter_bump_by__Swift_Int____Swift_Int(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.deinit @ 0xbd0 */
 int64_t shapes_Counter_deinit(void) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v3 + 0x20));
     return v3;
@@ -298,7 +299,7 @@ int64_t shapes_Counter_deinit(void) {
 -- decompile
 /* vlk pseudo-C: shapes.Counter.__deallocating_deinit @ 0xbec */
 int64_t shapes_Counter___deallocating_deinit(void) {
-    uint64_t v4;
+    uint64_t v4; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x20));
     return swift_deallocClassInstance(v4, 40, 7);
@@ -314,8 +315,8 @@ double shapes_area_shapes_Shape____Swift_Double(int64_t a0, int32_t a1) {
 == 0xc30 -
 -- decompile
 /* vlk pseudo-C: sub_c30 @ 0xc30 */
-int64_t sub_c30(int64_t a0) {
-    uint64_t v1;
+int32_t sub_c30(int32_t a0) {
+    uint64_t v1; /* x20 on entry */
 
     *(uint8_t *)v1 = a0;
     return a0;
@@ -324,15 +325,18 @@ int64_t sub_c30(int64_t a0) {
 == 0xc38 -
 -- decompile
 /* vlk pseudo-C: sub_c38 @ 0xc38 */
+/* ref: 0x41d8 __got */
 int64_t sub_c38(void) {
     return _swiftEmptyArrayStorage_41d8;
 }
+-- references
+0x41d8 __got
 
 == 0xc44 -
 -- decompile
 /* vlk pseudo-C: sub_c44 @ 0xc44 */
 int64_t sub_c44(void) {
-    uint64_t v4;
+    uint64_t v4; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-28] */
 
     swift_beginAccess(v4 + 16, local_0, 0, 0);
@@ -343,7 +347,7 @@ int64_t sub_c44(void) {
 -- decompile
 /* vlk pseudo-C: sub_c78 @ 0xc78 */
 int64_t sub_c78(int64_t a0) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
     _Alignas(16) uint8_t local_0[0x18]; /* [sp-38] */
 
     swift_beginAccess(v3 + 16, local_0, 1, 0);
@@ -356,10 +360,10 @@ int64_t sub_c78(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_cbc @ 0xcbc */
 uint64_t sub_cbc(int64_t a0) {
-    uint64_t v2;
+    uint64_t v2; /* x20 on entry */
 
     swift_beginAccess(v2 + 16, a0, 33, 0);
-    return 0xcec;
+    return (uintptr_t)&__s6shapes5PointV1xSivpMV - 0x4bc;
 }
 
 == 0xcec -
@@ -373,7 +377,7 @@ int64_t sub_cec(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_cf0 @ 0xcf0 */
 int64_t sub_cf0(void) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v3 + 0x10));
     return v3;
@@ -383,7 +387,7 @@ int64_t sub_cf0(void) {
 -- decompile
 /* vlk pseudo-C: sub_d0c @ 0xd0c */
 int64_t sub_d0c(void) {
-    uint64_t v4;
+    uint64_t v4; /* x20 on entry */
 
     swift_bridgeObjectRelease(*(uint64_t *)(v4 + 0x10));
     return swift_deallocClassInstance(v4, 24, 7);
@@ -392,27 +396,34 @@ int64_t sub_d0c(void) {
 == 0xd30 -
 -- decompile
 /* vlk pseudo-C: sub_d30 @ 0xd30 */
+/* ref: 0x41d8 __got */
 int64_t sub_d30(void) {
-    uint64_t v3;
+    uint64_t v3; /* x20 on entry */
 
-    uint64_t *v1 = (uint64_t *)(swift_allocObject(v3, 24, 7));
+    uint64_t *v1 = (uint64_t *)swift_allocObject(v3, 24, 7);
     v1[2] = _swiftEmptyArrayStorage_41d8;
     return (uintptr_t)v1;
 }
+-- references
+0x41d8 __got
 
 == 0xd5c -
 -- decompile
 /* vlk pseudo-C: sub_d5c @ 0xd5c */
+/* ref: 0x41d8 __got */
 int64_t sub_d5c(void) {
-    uint64_t v1;
+    uint64_t v1; /* x20 on entry */
 
     *(uint64_t *)(v1 + 0x10) = _swiftEmptyArrayStorage_41d8;
     return v1;
 }
+-- references
+0x41d8 __got
 
 == 0xd70 shapes.record(Swift.Int8, Swift.Int) -> Swift.Int
 -- decompile
 /* vlk pseudo-C: shapes.record(Swift.Int8, Swift.Int) -> Swift.Int @ 0xd70 */
+/* ref: 0x41d8 __got */
 /* struct: a0 +0x10:uint64_t, +0x18:uint64_t */
 /* struct: a1 +0x10:uint64_t */
 int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1) {
@@ -420,96 +431,106 @@ int64_t shapes_record_Swift_Int8__Swift_Int____Swift_Int(int32_t a0, int64_t a1)
     _Alignas(16) uint8_t local_1[0x28]; /* [sp-60] */
 
     uint8_t v2 = a0;
-    void *v4 = (void *)_swiftEmptyArrayStorage_41d8;
-    local_0.f_0 = v4;
+    int64_t v3 = _swiftEmptyArrayStorage_41d8;
+    local_0.f_0 = (void *)v3;
     swift_beginAccess(&local_0.f_0, local_1, 33, 0);
-    struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *v5 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)(sub_e34(0, 1, 1, v4));
-    uint64_t v6 = (uintptr_t)v5->f_10;
-    uint64_t v7 = v5->f_18;
-    int64_t v15 = v6 + 1;
-    if (v6 >= v7 >> 1) {
-        v5 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)(sub_e34(v7 > 1, v15, 1, v5));
+    struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(0, 1, 1, (void *)v3).r0;
+    uint64_t v5 = (uintptr_t)v4->f_10;
+    uint64_t v6 = v4->f_18;
+    int64_t v14 = v5 + 1;
+    if (v5 >= v6 >> 1) {
+        v4 = (struct shapes_record_Swift_Int8__Swift_Int____Swift_Int_s1 *)sub_e34(v6 > 1, v14, 1, v4).r0;
     }
-    v5->f_10 = (void *)v15;
-    struct S2 *v9 = (struct S2 *)((uint8_t *)v5 + (v6 << 4));
-    v9->f_20 = v2;
-    v9->f_28 = a1;
+    v4->f_10 = (void *)v14;
+    struct S2 *v8 = (struct S2 *)((uint8_t *)v4 + (v5 << 4));
+    v8->f_20 = v2;
+    v8->f_28 = a1;
     swift_endAccess(local_1);
-    int64_t v16 = (uintptr_t)v5->f_10;
-    swift_bridgeObjectRelease(v5);
-    return v16;
+    int64_t v15 = (uintptr_t)v4->f_10;
+    swift_bridgeObjectRelease(v4);
+    return v15;
 }
+-- references
+0x41d8 __got
 
 == 0xe34 -
 -- decompile
 /* vlk pseudo-C: sub_e34 @ 0xe34 */
-int64_t sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
+/* ref: 0x11f0 __const */
+/* ref: 0x41d8 __got */
+/* ref: 0x82d8 __data */
+struct vlk_results2 sub_e34(int64_t a0, int64_t a1, int32_t a2, struct S3 *a3) {
     uint64_t v1;
+    uint64_t call_values[2];
     uint64_t v13;
     int64_t v4;
-    struct sub_e34_s1 *result;
+    struct sub_e34_s1 *v12;
 
     uint8_t v2 = a0;
     if ((a2 & 0x1) == 0) {
         v4 = a1;
     } else {
-        int64_t v3 = a3->f_18;
-        v4 = (uint64_t)v3 >> 1;
+        uint64_t v3 = a3->f_18;
+        v4 = v3 >> 1;
         if (v4 < a1) {
             if ((int64_t)((uint64_t)v4 + 0x4000000000000000) < 0) {
                 __builtin_trap();
             }
-            v4 = ((int64_t)(v3 & 0xfffffffffffffffe) > a1 ? v3 & 0xfffffffffffffffe : a1);
+            v4 = v3 & 0xfffffffffffffffe;
+            v4 = (v4 > a1 ? v4 : a1);
         }
     }
-    uint64_t v5 = a3->f_10;
-    v1 = (v4 > (int64_t)v5 ? v4 : v5);
+    uint64_t v6 = a3->f_10;
+    v1 = (v4 > (int64_t)v6 ? v4 : v6);
     if (v1 == 0) {
-        result = (struct sub_e34_s1 *)_swiftEmptyArrayStorage_41d8;
+        v12 = (struct sub_e34_s1 *)_swiftEmptyArrayStorage_41d8;
     } else {
-        uint64_t v16 = v1 << 4;
-        int64_t v7 = v16 + 32;
-        uint8_t v8 = v16 >= -32;
-        if (v1 >> 60 != 0 || v8 != 0) {
+        uint64_t v18 = v1 << 4;
+        if (v1 >> 60 != 0 || v18 >= -32) {
             __builtin_trap();
         }
-        void *v10 = (void *)(sub_10c4(0x82d8, 0x11f0));
+        int64_t v11 = sub_10c4((uint64_t *)&g_82d8, (uint64_t *)&g_11f0);
         {
-            uint64_t call_values[2];
-            call_values[0] = swift_allocObject(v10, v7, 7);
+            call_values[0] = swift_allocObject(v11, v18 + 32, 7);
             call_values[1] = v13; /* also returned by the call */
             a0 = call_values[0];
             a1 = call_values[1];
         }
-        result = (struct sub_e34_s1 *)a0;
-        int64_t v17 = malloc_size();
-        v1 = (uint64_t)((v17 < 32 ? (int64_t)((uint64_t)v17 - 17) : (int64_t)((uint64_t)v17 - 32)) >> 4) << 1;
-        result->f_10 = v5;
-        result->f_18 = v1;
+        v12 = (struct sub_e34_s1 *)a0;
+        int64_t v19 = /* unknown call arguments */ malloc_size();
+        v1 = (uint64_t)((v19 < 32 ? (int64_t)((uint64_t)v19 - 17) : (int64_t)((uint64_t)v19 - 32)) >> 4) << 1;
+        v12->f_10 = v6;
+        v12->f_18 = v1;
     }
-    uint64_t dst = (uintptr_t)((uint8_t *)result + 0x20);
+    uint64_t dst = (uintptr_t)((uint8_t *)v12 + 0x20);
+    int64_t src = (uintptr_t)((uint8_t *)a3 + 0x20);
     if ((v2 & 0x1) == 0) {
-        memcpy((void *)dst, (uint8_t *)a3 + 0x20, v5 << 4);
-    } else {
-        v1 = (uintptr_t)((uint8_t *)a3 + 0x20 + (v5 << 4));
-        if (result != a3 || dst >= v1) {
-            memmove((void *)dst, (uint8_t *)a3 + 0x20, v5 << 4);
-        }
-        a3->f_10 = 0;
+        memcpy((void *)dst, (const void *)src, v6 << 4);
+        swift_bridgeObjectRelease(a3);
+        uint64_t v21 = v13; /* also returned by the call */
+        return (struct vlk_results2){ (uintptr_t)v12, v21 };
     }
+    v1 = src + (v6 << 4);
+    if (v12 != a3 || dst >= v1) {
+        memmove((void *)dst, (const void *)src, v6 << 4);
+    }
+    a3->f_10 = 0;
     swift_bridgeObjectRelease(a3);
-    return (uintptr_t)result;
+    uint64_t v22 = v13; /* also returned by the call */
+    return (struct vlk_results2){ (uintptr_t)v12, v22 };
 }
+-- references
+0x11f0 __const
+0x41d8 __got
+0x82d8 __data
 
 == 0xf4c -
 -- decompile
 /* vlk pseudo-C: sub_f4c @ 0xf4c */
-/* struct: a0 +0x0:uint64_t, +0x8:uint64_t */
-/* struct: a1 +0x0:uint64_t, +0x8:uint64_t */
-double sub_f4c(uint64_t a0, uint64_t a1) {
-    struct vlk_vector vector = { .low.f64 = *(double *)a1, .high.s64 = *(uint64_t *)(a1 + 0x8) };
-    *(uint64_t *)a0 = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
-    *(uint64_t *)(a0 + 0x8) = vector.high.s64;
+double sub_f4c(struct S4 *a0, struct S4 *a1) {
+    struct vlk_vector vector = { .low.f64 = *(double *)a1, .high.s64 = a1->f_8 };
+    a0->f_0 = ((union { double value; uint64_t bits; }){ .value = vector.low.f64 }).bits;
+    a0->f_8 = vector.high.s64;
     return vector.low.f64;
 }
 
@@ -523,7 +544,7 @@ int64_t sub_f58(int64_t a0) {
 == 0xf5c -
 -- decompile
 /* vlk pseudo-C: sub_f5c @ 0xf5c */
-int32_t sub_f5c(struct S4 *a0, int32_t a1) {
+int32_t sub_f5c(struct S5 *a0, int32_t a1) {
     if (a1 == 0 || a0->f_10 == 0) {
         return 0;
     }
@@ -533,37 +554,37 @@ int32_t sub_f5c(struct S4 *a0, int32_t a1) {
 == 0xf7c -
 -- decompile
 /* vlk pseudo-C: sub_f7c @ 0xf7c */
-struct S5 *sub_f7c(struct S5 *a0, uint32_t a1, int32_t a2) {
-    uint8_t v1;
-
+struct S6 *sub_f7c(struct S6 *a0, uint32_t a1, int32_t a2) {
     if (a1 == 0) {
-        if (a2 == 0) {
-            return a0;
+        if (a2 != 0) {
+            uint8_t v1 = 0;
+            a0->f_10 = v1;
         }
-        v1 = 0;
-    } else {
-        a0->f_0 = (uint64_t)a1 - 1;
-        a0->f_8 = 0;
-        if (a2 == 0) {
-            return a0;
-        }
-        v1 = 1;
+        return a0;
     }
-    a0->f_10 = v1;
+    a0->f_0 = (uint64_t)a1 - 1;
+    a0->f_8 = 0;
+    if (a2 != 0) {
+        uint8_t v2 = 1;
+        a0->f_10 = v2;
+    }
     return a0;
 }
 
 == 0xfa4 type metadata accessor for shapes.Point
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Point @ 0xfa4 */
-int32_t type_metadata_accessor_for_shapes_Point(void) {
-    return (uintptr_t)(&__s6shapes5PointVN);
+/* ref: 0x4068 __const */
+uint64_t type_metadata_accessor_for_shapes_Point(void) {
+    return (uintptr_t)&__s6shapes5PointVN;
 }
+-- references
+0x4068 __const
 
 == 0xfb4 -
 -- decompile
 /* vlk pseudo-C: sub_fb4 @ 0xfb4 */
-struct S6 *sub_fb4(struct S6 *a0, struct S6 *a1) {
+struct S7 *sub_fb4(struct S7 *a0, struct S7 *a1) {
     int64_t v1 = a1->f_0;
     a0->f_8 = a1->f_8;
     a0->f_0 = v1;
@@ -573,26 +594,21 @@ struct S6 *sub_fb4(struct S6 *a0, struct S6 *a1) {
 == 0xfc8 -
 -- decompile
 /* vlk pseudo-C: sub_fc8 @ 0xfc8 */
-uint32_t sub_fc8(struct S7 *a0, uint32_t a1) {
-    switch (a1) {
-    case 0:
+uint32_t sub_fc8(struct S8 *a0, uint32_t a1) {
+    if (a1 == 0) {
         return 0;
-    case 1 ... 254:;
-        uint32_t v1 = a0->f_8;
-        return (v1 > 1 ? v1 ^ 0xff : 0xffffffff) + 1;
-    default:
-        if (a0->f_9 == 0) {
-            uint32_t v3 = a0->f_8;
-            return (v3 > 1 ? v3 ^ 0xff : 0xffffffff) + 1;
-        }
-        return a0->f_0 + 254 + 1;
     }
+    if (a1 >= 255 && a0->f_9 != 0) {
+        return a0->f_0 + 255;
+    }
+    uint32_t v1 = a0->f_8;
+    return (v1 > 1 ? v1 ^ 0xff : 0xffffffff) + 1;
 }
 
 == 0x1010 -
 -- decompile
 /* vlk pseudo-C: sub_1010 @ 0x1010 */
-struct S8 *sub_1010(struct S8 *a0, uint32_t a1, uint32_t a2) {
+struct S9 *sub_1010(struct S9 *a0, uint32_t a1, uint32_t a2) {
     if (a1 > 254) {
         a0->f_8 = 0;
         a0->f_0 = (uint64_t)a1 - 255;
@@ -604,10 +620,10 @@ struct S8 *sub_1010(struct S8 *a0, uint32_t a1, uint32_t a2) {
     if (a2 >= 255) {
         a0->f_9 = 0;
     }
-    if (a1 == 0) {
+    if (a1 != 0) {
+        a0->f_8 = -a1;
         return a0;
     }
-    a0->f_8 = -a1;
     return a0;
 }
 
@@ -629,30 +645,42 @@ uint8_t *sub_105c(uint8_t *a0, int32_t a1) {
 == 0x1064 type metadata accessor for shapes.Shape
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Shape @ 0x1064 */
-int32_t type_metadata_accessor_for_shapes_Shape(void) {
-    return (uintptr_t)(&__s6shapes5ShapeON);
+/* ref: 0x4100 __const */
+uint64_t type_metadata_accessor_for_shapes_Shape(void) {
+    return (uintptr_t)&__s6shapes5ShapeON;
 }
+-- references
+0x4100 __const
 
 == 0x1074 type metadata accessor for shapes.Counter
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Counter @ 0x1074 */
+/* ref: 0x81d0 __data */
 int64_t type_metadata_accessor_for_shapes_Counter(void) {
-    return objc_opt_self((&__s6shapes7CounterCN));
+    return objc_opt_self(&__s6shapes7CounterCN);
 }
+-- references
+0x81d0 __data
 
 == 0x1094 type metadata accessor for shapes.Tally
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Tally @ 0x1094 */
-int32_t type_metadata_accessor_for_shapes_Tally(void) {
-    return 0x4178;
+/* ref: 0x4178 __const */
+uint64_t type_metadata_accessor_for_shapes_Tally(void) {
+    return (uintptr_t)&g_4178;
 }
+-- references
+0x4178 __const
 
 == 0x10a4 type metadata accessor for shapes.Ledger
 -- decompile
 /* vlk pseudo-C: type metadata accessor for shapes.Ledger @ 0x10a4 */
+/* ref: 0x8278 __data */
 int64_t type_metadata_accessor_for_shapes_Ledger(void) {
-    return objc_opt_self(0x8278);
+    return objc_opt_self(&g_8278);
 }
+-- references
+0x8278 __data
 
 == 0x10c4 -
 -- decompile
@@ -685,7 +713,7 @@ int64_t sub_1118(int64_t a0) {
 == 0x111c -
 -- decompile
 /* vlk pseudo-C: sub_111c @ 0x111c */
-struct S5 *sub_111c(struct S5 *a0, int64_t a1, int64_t a2) {
+struct S6 *sub_111c(struct S6 *a0, int64_t a1, int64_t a2) {
     sub_f7c(a0, a1, a2);
     return a0;
 }
@@ -693,39 +721,61 @@ struct S5 *sub_111c(struct S5 *a0, int64_t a1, int64_t a2) {
 == 0x1120 -
 -- decompile
 /* vlk pseudo-C: sub_1120 @ 0x1120 */
-int32_t sub_1120(struct S4 *a0, int64_t a1) {
+int32_t sub_1120(struct S5 *a0, int64_t a1) {
     return sub_f5c(a0, a1);
 }
 
 == 0x1124 _malloc_size
 -- decompile
+-- references
+0x41a8 __got
 
 == 0x1130 _memcpy
 -- decompile
+-- references
+0x41b0 __got
 
 == 0x113c _memmove
 -- decompile
+-- references
+0x41b8 __got
 
 == 0x1148 _objc_opt_self
 -- decompile
+-- references
+0x41c0 __got
 
 == 0x1154 _swift_allocObject
 -- decompile
+-- references
+0x41e0 __got
 
 == 0x1160 _swift_beginAccess
 -- decompile
+-- references
+0x41e8 __got
 
 == 0x116c _swift_bridgeObjectRelease
 -- decompile
+-- references
+0x41f0 __got
 
 == 0x1178 _swift_bridgeObjectRetain
 -- decompile
+-- references
+0x41f8 __got
 
 == 0x1184 _swift_deallocClassInstance
 -- decompile
+-- references
+0x4200 __got
 
 == 0x1190 _swift_endAccess
 -- decompile
+-- references
+0x4208 __got
 
 == 0x119c _swift_getTypeByMangledNameInContext2
 -- decompile
+-- references
+0x4210 __got

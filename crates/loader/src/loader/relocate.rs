@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::ArmMode;
 use super::image_reads::{field, unsigned};
+use object::read::coff::{CoffFile, CoffHeader, Symbol as _};
 use object::read::{
     File as ObjFile, Object, ObjectSection, ObjectSegment, ObjectSymbol, ObjectSymbolTable,
 };
 use object::{
     RelocationFlags, RelocationKind, RelocationTarget, SectionIndex, SectionKind, SymbolIndex,
+    SymbolSection,
 };
 
 /// The ELF type of `relocation`, or for a Mach-O or COFF `AArch64` relocation of
@@ -28,8 +30,12 @@ pub(super) fn elf_type(
                 object::macho::X86_64_RELOC_GOT => Some(object::elf::R_X86_64_GOTPCREL),
                 _ => None,
             },
+            object::Architecture::Arm => macho_arm_type(r_type),
             _ => None,
         },
+        RelocationFlags::Coff { typ } if architecture == object::Architecture::Arm => {
+            coff_arm_type(typ)
+        }
         RelocationFlags::Coff { typ } if architecture == object::Architecture::Aarch64 => {
             coff_aarch64_type(typ, instruction)
         }
@@ -96,6 +102,24 @@ fn coff_aarch64_type(
     })
 }
 
+/// The ELF type of a Mach-O ARM branch, whose symbol alone tells the mode of the code there.
+fn macho_arm_type(r_type: object::macho::RelocationType) -> Option<object::elf::RelocationType> {
+    match r_type {
+        object::macho::ARM_RELOC_BR24 => Some(object::elf::R_ARM_CALL),
+        object::macho::ARM_THUMB_RELOC_BR22 => Some(object::elf::R_ARM_THM_PC22),
+        _ => None,
+    }
+}
+
+fn coff_arm_type(r_type: object::pe::RelocationType) -> Option<object::elf::RelocationType> {
+    match r_type {
+        object::pe::IMAGE_REL_ARM_BRANCH20T => Some(object::elf::R_ARM_THM_JUMP19),
+        object::pe::IMAGE_REL_ARM_BRANCH24T => Some(object::elf::R_ARM_THM_JUMP24),
+        object::pe::IMAGE_REL_ARM_BLX23T => Some(object::elf::R_ARM_THM_PC22),
+        _ => None,
+    }
+}
+
 /// The type of a page offset in `word`: an add (immediate), or a load or store
 /// with an unsigned offset, whose size is in bits 31:30, a vector's 128 bits
 /// also in bit 23.
@@ -150,8 +174,69 @@ pub(super) fn indirect<'data>(symbol: &impl ObjectSymbol<'data>) -> bool {
 
 /// Whether only loading the program tells where what `symbol` names is: in another module,
 /// or where the resolver of an indirect function says.
-pub(super) fn placed_at_load<'data>(symbol: &impl ObjectSymbol<'data>) -> bool {
-    symbol.is_undefined() || indirect(symbol)
+pub(super) fn placed_at_load<'data>(
+    file: &ObjFile<'data>,
+    symbol: &impl ObjectSymbol<'data>,
+) -> bool {
+    undefined(file, symbol) || indirect(symbol)
+}
+
+/// Whether `file` leaves what `symbol` names to another module. The default of a weak
+/// external that may be missing from the program is the absolute address zero.
+pub(super) fn undefined<'data>(file: &ObjFile<'data>, symbol: &impl ObjectSymbol<'data>) -> bool {
+    match weak_default(file, symbol) {
+        Some(default) => !matches!(
+            default.section(),
+            SymbolSection::Section(_) | SymbolSection::Common
+        ),
+        None => symbol.is_undefined(),
+    }
+}
+
+/// The symbol that the COFF weak external `symbol` stands for where no other module defines
+/// its name: the one its auxiliary record gives, which may be a weak external again.
+pub(super) fn weak_default<'data, 'file>(
+    file: &'file ObjFile<'data>,
+    symbol: &impl ObjectSymbol<'data>,
+) -> Option<object::Symbol<'data, 'file>> {
+    fn default<'data, Coff: CoffHeader>(
+        file: &CoffFile<'data, &'data [u8], Coff>,
+        index: SymbolIndex,
+    ) -> Option<SymbolIndex> {
+        let symbols = file.coff_symbol_table();
+        let external = symbols.symbol(index).ok()?.has_aux_weak_external();
+        let record = external.then(|| symbols.aux_weak_external(index))?;
+        Some(record.ok()?.default_symbol())
+    }
+    if !matches!(file, ObjFile::Coff(_) | ObjFile::CoffBig(_)) || !symbol.is_weak() {
+        return None;
+    }
+    let mut index = symbol.index();
+    // Records that name one another in a circle define nothing.
+    for _ in 0..16 {
+        let next = match file {
+            ObjFile::Coff(file) => default(file, index),
+            ObjFile::CoffBig(file) => default(file, index),
+            _ => None,
+        };
+        let Some(next) = next else {
+            break;
+        };
+        index = next;
+    }
+    file.symbol_by_index(index).ok()
+}
+
+/// Whether `symbol` is of a function `file` defines. Of a COFF weak external and its
+/// default, a compiler gives only one the type of a function.
+pub(super) fn defines_function<'data>(
+    file: &ObjFile<'data>,
+    symbol: &impl ObjectSymbol<'data>,
+) -> bool {
+    let text = |kind| kind == object::SymbolKind::Text;
+    !undefined(file, symbol)
+        && (text(symbol.kind())
+            || weak_default(file, symbol).is_some_and(|default| text(default.kind())))
 }
 
 /// Marks the code at a function's start that sets up the TOC pointer.
@@ -195,7 +280,7 @@ fn asks_nothing(architecture: object::Architecture, relocation: &object::Relocat
 }
 
 /// What a message says of a relocation that was not applied.
-fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
+pub(super) fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
     let r_type = match relocation.flags() {
         RelocationFlags::Elf { r_type } => r_type.0,
         RelocationFlags::MachO { r_type, .. } => u32::from(r_type.0),
@@ -209,6 +294,10 @@ fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
             .and_then(|symbol| Some(symbol.name().ok()?.to_owned())),
         _ => None,
     };
+    description(r_type, name.as_deref())
+}
+
+fn description(r_type: u32, name: Option<&str>) -> String {
     match name.filter(|name| !name.is_empty()) {
         Some(name) => format!("type {r_type} against {name}"),
         None => format!("type {r_type}"),
@@ -216,25 +305,60 @@ fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
 }
 
 /// Whether `relocation` is of a distance from the field it patches.
-pub(super) fn from_place(relocation: &object::Relocation) -> bool {
+pub(super) fn from_place(
+    architecture: object::Architecture,
+    relocation: &object::Relocation,
+) -> bool {
     matches!(
         relocation.kind(),
         RelocationKind::Relative | RelocationKind::PltRelative
-    )
+    ) || architecture == object::Architecture::I386
+        && matches!(
+            relocation.flags(),
+            RelocationFlags::MachO {
+                r_type: object::macho::GENERIC_RELOC_VANILLA,
+                r_pcrel: true,
+                r_length: 2,
+            }
+        )
 }
 
-/// How far from its symbol the branch goes that the relocation at `place` in `bytes`
-/// is of: none for a type that is not of a branch.
+/// Whether an address of `symbol` has the low bit that marks Thumb code, where the symbol's
+/// value does not have it.
+pub(super) fn thumb<'data>(file: &ObjFile<'data>, symbol: &impl ObjectSymbol<'data>) -> bool {
+    if file.architecture() != object::Architecture::Arm {
+        return false;
+    }
+    match symbol.flags() {
+        object::SymbolFlags::MachO { n_desc, .. } => {
+            n_desc.intersects(object::macho::N_ARM_THUMB_DEF)
+        }
+        _ => {
+            file.format() == object::BinaryFormat::Coff
+                && weak_default(file, symbol)
+                    .map_or_else(|| symbol.section_index(), |default| default.section_index())
+                    .and_then(|index| file.section_by_index(index).ok())
+                    .is_some_and(|section| section.kind() == SectionKind::Text)
+        }
+    }
+}
+
+/// How far from its symbol the branch goes that the relocation at `place` in `bytes`, and at
+/// `pc` in memory, is of: none for a type that is not of a branch.
 pub(super) fn branch_addend(
     file: &ObjFile,
     relocation: &object::Relocation,
     bytes: &[u8],
     place: usize,
+    pc: u64,
 ) -> Option<i64> {
     use object::elf;
     let architecture = file.architecture();
     let given = relocation.addend();
     let r_type = elf_type(architecture, relocation, || None);
+    let macho32 = file.format() == object::BinaryFormat::MachO && !file.is_64();
+    // The instructions of these go where they say from an address of zero for the symbol.
+    let from = if macho32 { pc as i64 } else { 0 };
     match architecture {
         // The addend counts from the field, and the branch from the end of the field.
         object::Architecture::I386 | object::Architecture::X86_64 => {
@@ -243,7 +367,8 @@ pub(super) fn branch_addend(
             } else {
                 0
             };
-            Some(given.wrapping_add(held).wrapping_add(4))
+            let from = if macho32 { from.wrapping_add(4) } else { 0 };
+            Some(given.wrapping_add(held).wrapping_add(4).wrapping_add(from))
         }
         object::Architecture::Aarch64 => match (relocation.flags(), r_type) {
             (RelocationFlags::Coff { .. }, Some(r_type)) => {
@@ -265,7 +390,7 @@ pub(super) fn branch_addend(
             } else {
                 given
             };
-            Some(held.wrapping_add(ahead))
+            Some(held.wrapping_add(ahead).wrapping_add(from))
         }
         // The addend tells which table the code uses.
         object::Architecture::PowerPc if r_type == Some(elf::R_PPC_PLTREL24) => Some(0),
@@ -430,20 +555,24 @@ pub(super) fn allocated<'data>(section: &impl ObjectSection<'data>) -> bool {
 /// Where `symbol` is once its section is at its base: as far into the
 /// section as it is in the file.
 pub(super) fn symbol_address<'data>(
-    file: &ObjFile,
+    file: &ObjFile<'data>,
     symbol: &impl ObjectSymbol<'data>,
     bases: &FxHashMap<SectionIndex, u64>,
 ) -> u64 {
-    let Some(index) = symbol.section_index() else {
-        return symbol.address();
+    let (section, address) = match weak_default(file, symbol) {
+        Some(default) => (default.section_index(), default.address()),
+        None => (symbol.section_index(), symbol.address()),
+    };
+    let Some(index) = section else {
+        return address;
     };
     let Some(base) = bases.get(&index) else {
-        return symbol.address();
+        return address;
     };
     let start = file
         .section_by_index(index)
         .map_or(0, |section| section.address());
-    base.wrapping_add(symbol.address().wrapping_sub(start))
+    base.wrapping_add(address.wrapping_sub(start))
 }
 
 /// The symbols an object refers to and leaves to another module, other than
@@ -503,7 +632,7 @@ pub(super) fn externals(
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            if !placed_at_load(&symbol)
+            if !placed_at_load(file, &symbol)
                 || symbol
                     .name()
                     .is_ok_and(|name| name.is_empty() || linker_defined(name))
@@ -577,7 +706,7 @@ fn riscv_high_parts(
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
-            let address = if placed_at_load(&symbol) {
+            let address = if placed_at_load(file, &symbol) {
                 let Some(place) = externals.places.get(&index) else {
                     continue;
                 };
@@ -641,6 +770,10 @@ pub(super) fn apply(
         let Some((file_offset, _)) = section.file_range() else {
             continue;
         };
+        let at = (base, file_offset);
+        if macho32::apply(file, &section, at, bases, externals, bytes, &mut out) {
+            continue;
+        }
         for (offset, relocation) in section.relocations() {
             if asks_nothing(file.architecture(), &relocation) {
                 continue;
@@ -677,9 +810,10 @@ pub(super) fn apply(
                 }
                 let target = match relocation.target() {
                     RelocationTarget::Symbol(index) => match file.symbol_by_index(index) {
-                        Ok(symbol) if !placed_at_load(&symbol) => {
+                        Ok(symbol) if !placed_at_load(file, &symbol) => {
                             symbol_address(file, &symbol, bases)
                                 .wrapping_add(local_entry(&symbol, &relocation))
+                                | u64::from(thumb(file, &symbol))
                         }
                         Ok(symbol)
                             if symbol.name() == Ok(".TOC.")
@@ -720,7 +854,7 @@ pub(super) fn apply(
                 let target = match relocation.subtractor() {
                     None => target,
                     Some(index) => match file.symbol_by_index(index) {
-                        Ok(symbol) if !placed_at_load(&symbol) => {
+                        Ok(symbol) if !placed_at_load(file, &symbol) => {
                             target.wrapping_sub(symbol_address(file, &symbol, bases))
                         }
                         _ => break 'applied false,
@@ -743,6 +877,17 @@ pub(super) fn apply(
                         put(high_parts.get(&value).copied().unwrap_or(value));
                     }
                     break 'applied applied;
+                }
+                if let RelocationFlags::Coff {
+                    typ: object::pe::IMAGE_REL_ARM_MOV32T,
+                } = relocation.flags()
+                    && file.architecture() == object::Architecture::Arm
+                {
+                    let value = patch_move_pair(bytes.to_mut(), place, target);
+                    if let Some(value) = value {
+                        put(value);
+                    }
+                    break 'applied value.is_some();
                 }
                 if file.architecture() == object::Architecture::Arm
                     && arm_words
@@ -882,9 +1027,21 @@ pub(super) const R_MIPS_PC19_S2: object::elf::RelocationType = object::elf::Relo
 pub(super) const R_MIPS_PCHI16: object::elf::RelocationType = object::elf::RelocationType(64);
 pub(super) const R_MIPS_PCLO16: object::elf::RelocationType = object::elf::RelocationType(65);
 
-/// The field width and scale of a release 6 PC-relative relocation.
+/// Whether a relocation is of a branch or call that counts from the instruction after it.
+pub(super) fn mips_branch(r_type: object::elf::RelocationType) -> bool {
+    matches!(
+        r_type,
+        object::elf::R_MIPS_PC16 | R_MIPS_PC21_S2 | R_MIPS_PC26_S2
+    )
+}
+
+/// The addend of a branch to its symbol itself.
+pub(super) const MIPS_BRANCH_ADDEND: i64 = -4;
+
+/// The field width and scale of a PC-relative relocation.
 pub(super) fn pc_relative(r_type: object::elf::RelocationType) -> Option<(u32, u32)> {
     match r_type {
+        object::elf::R_MIPS_PC16 => Some((16, 2)),
         R_MIPS_PC21_S2 => Some((21, 2)),
         R_MIPS_PC26_S2 => Some((26, 2)),
         R_MIPS_PC18_S3 => Some((18, 3)),
@@ -1001,7 +1158,7 @@ pub(super) fn apply_mips(
 ) -> Option<MipsTable> {
     use object::elf::{
         R_MIPS_26, R_MIPS_CALL16, R_MIPS_GOT16, R_MIPS_GPREL16, R_MIPS_GPREL32, R_MIPS_HI16,
-        R_MIPS_LO16, R_MIPS_PC16,
+        R_MIPS_LO16,
     };
     if file.architecture() == object::Architecture::Mips64 && !bases.is_empty() {
         return mips64::apply(file, bases, externals, addresses, unresolved, bytes);
@@ -1054,7 +1211,8 @@ pub(super) fn apply_mips(
             };
             let pc = base.wrapping_add(offset);
             let displaced = symbol.name() == Ok("_gp_disp");
-            let defined = (!placed_at_load(&symbol)).then(|| symbol_address(file, &symbol, bases));
+            let defined =
+                (!placed_at_load(file, &symbol)).then(|| symbol_address(file, &symbol, bases));
             // What the instruction holds the address of itself, rather than
             // through the table, may be another module's.
             let placed = defined.or_else(|| externals.places.get(&index).copied());
@@ -1137,15 +1295,12 @@ pub(super) fn apply_mips(
                     let shift = 32 - bits;
                     let addend = i64::from(((word << shift) as i32) >> shift) << scale;
                     // A load reads what is placed; a branch reaches code.
-                    let target = if scale == 3 || r_type == R_MIPS_PC19_S2 {
-                        placed
-                    } else {
-                        defined
-                    };
+                    let branch = mips_branch(r_type);
+                    let target = if branch { defined } else { placed };
                     if let Some(target) = target {
                         let value = target.wrapping_add_signed(addend);
                         write(bytes.to_mut(), place, with_pc_offset(word, form, pc, value));
-                    } else if r_type == R_MIPS_PC26_S2 && symbol.name().is_ok() {
+                    } else if branch && addend == MIPS_BRANCH_ADDEND && symbol.name().is_ok() {
                         outside_calls.push((pc, entries.symbol(&symbol, None)));
                     } else {
                         continue;
@@ -1161,14 +1316,6 @@ pub(super) fn apply_mips(
                         // module defines: an entry stands for it.
                         outside_calls.push((pc, entries.symbol(&symbol, None)));
                     }
-                }
-                R_MIPS_PC16 => {
-                    let Some(target) = defined else {
-                        continue;
-                    };
-                    let addend = i64::from(word as u16 as i16) << 2;
-                    let value = target.wrapping_add_signed(addend).wrapping_sub(pc);
-                    write(bytes.to_mut(), place, with_low(word, (value >> 2) as u32));
                 }
                 R_MIPS_GPREL16 => {
                     let Some(target) = placed else {
@@ -1328,7 +1475,7 @@ pub(super) fn apply_dynamic(file: &ObjFile, bytes: &mut Cow<'_, [u8]>) -> BTreeS
             _ if kind == Pointer::Relative => addend,
             RelocationTarget::Symbol(index) => {
                 let symbol = symbols.as_ref()?.symbol_by_index(index).ok()?;
-                if placed_at_load(&symbol) || symbol.address() == 0 {
+                if placed_at_load(file, &symbol) || symbol.address() == 0 {
                     return None;
                 }
                 symbol.address().wrapping_add(addend)
@@ -1794,6 +1941,16 @@ fn with_half(word: u32, thumb: bool, half: u32) -> u32 {
     }
 }
 
+/// Adds `symbol` to the address a Thumb MOVW and the MOVT after it hold.
+fn patch_move_pair(bytes: &mut [u8], place: usize, symbol: u64) -> Option<u64> {
+    let next = place.checked_add(4)?;
+    let (low, high) = (read_u32(bytes, place)?, read_u32(bytes, next)?);
+    let value = (half_of(high, true) << 16 | half_of(low, true)).wrapping_add(symbol as u32);
+    write_u32(bytes, place, with_half(low, true, value & 0xffff));
+    write_u32(bytes, next, with_half(high, true, value >> 16));
+    Some(value.into())
+}
+
 fn turned(value: u32, big: bool) -> u32 {
     if big { value.swap_bytes() } else { value }
 }
@@ -1986,6 +2143,7 @@ fn write_u64(bytes: &mut [u8], place: usize, value: u64) {
 }
 
 pub(super) mod got;
+mod macho32;
 mod mips64;
 
 #[cfg(test)]

@@ -24,7 +24,6 @@ static inline int32_t vlk_int32_from_double_or_min(double x) {
 double sub_180001000(double *a0, int32_t a1) {
     int64_t i;
 
-    double v1 = 0.0;
     double v2 = 0.0;
     if (a1 > 0) {
         uint32_t v3 = a1;
@@ -33,15 +32,8 @@ double sub_180001000(double *a0, int32_t a1) {
             v3 &= 0x7ffffff8;
             i = 0;
             do {
-                v2 = v2 + a0[i];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 1)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 2)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 3)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 4)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 5)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 6)];
-                v2 = v2 + a0[(int64_t)((uint64_t)i + 7)];
-                i = (uint64_t)i + 8;
+                v2 = v2 + a0[i] + a0[(int64_t)((uint64_t)i + 1)] + a0[(int64_t)((uint64_t)i + 2)] + a0[(int64_t)((uint64_t)i + 3)] + a0[(int64_t)((uint64_t)i + 4)] + a0[(int64_t)((uint64_t)i + 5)] + a0[(int64_t)((uint64_t)i + 6)] + a0[(int64_t)((uint64_t)i + 7)];
+                i += 8ULL;
             } while (v3 != i);
             if (v4 == 0) {
                 if (a1 <= 0) {
@@ -52,17 +44,17 @@ double sub_180001000(double *a0, int32_t a1) {
         } else {
             i = 0;
         }
-        double *v14 = a0 + i;
+        double *v7 = a0 + i;
         int64_t i_2 = 0;
         do {
-            v2 = v2 + v14[i_2];
-            i_2 = (uint64_t)i_2 + 1;
+            v2 = v2 + v7[i_2];
+            i_2 += 1ULL;
         } while (v4 != i_2);
     }
-    if (a1 > 0) {
-        v1 = v2 / a1;
+    if (a1 <= 0) {
+        return 0.0;
     }
-    return v1;
+    return v2 / a1;
 }
 
 == 0x1800010b0 -

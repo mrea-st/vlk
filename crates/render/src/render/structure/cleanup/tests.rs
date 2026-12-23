@@ -376,7 +376,7 @@ fn switch(arms: Vec<(Vec<i64>, Vec<Node>)>) -> Node {
 fn a_test_for_one_more_value_becomes_a_case() {
     let mut nodes = vec![
         Node::If {
-            width: vlk_ir::ir::semantics::comparison_width(
+            width: vlk_ir::ir::testing::comparison_width(
                 &Expr::bin(
                     vlk_ir::ir::BinOp::And,
                     Expr::reg(0, 64),
@@ -1131,7 +1131,7 @@ fn inverted_loop(guard: Expr, limit: Expr, between: Vec<Node>) -> Vec<Node> {
         ))
     };
     let mut nodes = vec![Node::If {
-        width: vlk_ir::ir::semantics::comparison_width(&guard, &Expr::number(1)),
+        width: vlk_ir::ir::testing::comparison_width(&guard, &Expr::number(1)),
         cond: Cond::Lt,
         lhs: guard,
         rhs: Expr::number(1),
@@ -1143,7 +1143,7 @@ fn inverted_loop(guard: Expr, limit: Expr, between: Vec<Node>) -> Vec<Node> {
     nodes.extend([
         counter(Expr::number(0)),
         Node::DoWhile {
-            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(1, 64), &limit),
+            width: vlk_ir::ir::testing::comparison_width(&Expr::reg(1, 64), &limit),
             cond: Cond::Ne,
             lhs: Expr::reg(1, 64),
             rhs: limit,
@@ -1234,7 +1234,7 @@ fn a_guard_that_may_no_longer_hold_keeps_the_loop() {
 #[test]
 fn a_branch_with_nothing_on_either_side_goes_unless_its_test_does_something() {
     let branch = |lhs: Expr, then| Node::If {
-        width: vlk_ir::ir::semantics::comparison_width(&lhs, &Expr::number(0)),
+        width: vlk_ir::ir::testing::comparison_width(&lhs, &Expr::number(0)),
         cond: Cond::Eq,
         lhs,
         rhs: Expr::number(0),

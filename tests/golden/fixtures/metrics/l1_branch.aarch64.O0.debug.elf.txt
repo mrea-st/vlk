@@ -10,26 +10,26 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x210184 */
 int classify(int x) {
-    if (x >= 0) {
-        if (x != 0) {
-            return 1;
-        }
-        return 0;
+    if (x < 0) {
+        return -1;
     }
-    return -1;
+    if (x != 0) {
+        return 1;
+    }
+    return 0;
 }
 
 == 0x2101d0 clamp
 -- decompile
 /* vlk pseudo-C: clamp @ 0x2101d0 */
 int clamp(int x, int lo, int hi) {
-    if (x >= lo) {
-        if (x <= hi) {
-            return x;
-        }
-        return hi;
+    if (x < lo) {
+        return lo;
     }
-    return lo;
+    if (x <= hi) {
+        return x;
+    }
+    return hi;
 }
 
 == 0x210238 sign_of
@@ -37,7 +37,7 @@ int clamp(int x, int lo, int hi) {
 /* vlk pseudo-C: sign_of @ 0x210238 */
 int sign_of(int x) {
     if (x <= 0) {
-        return (x >= 0 ? 0 : 0xffffffff);
+        return (x >= 0 ? 0 : -1);
     }
     return 1;
 }

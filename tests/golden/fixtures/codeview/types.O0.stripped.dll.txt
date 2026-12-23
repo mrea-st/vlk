@@ -1,0 +1,32 @@
+# codeview/types.O0.stripped.dll: pe x86_64 no entry, 2 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x180001000 64 use dynamic
+0x180001040 11 level_of dynamic
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t g_180003000; /* address: 0x180003000 */
+extern uint32_t g_180003008; /* address: 0x180003008 */
+extern uint32_t g_18000302c; /* address: 0x18000302c */
+/* end vlk prelude */
+
+== 0x180001000 use
+-- decompile
+/* vlk pseudo-C: use @ 0x180001000 */
+/* ref: 0x180003000 .data */
+/* ref: 0x180003008 .data */
+/* ref: 0x18000302c .data */
+int32_t use(uint32_t *a0, uint32_t a1) {
+    ++g_180003008;
+    return a0[1] + a1 + g_180003000 + g_180003008 + g_18000302c;
+}
+-- references
+0x180003000 .data
+0x180003008 .data
+0x18000302c .data
+
+== 0x180001040 level_of
+-- decompile
+/* vlk pseudo-C: level_of @ 0x180001040 */
+int32_t level_of(int32_t a0) {
+    return a0;
+}

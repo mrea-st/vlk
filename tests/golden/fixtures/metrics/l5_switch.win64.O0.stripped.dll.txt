@@ -22,22 +22,22 @@
 
 extern uint32_t g_180003000; /* address: 0x180003000 */
 
-void sub_1800010c0();
-void sub_1800010d0();
-void sub_1800010e0();
-void sub_1800010f0();
-void sub_180001100();
-void sub_180001110();
-void sub_180001120();
-void sub_180001130();
-void sub_180001140();
-void sub_180001150();
-void sub_180001160();
-void sub_180001170();
-void sub_180001180();
-void sub_180001190();
-void sub_1800011a0();
-void sub_1800011b0();
+void sub_1800010c0(void);
+void sub_1800010d0(void);
+void sub_1800010e0(void);
+void sub_1800010f0(void);
+void sub_180001100(void);
+void sub_180001110(void);
+void sub_180001120(void);
+void sub_180001130(void);
+void sub_180001140(void);
+void sub_180001150(void);
+void sub_180001160(void);
+void sub_180001170(void);
+void sub_180001180(void);
+void sub_180001190(void);
+void sub_1800011a0(void);
+void sub_1800011b0(void);
 /* end vlk prelude */
 
 == 0x180001000 -
@@ -47,61 +47,59 @@ void sub_1800011b0();
 /* ref: 0x180003000 .data */
 int32_t sub_180001000(int32_t a0) {
     uint32_t v1 = (uint32_t)a0 - 10;
-    if (v1 <= 15) {
-        switch (v1 + 10) {
-        case 10:
-            sub_1800010c0();
-            return g_180003000;
-        case 11:
-            sub_1800010d0();
-            return g_180003000;
-        case 12:
-            sub_1800010e0();
-            return g_180003000;
-        case 13:
-            sub_1800010f0();
-            return g_180003000;
-        case 14:
-            sub_180001100();
-            return g_180003000;
-        case 15:
-            sub_180001110();
-            return g_180003000;
-        case 16:
-            sub_180001120();
-            return g_180003000;
-        case 17:
-            sub_180001130();
-            return g_180003000;
-        case 18:
-            sub_180001140();
-            return g_180003000;
-        case 19:
-            sub_180001150();
-            return g_180003000;
-        case 20:
-            sub_180001160();
-            return g_180003000;
-        case 21:
-            sub_180001170();
-            return g_180003000;
-        case 22:
-            sub_180001180();
-            return g_180003000;
-        case 23:
-            sub_180001190();
-            return g_180003000;
-        case 24:
-            sub_1800011a0();
-            return g_180003000;
-        case 25:
-            sub_1800011b0();
-            return g_180003000;
-        default:
-            break;
-        }
+    switch (v1 + 10) {
+    case 10:
+        sub_1800010c0();
+        break;
+    case 11:
+        sub_1800010d0();
+        break;
+    case 12:
+        sub_1800010e0();
+        break;
+    case 13:
+        sub_1800010f0();
+        break;
+    case 14:
+        sub_180001100();
+        break;
+    case 15:
+        sub_180001110();
+        break;
+    case 16:
+        sub_180001120();
+        break;
+    case 17:
+        sub_180001130();
+        break;
+    case 18:
+        sub_180001140();
+        break;
+    case 19:
+        sub_180001150();
+        break;
+    case 20:
+        sub_180001160();
+        break;
+    case 21:
+        sub_180001170();
+        break;
+    case 22:
+        sub_180001180();
+        break;
+    case 23:
+        sub_180001190();
+        break;
+    case 24:
+        sub_1800011a0();
+        break;
+    case 25:
+        sub_1800011b0();
+        break;
+    default:
+        g_180003000 = 0;
+        break;
     }
-    g_180003000 = 0;
     return g_180003000;
 }
 -- references
@@ -123,7 +121,7 @@ void sub_1800010c0(void) {
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
 /* ref: 0x180003000 .data */
 void sub_1800010d0(void) {
-    g_180003000 ^= 18;
+    g_180003000 ^= 0x12;
 }
 -- references
 0x180003000 .data
@@ -133,7 +131,7 @@ void sub_1800010d0(void) {
 /* vlk pseudo-C: sub_1800010e0 @ 0x1800010e0 */
 /* ref: 0x180003000 .data */
 void sub_1800010e0(void) {
-    g_180003000 += -25;
+    g_180003000 -= 25;
 }
 -- references
 0x180003000 .data
@@ -143,7 +141,7 @@ void sub_1800010e0(void) {
 /* vlk pseudo-C: sub_1800010f0 @ 0x1800010f0 */
 /* ref: 0x180003000 .data */
 void sub_1800010f0(void) {
-    g_180003000 |= 32;
+    g_180003000 |= 0x20;
 }
 -- references
 0x180003000 .data
@@ -163,7 +161,7 @@ void sub_180001100(void) {
 /* vlk pseudo-C: sub_180001110 @ 0x180001110 */
 /* ref: 0x180003000 .data */
 void sub_180001110(void) {
-    g_180003000 ^= 46;
+    g_180003000 ^= 0x2e;
 }
 -- references
 0x180003000 .data
@@ -173,7 +171,7 @@ void sub_180001110(void) {
 /* vlk pseudo-C: sub_180001120 @ 0x180001120 */
 /* ref: 0x180003000 .data */
 void sub_180001120(void) {
-    g_180003000 += -53;
+    g_180003000 -= 53;
 }
 -- references
 0x180003000 .data
@@ -183,7 +181,7 @@ void sub_180001120(void) {
 /* vlk pseudo-C: sub_180001130 @ 0x180001130 */
 /* ref: 0x180003000 .data */
 void sub_180001130(void) {
-    g_180003000 |= 60;
+    g_180003000 |= 0x3c;
 }
 -- references
 0x180003000 .data
@@ -203,7 +201,7 @@ void sub_180001140(void) {
 /* vlk pseudo-C: sub_180001150 @ 0x180001150 */
 /* ref: 0x180003000 .data */
 void sub_180001150(void) {
-    g_180003000 ^= 74;
+    g_180003000 ^= 0x4a;
 }
 -- references
 0x180003000 .data
@@ -213,7 +211,7 @@ void sub_180001150(void) {
 /* vlk pseudo-C: sub_180001160 @ 0x180001160 */
 /* ref: 0x180003000 .data */
 void sub_180001160(void) {
-    g_180003000 += -81;
+    g_180003000 -= 81;
 }
 -- references
 0x180003000 .data
@@ -223,7 +221,7 @@ void sub_180001160(void) {
 /* vlk pseudo-C: sub_180001170 @ 0x180001170 */
 /* ref: 0x180003000 .data */
 void sub_180001170(void) {
-    g_180003000 |= 88;
+    g_180003000 |= 0x58;
 }
 -- references
 0x180003000 .data
@@ -243,7 +241,7 @@ void sub_180001180(void) {
 /* vlk pseudo-C: sub_180001190 @ 0x180001190 */
 /* ref: 0x180003000 .data */
 void sub_180001190(void) {
-    g_180003000 ^= 102;
+    g_180003000 ^= 0x66;
 }
 -- references
 0x180003000 .data
@@ -253,7 +251,7 @@ void sub_180001190(void) {
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
 /* ref: 0x180003000 .data */
 void sub_1800011a0(void) {
-    g_180003000 += -109;
+    g_180003000 -= 109;
 }
 -- references
 0x180003000 .data
@@ -263,7 +261,7 @@ void sub_1800011a0(void) {
 /* vlk pseudo-C: sub_1800011b0 @ 0x1800011b0 */
 /* ref: 0x180003000 .data */
 void sub_1800011b0(void) {
-    g_180003000 |= 116;
+    g_180003000 |= 0x74;
 }
 -- references
 0x180003000 .data
@@ -272,13 +270,13 @@ void sub_1800011b0(void) {
 -- decompile
 /* vlk pseudo-C: sub_1800011c0 @ 0x1800011c0 */
 int32_t sub_1800011c0(int32_t a0) {
-    if ((uint32_t)a0 - 1 == 0) {
+    if (a0 == 1) {
         return 100;
     }
-    if ((uint32_t)a0 - 50 == 0) {
+    if (a0 == 50) {
         return 7;
     }
-    if ((uint32_t)a0 - 300 == 0) {
+    if (a0 == 300) {
         return 300;
     }
     return -1;

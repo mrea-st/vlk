@@ -416,7 +416,7 @@ fn pointer_stack_loop_values_do_not_receive_counter_names() {
         },
     };
     let looped = Node::While {
-        width: vlk_ir::ir::semantics::comparison_width(&load(), &Expr::number(10)),
+        width: vlk_ir::ir::testing::comparison_width(&load(), &Expr::number(10)),
         prefix: Vec::new(),
         cond: vlk_ir::ir::Cond::Cc,
         lhs: load(),

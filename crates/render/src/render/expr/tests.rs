@@ -171,7 +171,7 @@ fn shift_update_uses_a_decimal_count() {
             Stmt::store(slot.clone(), Expr::reg(7, 64), 8),
             Stmt::store(
                 slot,
-                Expr::bin(BinOp::Sar, load.clone(), Expr::number(3)),
+                Expr::inferred(BinOp::Sar, load.clone(), Expr::number(3)),
                 8,
             ),
             Stmt::ret(load),
@@ -769,7 +769,7 @@ fn assert_spelled(rows: impl IntoIterator<Item = Spelled>) {
 /// only where the bits it removes are read.
 #[test]
 fn shifts_spell_their_counts_operands_and_masks() {
-    let shift = |op, value, count| Expr::bin(op, value, count);
+    let shift = |op, value, count| Expr::inferred(op, value, count);
     let mut rows = Vec::new();
     for op in [BinOp::Shl, BinOp::Shr] {
         rows.extend([

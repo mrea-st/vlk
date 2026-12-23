@@ -24,9 +24,9 @@ struct tagSTATSTG;
 struct tagVARIANT;
 union _LARGE_INTEGER;
 union _ULARGE_INTEGER;
-struct IDispatch { __attribute__((aligned(8))) struct IDispatchVtbl *lpVtbl; };
+struct IDispatch { struct IDispatchVtbl *lpVtbl; };
 struct IDispatchVtbl {
-    __attribute__((aligned(8))) int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IDispatch *, const struct _GUID *, void **);
+    int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IDispatch *, const struct _GUID *, void **);
     uint32_t __attribute__((ms_abi)) (*AddRef)(struct IDispatch *);
     uint32_t __attribute__((ms_abi)) (*Release)(struct IDispatch *);
     int32_t __attribute__((ms_abi)) (*GetTypeInfoCount)(struct IDispatch *, unsigned int *);
@@ -34,9 +34,9 @@ struct IDispatchVtbl {
     int32_t __attribute__((ms_abi)) (*GetIDsOfNames)(struct IDispatch *, const struct _GUID *, unsigned short **, unsigned int, uint32_t, int32_t *);
     int32_t __attribute__((ms_abi)) (*Invoke)(struct IDispatch *, int32_t, const struct _GUID *, uint32_t, unsigned short, struct tagDISPPARAMS *, struct tagVARIANT *, struct tagEXCEPINFO *, unsigned int *);
 };
-struct IStream { __attribute__((aligned(8))) struct IStreamVtbl *lpVtbl; };
+struct IStream { struct IStreamVtbl *lpVtbl; };
 struct IStreamVtbl {
-    __attribute__((aligned(8))) int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IStream *, const struct _GUID *, void **);
+    int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IStream *, const struct _GUID *, void **);
     uint32_t __attribute__((ms_abi)) (*AddRef)(struct IStream *);
     uint32_t __attribute__((ms_abi)) (*Release)(struct IStream *);
     int32_t __attribute__((ms_abi)) (*Read)(struct IStream *, void *, uint32_t, uint32_t *);
@@ -51,25 +51,20 @@ struct IStreamVtbl {
     int32_t __attribute__((ms_abi)) (*Stat)(struct IStream *, struct tagSTATSTG *, uint32_t);
     int32_t __attribute__((ms_abi)) (*Clone)(struct IStream *, struct IStream **);
 };
-struct IUnknown { __attribute__((aligned(8))) struct IUnknownVtbl *lpVtbl; };
+struct IUnknown { struct IUnknownVtbl *lpVtbl; };
 struct IUnknownVtbl {
-    __attribute__((aligned(8))) int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IUnknown *, const struct _GUID *, void **);
+    int32_t __attribute__((ms_abi)) (*QueryInterface)(struct IUnknown *, const struct _GUID *, void **);
     uint32_t __attribute__((ms_abi)) (*AddRef)(struct IUnknown *);
     uint32_t __attribute__((ms_abi)) (*Release)(struct IUnknown *);
 };
-struct _GUID {
-    __attribute__((aligned(4))) uint32_t Data1;
-    unsigned short Data2;
-    unsigned short Data3;
-    uint8_t gap_0x8[0x8];
-};
+struct _GUID { uint32_t Data1; unsigned short Data2; unsigned short Data3; uint8_t gap_0x8[0x8]; };
 
 extern const uint8_t CLSID_FileOpenDialog[]; /* address: 0x36ed921d0 */
 extern const uint8_t IID_IStream[]; /* address: 0x36ed94940 */
 extern const uint8_t IID_IUnknown[]; /* address: 0x36ed94b30 */
 extern uint8_t bytes_0; /* address: 0x36ed92000 */
 
-struct IStream; int32_t (CreateStreamOnHGlobal)(void *, int, struct IStream **);
+int32_t (CreateStreamOnHGlobal)(void *, int, struct IStream **);
 /* end vlk prelude */
 
 == 0x36ed91000 com_add_ref
@@ -103,7 +98,7 @@ int32_t com_read(struct IStream *stream, void *buffer, uint32_t size, uint32_t *
 == 0x36ed9103b com_write
 -- decompile
 /* vlk pseudo-C: com_write @ 0x36ed9103b */
-int32_t com_write(struct IStream *stream, void *buffer, uint32_t size, uint32_t *written) {
+int32_t com_write(struct IStream *stream, const void *buffer, uint32_t size, uint32_t *written) {
     return stream->lpVtbl->Write(stream, buffer, size, written);
 }
 
@@ -119,7 +114,7 @@ int32_t com_type_info_count(struct IDispatch *object, unsigned int *count) {
 /* vlk pseudo-C: com_create_stream @ 0x36ed91059 */
 /* ref: 0x36ed99038 .idata */
 int32_t com_create_stream(struct IStream **stream) {
-    return CreateStreamOnHGlobal(0x0, 1, stream);
+    return CreateStreamOnHGlobal(0, 1, stream);
 }
 -- references
 0x36ed99038 .idata
@@ -158,8 +153,8 @@ struct _GUID *com_file_dialog_class(void) {
 -- decompile
 /* vlk pseudo-C: com_unknown_bytes @ 0x36ed91098 */
 /* ref: 0x36ed92000 .rdata */
-unsigned char *com_unknown_bytes(void) {
-    return (unsigned char *)(&bytes_0);
+const unsigned char *com_unknown_bytes(void) {
+    return &bytes_0;
 }
 -- references
 0x36ed92000 .rdata

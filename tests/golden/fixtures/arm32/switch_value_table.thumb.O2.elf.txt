@@ -2,6 +2,8 @@
 0x200ec 20 dispatch symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+extern uint8_t _Lswitch_table_dispatch[]; /* address: 0x100e4 */
 /* end vlk prelude */
 
 == 0x200ec dispatch
@@ -12,7 +14,7 @@ int dispatch(int x) {
     uint32_t v1 = (uint32_t)x - 10;
     int32_t result = (v1 > 4 ? 0 : v1);
     if (v1 <= 4) {
-        result = *(uint8_t *)(uintptr_t)(0x100e4 + (uint32_t)result);
+        result = _Lswitch_table_dispatch[result];
     }
     return result;
 }

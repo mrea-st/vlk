@@ -1,0 +1,106 @@
+# i386/switch_jumptable.O2.elf: elf i386 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401130 535 d7 symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern volatile int g; /* address: 0x402354 */
+/* end vlk prelude */
+
+== 0x401130 d7
+-- decompile
+/* vlk pseudo-C: d7 @ 0x401130 */
+/* ref: 0x4000d4 .rodata */
+/* ref: 0x402354 .bss */
+int d7(int x) {
+    uint32_t v2;
+
+    if ((uint32_t)x > 9) {
+        v2 = 0xffffffff;
+    } else {
+        switch ((uint32_t)x) {
+        case 0:
+            v2 = g;
+            break;
+        case 1:
+            g = g;
+            v2 = (uint32_t)g + 1;
+            break;
+        case 2:
+            g = g;
+            g += 1U;
+            v2 = (uint32_t)g + 2;
+            break;
+        case 3:
+            g = g;
+            g += 1U;
+            g += 2U;
+            v2 = (uint32_t)g + 3;
+            break;
+        case 4:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            v2 = (uint32_t)g + 4;
+            break;
+        case 5:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            g += 4U;
+            v2 = (uint32_t)g + 5;
+            break;
+        case 6:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            g += 4U;
+            g += 5U;
+            v2 = (uint32_t)g + 6;
+            break;
+        case 7:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            g += 4U;
+            g += 5U;
+            g += 6U;
+            v2 = (uint32_t)g + 7;
+            break;
+        case 8:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            g += 4U;
+            g += 5U;
+            g += 6U;
+            g += 7U;
+            v2 = (uint32_t)g + 8;
+            break;
+        case 9:
+            g = g;
+            g += 1U;
+            g += 2U;
+            g += 3U;
+            g += 4U;
+            g += 5U;
+            g += 6U;
+            g += 7U;
+            g += 8U;
+            v2 = (uint32_t)g + 9;
+            break;
+        default:
+            v2 = 0xffffffff;
+            break;
+        }
+    }
+    g = v2;
+    return g;
+}
+-- references
+0x4000d4 .rodata
+0x402354 .bss

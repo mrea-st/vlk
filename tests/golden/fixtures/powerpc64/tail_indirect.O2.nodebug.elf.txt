@@ -15,6 +15,6 @@ int64_t via_ptr(void *a0, int32_t a1) {
 == 0x10010260 after_ptr
 -- decompile
 /* vlk pseudo-C: after_ptr @ 0x10010260 */
-int32_t after_ptr(uint32_t a0) {
-    return a0 + 5;
+int32_t after_ptr(int32_t a0) {
+    return (uint32_t)a0 + 5;
 }

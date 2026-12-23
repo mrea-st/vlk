@@ -54,7 +54,8 @@ int32_t truncate_to_int(double a0) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x20270 */
 double widen(float a0) {
-    return a0 + (double)a0;
+    double v1 = a0;
+    return v1 + v1;
 }
 
 == 0x20280 compare_doubles

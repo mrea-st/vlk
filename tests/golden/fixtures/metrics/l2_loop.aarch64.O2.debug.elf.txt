@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x220298 */
+extern volatile int sink; /* address: 0x220298 */
 /* end vlk prelude */
 
 == 0x2101c4 sum_while
@@ -19,11 +19,11 @@ int sum_while(int n) {
     }
     uint32_t v1 = 0;
     int32_t v2 = 0;
-    do {
-        v2 = v1 + v2;
+    while (n != v1) {
+        v2 += v1;
         ++v1;
         sink = v2;
-    } while (n != v1);
+    }
     return v2;
 }
 -- references
@@ -54,9 +54,9 @@ int sum_skip_odd(int n) {
         return 0;
     }
     int32_t v2 = 0;
-    for (int32_t i = 0; i < n; i = (uint32_t)i + 1) {
+    for (int32_t i = 0; i < n; i++) {
         if ((i & 0x1) != 0) {
-            v2 = (uint32_t)v2 + i;
+            v2 += (uint32_t)i;
             sink = v2;
         }
     }
@@ -68,15 +68,14 @@ int sum_skip_odd(int n) {
 == 0x210264 find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x210264 */
-int find_first(int *p, int n, int v) {
-    if (n >= 1) {
-        uint64_t i = 0;
-        do {
-            if (p[i] == v) {
-                return i;
-            }
-            ++i;
-        } while ((uint32_t)n != i);
+int find_first(const int *p, int n, int v) {
+    if (n < 1) {
+        return -1;
+    }
+    for (uint64_t i = 0; (uint32_t)n != i; i++) {
+        if (p[i] == v) {
+            return i;
+        }
     }
     return -1;
 }

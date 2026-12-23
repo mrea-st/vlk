@@ -30,19 +30,20 @@ extern uint8_t g_4028; /* address: 0x4028 */
 int (__fprintf_chk)(FILE *, int, const char *, ...);
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
 int (__snprintf_chk)(char *, size_t, int, size_t, const char *, ...);
-int main(int, char **, char **);
-int32_t sub_11d0();
-int32_t sub_1200();
-int32_t sub_1290();
+int main(int argc, char **argv);
+int32_t sub_1290(struct S1 *a0, int a1, int a2);
+int64_t sub_11d0(void);
+int64_t sub_1200(void);
 uint64_t __gmon_start__();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
-void (__stack_chk_fail)(void);
+_Noreturn void (__stack_chk_fail)(void);
 /* end vlk prelude */
 
 == 0x1000 -
 -- decompile
 /* vlk pseudo-C: sub_1000 @ 0x1000 */
+/* ref: 0x3fe8 .got */
 int64_t sub_1000(void) {
     int64_t v1 = __gmon_start___3fe8;
     if (v1 != 0) {
@@ -50,24 +51,38 @@ int64_t sub_1000(void) {
     }
     return v1;
 }
+-- references
+0x3fe8 .got
 
 == 0x1080 __cxa_finalize
 -- decompile
+-- references
+0x3ff8 .got
 
 == 0x1090 __snprintf_chk
 -- decompile
+-- references
+0x3fb0 .got
 
 == 0x10a0 abort
 -- decompile
+-- references
+0x3fb8 .got
 
 == 0x10b0 __stack_chk_fail
 -- decompile
+-- references
+0x3fc0 .got
 
 == 0x10c0 fputs
 -- decompile
+-- references
+0x3fc8 .got
 
 == 0x10d0 __fprintf_chk
 -- decompile
+-- references
+0x3fd0 .got
 
 == 0x1120 main
 -- decompile
@@ -81,41 +96,46 @@ int main(int argc, char **argv) {
     local_0.f_20 = 0x6f7774;
     local_0.f_18 = 0x1400000002;
     local_0.f_28 = 0;
-    return sub_1290(&local_0.f_0, 2, argc & 0xffffffff);
+    return sub_1290(&local_0.f_0, 2, argc);
 }
 
 == 0x11a0 -
 -- decompile
 /* vlk pseudo-C: sub_11a0 @ 0x11a0 */
-int32_t sub_11a0(int64_t a0, int64_t a1, void (*a2)(void)) {
+/* ref: 0x3fd8 .got */
+void sub_11a0(int64_t a0, int64_t a1, void (*a2)(void)) {
     uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v1;
-    int64_t local_0; /* [sp-8] */
-    int64_t *local_1; /* [sp-10] */
+    uint64_t v2; /* rax on entry */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; } local_0; /* [sp-8] */
 
-    int64_t v2 = *(uint64_t *)rsp;
-    local_0 = v1;
-    local_1 = &local_0;
-    /* unresolved call signature */ ((int (*)())__libc_start_main)((int (*)(int, char **, char **))main, v2, (char **)(rsp + 8), 0x0, 0x0, a2);
+    int64_t v1 = *(uint64_t *)rsp;
+    local_0.f_0 = v2;
+    __libc_start_main((int (*)(int, char **, char **))main, v1, (char **)(rsp + 8), 0, 0, a2, &local_0.f_0);
+    __builtin_trap();
 }
+-- references
+0x3fd8 .got
 
 == 0x11d0 -
 -- decompile
 /* vlk pseudo-C: sub_11d0 @ 0x11d0 */
-int32_t sub_11d0(void) {
+int64_t sub_11d0(void) {
     return 16400;
 }
 
 == 0x1200 -
 -- decompile
 /* vlk pseudo-C: sub_1200 @ 0x1200 */
-int32_t sub_1200(void) {
+int64_t sub_1200(void) {
     return 0;
 }
 
 == 0x1240 -
 -- decompile
 /* vlk pseudo-C: sub_1240 @ 0x1240 */
+/* ref: 0x3ff8 .got */
+/* ref: 0x4008 .data */
+/* ref: 0x4028 .bss */
 void sub_1240(void) {
     if (g_4028 != 0) {
         return;
@@ -126,11 +146,15 @@ void sub_1240(void) {
     sub_11d0();
     g_4028 = 1;
 }
+-- references
+0x3ff8 .got
+0x4008 .data
+0x4028 .bss
 
 == 0x1280 -
 -- decompile
 /* vlk pseudo-C: sub_1280 @ 0x1280 */
-int32_t sub_1280(void) {
+int64_t sub_1280(void) {
     return sub_1200();
 }
 
@@ -139,42 +163,43 @@ int32_t sub_1280(void) {
 /* vlk pseudo-C: sub_1290 @ 0x1290 */
 /* ref: 0x2004 "missing key %d among %d" */
 /* ref: 0x201c "  %s=%d\n" */
+/* ref: 0x4020 .bss */
 int32_t sub_1290(struct S1 *a0, int a1, int a2) {
     int64_t local_0; /* [sp-78] */
     _Alignas(16) uint8_t local_1[0x50]; /* [sp-68] */
 
+    struct S1 *v2 = a0;
     if (a1 <= 0) {
         local_0 = a1;
         __snprintf_chk((char *)(local_1), 64, 2, 64, "missing key %d among %d", a2, a1);
         fputs((const char *)(local_1), stderr);
         abort();
     }
-    char *v2 = (char *)a0;
-    struct S1 *v3 = a0;
-    uint64_t v4 = (int64_t)a1 * 24;
-    const char *v5 = (const char *)(a0 + (int64_t)v4 / 24);
+    struct S1 *v1 = v2;
+    uint64_t v3 = (int64_t)a1 * 24;
+    struct S1 *v4 = v2 + (int64_t)v3 / 24;
     do {
-        if (v3->f_0 == a2) {
-            return v3->f_4;
+        if (v2->f_0 == a2) {
+            return v2->f_4;
         }
-        ++v3;
-    } while (v3 != v5);
+        ++v2;
+    } while (v2 != v4);
     local_0 = a1;
-    uint32_t *v8 = (uint32_t *)(v2 + 0x8);
-    uint32_t *v18 = v8 + (int64_t)v4 / 4;
+    uint64_t v12 = (uintptr_t)((uint8_t *)v1 + v3 + 0x8);
     __snprintf_chk((char *)(local_1), 64, 2, 64, "missing key %d among %d", a2, a1);
     fputs((const char *)(local_1), stderr);
     do {
-        uint32_t v11 = v8[-1];
-        int64_t v19 = (uintptr_t)v8;
-        v8 += 0x6;
-        __fprintf_chk(stderr, 2, "  %s=%d\n", (const char *)v19, v11);
-    } while (v8 != v18);
+        uint32_t v8 = v1->f_4;
+        int64_t v13 = (uintptr_t)((uint8_t *)v1 + 0x8);
+        ++v1;
+        __fprintf_chk(stderr, 2, "  %s=%d\n", (const char *)v13, v8);
+    } while ((uintptr_t)((uint8_t *)v1 + 0x8) != v12);
     abort();
 }
 -- references
 0x2004 "missing key %d among %d"
 0x201c "  %s=%d\n"
+0x4020 .bss
 
 == 0x1380 -
 -- decompile

@@ -493,15 +493,15 @@ metrics/struct_arrays.x86_64.O2.stripped.elf	3
 metrics/struct_calls.aarch64.O0.debug.elf	3
 metrics/struct_calls.aarch64.O0.stripped.elf	3
 metrics/struct_calls.aarch64.O2.debug.elf	3
-metrics/struct_calls.aarch64.O2.stripped.elf	4
+metrics/struct_calls.aarch64.O2.stripped.elf	3
 metrics/struct_calls.win64.O0.debug.dll	3
 metrics/struct_calls.win64.O0.stripped.dll	3
 metrics/struct_calls.win64.O2.debug.dll	3
-metrics/struct_calls.win64.O2.stripped.dll	4
+metrics/struct_calls.win64.O2.stripped.dll	3
 metrics/struct_calls.x86_64.O0.debug.elf	3
 metrics/struct_calls.x86_64.O0.stripped.elf	3
 metrics/struct_calls.x86_64.O2.debug.elf	3
-metrics/struct_calls.x86_64.O2.stripped.elf	4
+metrics/struct_calls.x86_64.O2.stripped.elf	3
 metrics/structs.aarch64.O0.debug.elf	8
 metrics/structs.aarch64.O0.stripped.elf	7
 metrics/structs.aarch64.O2.debug.elf	8
@@ -574,7 +574,7 @@ objc_x86_64_O0	9
 objc_x86_64_O0_stripped	9
 objc_x86_64_O2	8
 objc_x86_64_O2_stripped	8
-object_relocations/sections.aarch64.o	6
+object_relocations/sections.aarch64.o	5
 object_relocations/sections.i386.o	5
 object_relocations/sections.x86_64.o	5
 pe64.exe	10

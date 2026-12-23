@@ -101,8 +101,9 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
     for index in [rsi, rdi, rcx, RAX] {
         lifter.out.preserve(Write::Register(index, None));
     }
-    let increment = Expr::choice(
+    let increment = Expr::select(
         Cond::Eq,
+        64,
         Expr::reg(super::DIRECTION, 64),
         Expr::number(0),
         Expr::number(u64::from(size)),
@@ -166,14 +167,22 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
             if let StmtKind::Assign { dest, value } = stmt.kind {
                 lifter.out.stmts.push(Stmt::assign(
                     dest,
-                    Expr::choice(Cond::Eq, read(rcx), Expr::number(0), value, Expr::number(0)),
+                    Expr::select(
+                        Cond::Eq,
+                        bits,
+                        read(rcx),
+                        Expr::number(0),
+                        value,
+                        Expr::number(0),
+                    ),
                 ));
             }
         }
         lifter.set_flags(stored_flags());
     }
-    lifter.out.stmts.push(Stmt::brif(
+    lifter.out.stmts.push(Stmt::branch_if(
         Cond::Eq,
+        bits,
         read(rcx),
         Expr::number(0),
         ins.next_ip(),
@@ -186,21 +195,29 @@ pub(super) fn lift_string(lifter: &mut Lifter, ins: &Instruction) -> bool {
         narrow(Expr::bin(BinOp::Sub, read(rcx), Expr::number(1))),
     ));
     if comparing {
-        let keep = Expr::choice(
+        let keep = Expr::select(
             if ins.has_repne_prefix() {
                 Cond::Eq
             } else {
                 Cond::Ne
             },
+            64,
             Expr::bin(BinOp::And, Expr::reg(STRING_FLAGS, 64), Expr::number(64)),
             Expr::number(0),
             read(rcx),
             Expr::number(0),
         );
-        step.push(Stmt::brif(Cond::Ne, keep, Expr::number(0), ins.ip() + 1));
-    } else {
-        step.push(Stmt::brif(
+        step.push(Stmt::branch_if(
             Cond::Ne,
+            bits,
+            keep,
+            Expr::number(0),
+            ins.ip() + 1,
+        ));
+    } else {
+        step.push(Stmt::branch_if(
+            Cond::Ne,
+            bits,
             read(rcx),
             Expr::number(0),
             ins.ip() + 1,

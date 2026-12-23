@@ -21,10 +21,9 @@ static inline int32_t vlk_int32_from_double_or_min(double x) {
 == 0x2011b0 average
 -- decompile
 /* vlk pseudo-C: average @ 0x2011b0 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     int64_t i;
 
-    double v1 = 0.0;
     double v2 = 0.0;
     if (n > 0) {
         uint32_t v3 = n;
@@ -33,15 +32,8 @@ double average(double *values, int n) {
             v3 &= 0x7ffffff8;
             i = 0;
             do {
-                v2 = v2 + values[i];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 1)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 2)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 3)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 4)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 5)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 6)];
-                v2 = v2 + values[(int64_t)((uint64_t)i + 7)];
-                i = (uint64_t)i + 8;
+                v2 = v2 + values[i] + values[(int64_t)((uint64_t)i + 1)] + values[(int64_t)((uint64_t)i + 2)] + values[(int64_t)((uint64_t)i + 3)] + values[(int64_t)((uint64_t)i + 4)] + values[(int64_t)((uint64_t)i + 5)] + values[(int64_t)((uint64_t)i + 6)] + values[(int64_t)((uint64_t)i + 7)];
+                i += 8ULL;
             } while (v3 != i);
             if (v4 == 0) {
                 if (n <= 0) {
@@ -52,17 +44,17 @@ double average(double *values, int n) {
         } else {
             i = 0;
         }
-        double *v14 = values + i;
+        const double *v7 = values + i;
         int64_t i_2 = 0;
         do {
-            v2 = v2 + v14[i_2];
-            i_2 = (uint64_t)i_2 + 1;
+            v2 = v2 + v7[i_2];
+            i_2 += 1ULL;
         } while (v4 != i_2);
     }
-    if (n > 0) {
-        v1 = v2 / n;
+    if (n <= 0) {
+        return 0.0;
     }
-    return v1;
+    return v2 / n;
 }
 
 == 0x201260 lerp

@@ -9,28 +9,28 @@
 0x1000009dc 36 - function-starts
 0x100000a00 20 main entry,function-starts
 /* vlk prelude */
-/* vlk prelude for the macOS headers */
-
 #include <stdint.h>
 
 extern uint64_t g_1000081e0; /* address: 0x1000081e0 */
-extern uint64_t objc_msgSend_100004060; /* address: 0x100004060 */
+extern uint8_t _NSConcreteGlobalBlock_100004020; /* address: 0x100004020 */
+/* Initial pointer: _NSConcreteGlobalBlock, byte addend 0. */
+extern uint8_t g_100008000; /* address: 0x100008000 */
 
+int64_t sub_1000009dc(int64_t a0, uint64_t a1);
 uint64_t objc_msgSend();
-uint64_t sub_1000009dc();
 /* end vlk prelude */
 
 == 0x1000008c0 -[Counter add:with:]
 -- decompile
 /* vlk pseudo-C: -[Counter add:with:] @ 0x1000008c0 */
-int64_t _Counter_add_with__(int32_t a0, int32_t a1, uint64_t a2, uint64_t a3) {
+int64_t _Counter_add_with__(int64_t a0, int64_t a1, uint64_t a2, uint64_t a3) {
     return a2 + a3;
 }
 
 == 0x1000008e8 +[Counter answer]
 -- decompile
 /* vlk pseudo-C: +[Counter answer] @ 0x1000008e8 */
-int32_t _Counter_answer_(int32_t a0, int32_t a1) {
+int32_t _Counter_answer_(int64_t a0, int64_t a1) {
     return 42;
 }
 
@@ -52,7 +52,7 @@ uint64_t *_Counter_setValue__(uint64_t *a0, int64_t a1, int64_t a2) {
 == 0x100000940 -[Counter twice:]
 -- decompile
 /* vlk pseudo-C: -[Counter twice:] @ 0x100000940 */
-int64_t _Counter_twice__(int32_t a0, int32_t a1, uint64_t a2) {
+int64_t _Counter_twice__(int64_t a0, int64_t a1, uint64_t a2) {
     return a2 << 1;
 }
 
@@ -60,14 +60,15 @@ int64_t _Counter_twice__(int32_t a0, int32_t a1, uint64_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_100000960 @ 0x100000960 */
 /* ref: 0x100004060 __got */
+/* ref: 0x100008000 __objc_const */
 /* ref: 0x1000081e0 -> 0x100000a3a "add:with:" */
 int64_t sub_100000960(int64_t a0, int64_t a1, int64_t a2) {
-    int64_t v3 = g_1000081e0;
-    uint32_t v1 = objc_msgSend_100004060;
-    return objc_msgSend(a0, v3 /* @selector(add:with:) */, a1, a2);
+    uint32_t v2 = (uintptr_t)&g_100008000;
+    return objc_msgSend(a0, g_1000081e0 /* @selector(add:with:) */, a1, a2);
 }
 -- references
 0x100004060 __got
+0x100008000 __objc_const
 0x1000081e0 -> 0x100000a3a "add:with:"
 
 == 0x1000009a4 -
@@ -76,7 +77,7 @@ int64_t sub_100000960(int64_t a0, int64_t a1, int64_t a2) {
 /* ref: 0x100004020 __const */
 /* struct: a0 +0x10:uint64_t */
 int64_t sub_1000009a4(int64_t a0) {
-    return sub_1000009dc(0x100004020, a0); /* via pointer at 0x100004030 */
+    return sub_1000009dc((uintptr_t)&_NSConcreteGlobalBlock_100004020, a0); /* via pointer at 0x100004030 */
 }
 -- references
 0x100004020 __const
@@ -84,7 +85,7 @@ int64_t sub_1000009a4(int64_t a0) {
 == 0x1000009dc -
 -- decompile
 /* vlk pseudo-C: sub_1000009dc @ 0x1000009dc */
-int64_t sub_1000009dc(int32_t a0, uint64_t a1) {
+int64_t sub_1000009dc(int64_t a0, uint64_t a1) {
     return a1 + 3;
 }
 

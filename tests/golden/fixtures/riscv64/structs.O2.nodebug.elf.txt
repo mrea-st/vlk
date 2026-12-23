@@ -30,13 +30,13 @@ int64_t record_total(struct S2 *a0, int64_t a1) {
         return 0;
     }
     int64_t v2 = 0;
-    int64_t v10 = 0;
-    do {
-        int32_t v8 = a0[v10].f_10;
-        uint64_t v9 = a0[v10].f_8 * v8;
-        v10 = (uint64_t)v10 + 1;
-        v2 += v9;
-    } while (v10 != ((int64_t)((uint64_t)a1 - 1) & 0x1fffffffffffffff) + 1);
+    int64_t v7 = 0;
+    while (v7 != ((int64_t)((uint64_t)a1 - 1) & 0x1fffffffffffffff) + 1) {
+        uint64_t v5 = a0[v7].f_8;
+        int16_t v6 = a0[v7].f_10;
+        v7 += 1ULL;
+        v2 += v5 * v6;
+    }
     return v2;
 }
 
@@ -76,11 +76,11 @@ int32_t word_low_byte(int32_t a0) {
 == 0x11296 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x11296 */
-uint64_t flags_level(uint64_t a0) {
+uint32_t flags_level(uint32_t a0) {
     if ((a0 & 0x1) == 0) {
-        return a0 << 60 >> 61;
+        return (uint64_t)a0 << 60 >> 61;
     }
-    return a0 << 56 >> 60;
+    return (uint64_t)a0 << 56 >> 60;
 }
 
 == 0x112a8 flags_set_mode

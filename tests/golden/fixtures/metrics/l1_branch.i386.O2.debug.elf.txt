@@ -17,8 +17,10 @@ int classify(int x) {
 -- decompile
 /* vlk pseudo-C: clamp @ 0x1240 */
 int clamp(int x, int lo, int hi) {
-    int32_t v1 = x;
-    return (v1 < lo ? lo : (v1 < hi ? v1 : hi));
+    int32_t v1 = lo;
+    int32_t v2 = hi;
+    int32_t v3 = x;
+    return (v3 < v1 ? v1 : (v3 < v2 ? v3 : v2));
 }
 
 == 0x1260 sign_of

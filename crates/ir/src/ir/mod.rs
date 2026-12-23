@@ -4,6 +4,8 @@ mod print;
 #[cfg(kani)]
 mod proofs;
 mod registers;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use build::Origin;
 pub use callee::{Callee, FloatBits, Passed, ResultRegister, Unread};
@@ -1017,43 +1019,12 @@ impl Expr {
         Expr::Reg { index, width }
     }
 
-    #[must_use]
-    pub fn truth(cond: Cond, lhs: Expr, rhs: Expr) -> Self {
-        Expr::choice(cond, lhs, rhs, Expr::number(1), Expr::number(0))
-    }
-
-    /// The operation at the width its operands give it: a signed one at the wider of
-    /// theirs, any other whole.
+    /// The operation on whole values. One that reads the sign of an operand states its
+    /// width with [`Expr::op`].
     #[must_use]
     pub fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Self {
-        Expr::op(op, op.derived_width(&lhs, &rhs), lhs, rhs)
-    }
-
-    /// The operation as `bin` makes it but with nothing folded, for tests of what folds.
-    #[must_use]
-    pub fn unfolded(op: BinOp, lhs: Expr, rhs: Expr) -> Self {
-        Expr::Bin {
-            op,
-            width: op.derived_width(&lhs, &rhs),
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
-        }
-    }
-
-    /// A choice by a comparison as wide as the wider of its operands.
-    #[must_use]
-    pub fn choice(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Self {
-        let width = semantics::comparison_width(&lhs, &rhs);
-        Expr::select(cond, width, lhs, rhs, then, els)
-    }
-}
-
-impl BinOp {
-    fn derived_width(self, lhs: &Expr, rhs: &Expr) -> u8 {
-        match self {
-            op if op.reads_sign() => semantics::comparison_width(lhs, rhs),
-            _ => 64,
-        }
+        debug_assert!(!op.reads_sign(), "{op:?} without a width");
+        Expr::op(op, 64, lhs, rhs)
     }
 }
 

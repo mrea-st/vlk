@@ -16,15 +16,9 @@ extern int grid[]; /* address: 0x3038c */
 == 0x2013c copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x2013c */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uint32_t local_0; /* [sp-c] */
-    uint32_t local_1; /* [sp-10] */
-    uint32_t i; /* [sp-18] */
-
-    local_0 = (uintptr_t)dst;
-    local_1 = (uintptr_t)src;
-    for (i = 0; i < n; i++) {
-        *(uint8_t *)(uintptr_t)(local_0 + i) = *(uint8_t *)(uintptr_t)(local_1 + i);
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        dst[(int32_t)i] = src[(int32_t)i];
     }
 }
 
@@ -32,22 +26,18 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x201a4 */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
-    uint32_t local_0; /* [sp-c] */
-    uint32_t i; /* [sp-18] */
-
-    local_0 = (uintptr_t)dst;
-    for (i = 0; i < n; i++) {
-        *(uint8_t *)(uintptr_t)(local_0 + i) = value;
+    for (uint32_t i = 0; i < n; i++) {
+        dst[(int32_t)i] = value;
     }
 }
 
 == 0x20200 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x20200 */
-uint32_t string_length(char *s) {
-    uint32_t i; /* [sp-10] */
+uint32_t string_length(const char *s) {
+    int32_t i;
 
-    for (i = 0; *(int8_t *)((uintptr_t)(s + i) & 0xffffffff) != 0; i++) {
+    for (i = 0; s[i] != 0; i += 1U) {
     }
     return i;
 }
@@ -75,14 +65,14 @@ void grid_set(int row, int col, int value) {
 == 0x202dc pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x202dc */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return (uintptr_t)end - (uintptr_t)begin;
 }
 
 == 0x2030c read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x2030c */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 
@@ -90,9 +80,7 @@ int read_volatile(int *p) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x20348 */
 void swap_ints(int *a, int *b) {
-    uint32_t local_0; /* [sp-14] */
-
-    local_0 = *a;
+    int32_t v1 = *a;
     *a = *b;
-    *b = local_0;
+    *b = v1;
 }

@@ -1,6 +1,5 @@
 use super::*;
 use vlk_ir::ir::RegRef;
-use vlk_smt::smt::raw_bin;
 
 #[test]
 fn horn_clauses_relate_unmodeled_applications_by_their_arguments() {
@@ -138,16 +137,16 @@ fn memory_of_either_byte_order_is_checked() {
     }
     let r = |index| Expr::reg(index, 64);
     let load = |offset, width, signed| Expr::Load {
-        addr: Box::new(raw_bin(BinOp::Add, r(0), Expr::number(offset))),
+        addr: Box::new(Expr::unfolded(BinOp::Add, r(0), Expr::number(offset))),
         width,
         signed,
     };
     let ret = |value| Stmt::ret(value);
     let store = Stmt::store(r(0), r(1), 4);
     let byte = |shift| {
-        raw_bin(
+        Expr::unfolded(
             BinOp::And,
-            raw_bin(BinOp::Shr, r(1), Expr::number(shift)),
+            Expr::unfolded(BinOp::Shr, r(1), Expr::number(shift)),
             Expr::number(0xff),
         )
     };
@@ -182,7 +181,7 @@ fn memory_of_either_byte_order_is_checked() {
                     vec![store.clone(), ret(value)],
                     vec![
                         store.clone(),
-                        ret(raw_bin(BinOp::And, r(1), Expr::number(0xffff_ffff))),
+                        ret(Expr::unfolded(BinOp::And, r(1), Expr::number(0xffff_ffff))),
                     ],
                 ],
             )
@@ -200,9 +199,9 @@ fn memory_of_either_byte_order_is_checked() {
                     vec![
                         store.clone(),
                         ret(Expr::SignExtend {
-                            value: Box::new(raw_bin(
+                            value: Box::new(Expr::unfolded(
                                 BinOp::Or,
-                                raw_bin(BinOp::Shl, byte(shift), Expr::number(8)),
+                                Expr::unfolded(BinOp::Shl, byte(shift), Expr::number(8)),
                                 byte(shift - 8),
                             )),
                             width: 2,
@@ -228,7 +227,7 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
     let proved = |verdict| matches!(verdict, product::Verdict::Proved);
     let refuted = |verdict| matches!(verdict, product::Verdict::NotProved { .. });
     let r = |index| Expr::reg(index, 64);
-    let division = |op| raw_bin(op, r(0), r(2));
+    let division = |op| Expr::unfolded(op, r(0), r(2));
     let when_zero = |value, op| Expr::choice(Cond::Eq, r(2), Expr::number(0), value, division(op));
     // On x86 and WebAssembly a zero divisor faults, and nothing after it is compared...
     for isa in [Isa::X86_64, Isa::Wasm32] {
@@ -313,7 +312,7 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
         assert_eq!(proved(verdict), kept, "{isa:?}");
     }
     // RV32 divides its registers as words.
-    let word = |op| raw_bin(op, Expr::reg(0, 32), Expr::reg(2, 32));
+    let word = |op| Expr::unfolded(op, Expr::reg(0, 32), Expr::reg(2, 32));
     let when_zero = |value| {
         Expr::choice(
             Cond::Eq,
@@ -327,9 +326,9 @@ fn a_zero_divisor_gives_what_the_architecture_computes() {
     assert!(proved(verdict(u64::from(u32::MAX))));
     assert!(refuted(verdict(0)));
     // A division by a constant other than zero is left as it is.
-    let mut by_three = raw_bin(BinOp::DivU, r(0), Expr::number(3));
+    let mut by_three = Expr::unfolded(BinOp::DivU, r(0), Expr::number(3));
     guard_divisions(&mut by_three, ZeroDivisor::Zero);
-    assert_eq!(by_three, raw_bin(BinOp::DivU, r(0), Expr::number(3)));
+    assert_eq!(by_three, Expr::unfolded(BinOp::DivU, r(0), Expr::number(3)));
 }
 
 #[test]
@@ -338,10 +337,10 @@ fn a_quotient_recovered_from_a_reciprocal_is_proved() {
         return;
     }
     // udiv3: the low word times 0xaaaaaaab, shifted right by 33.
-    let word = || raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff));
-    let product = raw_bin(BinOp::Mul, word(), Expr::number(0xaaaa_aaab));
-    let scaled = raw_bin(BinOp::Shr, product, Expr::number(33));
-    let quotient = |divisor| raw_bin(BinOp::DivU, word(), Expr::number(divisor));
+    let word = || Expr::unfolded(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff));
+    let product = Expr::unfolded(BinOp::Mul, word(), Expr::number(0xaaaa_aaab));
+    let scaled = Expr::unfolded(BinOp::Shr, product, Expr::number(33));
+    let quotient = |divisor| Expr::unfolded(BinOp::DivU, word(), Expr::number(divisor));
     assert_eq!(
         answer(
             &[],
@@ -365,7 +364,7 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         return;
     }
     let r = |index| Expr::reg(index, 64);
-    let sum = |index, k| raw_bin(BinOp::Add, r(index), Expr::number(k));
+    let sum = |index, k| Expr::unfolded(BinOp::Add, r(index), Expr::number(k));
     assert!(refuted(answer(
         &[],
         &assign(1, 64, sum(0, 1)),
@@ -410,9 +409,9 @@ fn rewrites_are_checked_against_the_statements_before_them() {
         &assign(
             1,
             64,
-            raw_bin(
+            Expr::unfolded(
                 BinOp::Mul,
-                raw_bin(BinOp::DivU, r(0), r(2)),
+                Expr::unfolded(BinOp::DivU, r(0), r(2)),
                 Expr::number(0)
             )
         ),
@@ -581,10 +580,10 @@ fn a_parameter_either_side_reads_enters_as_its_registers() {
     });
     let mut after = before.clone();
     after.params.clear();
-    after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
+    after.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
         BinOp::Or,
-        raw_bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(32)),
-        raw_bin(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff)),
+        Expr::unfolded(BinOp::Shl, Expr::reg(1, 64), Expr::number(32)),
+        Expr::unfolded(BinOp::And, Expr::reg(0, 64), Expr::number(0xffff_ffff)),
     ));
     let application = whole_application(before, &after);
     assert_eq!(application.unmodeled, None);
@@ -608,10 +607,10 @@ fn a_parameter_of_two_words_enters_in_the_pair_its_convention_names() {
             ty: vlk_types::types::CType::U64,
         });
         let mut after = before.clone();
-        after.blocks[0].stmts[0] = Stmt::ret(raw_bin(
+        after.blocks[0].stmts[0] = Stmt::ret(Expr::unfolded(
             BinOp::Or,
-            raw_bin(BinOp::Shl, Expr::reg(high, 64), Expr::number(32)),
-            raw_bin(BinOp::And, Expr::reg(low, 64), Expr::number(0xffff_ffff)),
+            Expr::unfolded(BinOp::Shl, Expr::reg(high, 64), Expr::number(32)),
+            Expr::unfolded(BinOp::And, Expr::reg(low, 64), Expr::number(0xffff_ffff)),
         ));
         let application = whole_application(before, &after);
         product::check(&application, 50_000_000, 1_000_000_000)
@@ -796,9 +795,9 @@ fn a_statement_is_decided_from_kept_replies_as_solving_it_decides_it() {
     }
     let _serial = SERIAL.lock().expect("serial validation tests");
     let x = Expr::reg(0, 64);
-    let doubled = raw_bin(BinOp::Add, x.clone(), x.clone());
-    let shifted = raw_bin(BinOp::Shl, x.clone(), Expr::number(1));
-    let tripled = raw_bin(BinOp::Mul, x, Expr::number(3));
+    let doubled = Expr::unfolded(BinOp::Add, x.clone(), x.clone());
+    let shifted = Expr::unfolded(BinOp::Shl, x.clone(), Expr::number(1));
+    let tripled = Expr::unfolded(BinOp::Mul, x, Expr::number(3));
     begin("test");
     Block::after(&[]).rewrite(
         "test",
@@ -858,7 +857,7 @@ fn va_list_verdict(original: Vec<Stmt>, replaced: Vec<Stmt>) -> product::Verdict
 }
 
 fn list_field(by: u64) -> Expr {
-    raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(by))
+    Expr::unfolded(BinOp::Add, Expr::reg(7, 64), Expr::number(by))
 }
 
 fn list_load(addr: Expr, width: u8) -> Expr {
@@ -880,8 +879,8 @@ fn a_recovered_variable_argument_lies_apart_from_its_list_on_an_assumption() {
     }
     use vlk_ir::ir::va_list::{Arg, Layout};
     let (cursor, argument) = (vlk_ir::ir::VARIABLE_BASE + 1, vlk_ir::ir::VARIABLE_BASE + 9);
-    let slot = || raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(-24_i64 as u64));
-    let past = |by: u64| raw_bin(BinOp::Add, Expr::reg(cursor, 64), Expr::number(by));
+    let slot = || Expr::unfolded(BinOp::Add, Expr::reg(4, 64), Expr::number(-24_i64 as u64));
+    let past = |by: u64| Expr::unfolded(BinOp::Add, Expr::reg(cursor, 64), Expr::number(by));
     let ret = |index| Stmt::ret(Expr::reg(index, 64));
     // The list's address is handed out, so an address read from memory may be the list's.
     let handed_out = || list_store(Expr::reg(7, 64), slot(), 8);
@@ -967,7 +966,7 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
             32,
             list_load(
                 in_registers(
-                    raw_bin(BinOp::Add, list_load(list_field(16), 8), count.clone()),
+                    Expr::unfolded(BinOp::Add, list_load(list_field(16), 8), count.clone()),
                     stack.clone(),
                 ),
                 4,
@@ -975,13 +974,16 @@ fn va_arg_proves_only_with_the_class_and_the_width_it_reads() {
         ),
         list_store(
             list_field(8),
-            in_registers(stack.clone(), raw_bin(BinOp::Add, stack, Expr::number(8))),
+            in_registers(
+                stack.clone(),
+                Expr::unfolded(BinOp::Add, stack, Expr::number(8)),
+            ),
             8,
         ),
         list_store(
             Expr::reg(7, 64),
             in_registers(
-                raw_bin(BinOp::Add, count.clone(), Expr::number(8)),
+                Expr::unfolded(BinOp::Add, count.clone(), Expr::number(8)),
                 count.clone(),
             ),
             4,
@@ -1141,7 +1143,7 @@ fn printed_rewrites_follow_the_pipeline_and_what_is_not_checked_shows() {
 fn saving() -> FunctionIr {
     let sp = |past: i64| {
         let sp = Expr::reg(13, 64);
-        raw_bin(BinOp::Add, sp, Expr::number(past as u64))
+        Expr::unfolded(BinOp::Add, sp, Expr::number(past as u64))
     };
     let store = |addr: Expr, value: Expr| Stmt::store(addr, value, 4);
     let load = |addr: Expr| Expr::Load {
@@ -1149,7 +1151,7 @@ fn saving() -> FunctionIr {
         width: 4,
         signed: false,
     };
-    let low = |value: Expr| raw_bin(BinOp::And, value, Expr::number(0xffff_ffff));
+    let low = |value: Expr| Expr::unfolded(BinOp::And, value, Expr::number(0xffff_ffff));
     FunctionIr::single_block(
         vlk_base::target::Isa::Arm32,
         vec![
@@ -1158,7 +1160,11 @@ fn saving() -> FunctionIr {
             assign(
                 4,
                 64,
-                low(raw_bin(BinOp::Add, Expr::reg(0, 64), Expr::number(1))),
+                low(Expr::unfolded(
+                    BinOp::Add,
+                    Expr::reg(0, 64),
+                    Expr::number(1),
+                )),
             ),
             store(sp(4), Expr::reg(4, 64)),
             store(Expr::number(0x3000), low(sp(4))),
@@ -1212,7 +1218,7 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         let mut wrong = settled.clone();
         match &mut wrong.blocks[0].stmts[index].kind {
             StmtKind::Store { value, .. } | StmtKind::Ret { value, .. } => {
-                *value = raw_bin(BinOp::Add, value.clone(), Expr::number(4));
+                *value = Expr::unfolded(BinOp::Add, value.clone(), Expr::number(4));
             }
             _ => continue,
         }
@@ -1242,9 +1248,9 @@ fn a_pass_that_drops_callee_saves_beside_other_changes_is_checked_in_two_halves(
         product::check(&application, 50_000_000, 1_000_000_000)
     };
     let slot = |past: u64| Expr::Load {
-        addr: Box::new(raw_bin(
+        addr: Box::new(Expr::unfolded(
             BinOp::And,
-            raw_bin(BinOp::Add, Expr::reg(13, 32), Expr::number(past)),
+            Expr::unfolded(BinOp::Add, Expr::reg(13, 32), Expr::number(past)),
             Expr::number(0xffff_ffff),
         )),
         width: 4,
@@ -1264,7 +1270,7 @@ fn a_spilled_float_argument_is_no_scratch_register() {
         return;
     }
     // fa0 and fa1 of RV32 spilled whole, and the low half of the first read back.
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(28, 64), Expr::number(past as u64));
+    let sp = |past: i64| Expr::unfolded(BinOp::Add, Expr::reg(28, 64), Expr::number(past as u64));
     let function = |stmts: Vec<Stmt>, value: Expr| {
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::RiscV32, [stmts, vec![ret]].concat())
@@ -1294,7 +1300,7 @@ fn a_pass_may_drop_overwritten_stores_beside_other_changes() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
+    let sp = |past: i64| Expr::unfolded(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
     let (zero, seven) = (|| Expr::number(0), || Expr::number(7));
     let function = |moved: i64, stmts: Vec<Stmt>| {
         let mut all = Vec::new();
@@ -1360,7 +1366,7 @@ fn a_pass_that_drops_unread_stores_from_a_kept_frame_is_checked_in_two_halves() 
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let sp = |past: i64| raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
+    let sp = |past: i64| Expr::unfolded(BinOp::Add, Expr::reg(4, 64), Expr::number(past as u64));
     let function = |stmts: Vec<Stmt>, value: Expr| {
         let ret = Stmt::ret(value);
         FunctionIr::single_block(vlk_base::target::Isa::X86_64, [stmts, vec![ret]].concat())
@@ -1437,7 +1443,11 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
         ret_type: vlk_types::types::CType::U64,
         ..returning(value)
     };
-    let before = main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(1)));
+    let before = main(Expr::unfolded(
+        BinOp::Add,
+        Expr::reg(7, 64),
+        Expr::number(1),
+    ));
     let mut after = before.clone();
     vlk_analysis::passes::signature::standard_main(&mut after, Some("main"), false);
     assert_ne!(before.ret_type, after.ret_type);
@@ -1447,7 +1457,12 @@ fn main_with_the_parameters_the_standard_names_keeps_its_body() {
     assert_eq!(check.verdict, product::Verdict::Proved);
     assert!(check.assumed.contains(&product::Assumption::UnseenCallers));
     let wrong = FunctionIr {
-        blocks: main(raw_bin(BinOp::Add, Expr::reg(7, 64), Expr::number(2))).blocks,
+        blocks: main(Expr::unfolded(
+            BinOp::Add,
+            Expr::reg(7, 64),
+            Expr::number(2),
+        ))
+        .blocks,
         ..after
     };
     assert!(matches!(
@@ -1468,8 +1483,9 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
-    let at =
-        |register: u16, by: u64| raw_bin(BinOp::Add, Expr::reg(register, 64), Expr::number(by));
+    let at = |register: u16, by: u64| {
+        Expr::unfolded(BinOp::Add, Expr::reg(register, 64), Expr::number(by))
+    };
     let before = FunctionIr::single_block(
         vlk_base::target::Isa::X86_64,
         vec![
@@ -1506,7 +1522,7 @@ fn objects_passed_in_memory_are_read_where_the_original_reads_them() {
         let StmtKind::Assign { value, .. } = &mut wrong.blocks[0].stmts[index].kind else {
             panic!("an object's address is set first");
         };
-        *value = raw_bin(BinOp::Add, value.clone(), Expr::number(8));
+        *value = Expr::unfolded(BinOp::Add, value.clone(), Expr::number(8));
         let verdict = checked(&wrong);
         assert!(
             matches!(verdict, product::Verdict::NotProved { .. }),
@@ -1587,7 +1603,7 @@ fn a_read_of_the_float_unit_is_dropped_only_where_nothing_uses_it() {
 fn loads_from_loaded_addresses_are_written_by_name() {
     let chain = |last: u64| {
         (0..12).fold(Expr::reg(2, 64), |addr, level| Expr::Load {
-            addr: Box::new(raw_bin(
+            addr: Box::new(Expr::unfolded(
                 BinOp::Add,
                 addr,
                 Expr::number(if level == 11 { last } else { 8 }),
@@ -1597,7 +1613,7 @@ fn loads_from_loaded_addresses_are_written_by_name() {
         })
     };
     let written = |expr: Expr| assign(1, 64, expr);
-    let added = raw_bin(BinOp::Add, Expr::number(0), chain(16));
+    let added = Expr::unfolded(BinOp::Add, Expr::number(0), chain(16));
     assert_eq!(
         answer(&[], &written(chain(16)), &written(added)),
         Some(Answer::Proved)
@@ -1615,7 +1631,8 @@ fn a_store_from_outside_misses_the_frame_of_a_function_with_landing_pads() {
         return;
     }
     let r = |index| Expr::reg(index, 64);
-    let plus = |index, offset: i64| raw_bin(BinOp::Add, r(index), Expr::number(offset as u64));
+    let plus =
+        |index, offset: i64| Expr::unfolded(BinOp::Add, r(index), Expr::number(offset as u64));
     let store = |addr, value| Stmt {
         at: None,
         kind: StmtKind::Store {

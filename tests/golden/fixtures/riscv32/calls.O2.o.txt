@@ -13,12 +13,11 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t is_even();
-uint64_t is_odd();
-uint64_t square();
-uint64_t sum9();
-uint64_t twice();
-void square();
+int32_t is_even(uint32_t a0);
+int32_t is_odd(uint32_t a0);
+int32_t square(uint32_t a0);
+int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8);
+int32_t twice(uint32_t a0);
 /* end vlk prelude */
 
 == 0x0 twice
@@ -40,7 +39,7 @@ int32_t square(uint32_t a0) {
 /* vlk pseudo-C: pick_op @ 0xa */
 int32_t pick_op(int32_t a0) {
     if (a0 == 0) {
-        return 0;
+        return (uintptr_t)twice;
     }
     return (uintptr_t)square;
 }
@@ -49,41 +48,38 @@ int32_t pick_op(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20 */
 int32_t apply_table(uint32_t a0, int32_t a1) {
-    uint32_t v1 = (uint64_t)a0 * 0xaaaaaaab >> 32;
-    v1 = (v1 & 0xfffffffe) + (v1 >> 1);
-    v1 = a0 - v1;
-    int32_t v6 = a1;
-    if (v1 != 0 && v1 == 1) {
-        return square(v6);
+    int32_t v1 = a0 % 3;
+    int32_t v2 = a1;
+    if (v1 != 1) {
+        return twice(v2);
     }
-    return twice(v6);
+    return square(v2);
 }
 
 == 0x52 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x52 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1)) + 1;
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1) + 1;
 }
 
 == 0x64 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x64 */
 int32_t factorial(int32_t a0) {
-    uint32_t v4;
+    uint32_t v3;
 
-    uint32_t v1 = 2;
-    if (a0 >= 2) {
-        uint32_t v2 = a0;
-        int32_t v3 = 1;
-        do {
-            v4 = v2;
-            v3 = v2 * v3;
-            --v2;
-        } while (v1 < v4);
-        return v3;
+    if (a0 < 2) {
+        return 1;
     }
-    return 1;
+    uint32_t v1 = a0;
+    int32_t v2 = 1;
+    do {
+        v3 = v1;
+        v2 *= v1;
+        --v1;
+    } while (2 < v3);
+    return v2;
 }
 
 == 0x80 is_odd
@@ -93,7 +89,7 @@ int32_t is_odd(uint32_t a0) {
     if (a0 == 0) {
         return 0;
     }
-    return is_even((uint64_t)a0 - 1);
+    return is_even(a0 - 1);
 }
 
 == 0x8e is_even
@@ -103,7 +99,7 @@ int32_t is_even(uint32_t a0) {
     if (a0 == 0) {
         return 1;
     }
-    return is_odd((uint64_t)a0 - 1);
+    return is_odd(a0 - 1);
 }
 
 == 0x9e sum9
@@ -124,28 +120,21 @@ int32_t call_sum9(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0xd6 */
 int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4, int32_t a5, int32_t a6, int32_t a7) {
-    uintptr_t v3;
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0xc]; uint32_t f_c; uint8_t gap_10[0x4]; uint32_t f_14; uint32_t f_18; uint32_t f_1c; uint32_t f_20; uint32_t f_24; uint32_t f_28; uint32_t f_2c; } local_0; /* [sp-30] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint32_t f_10; uint32_t f_14; uint32_t f_18; } local_0; /* [sp-1c] */
+    uint8_t *local_1; /* [sp-24] */
 
-    local_0.f_24 = a5;
-    local_0.f_28 = a6;
-    local_0.f_2c = a7;
-    local_0.f_14 = a1;
-    local_0.f_18 = a2;
-    local_0.f_1c = a3;
-    local_0.f_20 = a4;
-    local_0.f_c = (uintptr_t)(&local_0.f_14);
-    int32_t v2 = 0;
+    local_0 = (__typeof__(local_0)){ a1, a2, a3, a4, a5, a6, a7 };
+    int32_t result = 0;
     if (0 >= a0) {
-        return 0;
+        return result;
     }
-    v3 = (uint64_t)local_0.f_c + 4;
+    uintptr_t v3 = (uintptr_t)(&local_0.f_4);
     uint32_t v6 = 0;
-    do {
-        local_0.f_c = v3 + (v6 << 2);
-        uint32_t v5 = *(uint32_t *)((v3 + (v6 << 2) - 4) & 0xffffffff);
+    while (v6 != ((uint32_t)a0 - 1 & 0x3fffffff) + 1) {
+        local_1 = (uint8_t *)(v3 + ((uint64_t)(int32_t)v6 << 2));
+        uint32_t v5 = *(uint32_t *)(v3 + ((uint64_t)(int32_t)v6 << 2) - 0x4);
         ++v6;
-        v2 += v5;
-    } while (v6 != ((uint32_t)a0 - 1 & 0x3fffffff) + 1);
-    return v2;
+        result += v5;
+    }
+    return result;
 }

@@ -15,13 +15,14 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct _FILETIME { __attribute__((aligned(4))) uint32_t dwLowDateTime; uint32_t dwHighDateTime; };
+struct HKEY__;
+struct _FILETIME { uint32_t dwLowDateTime; uint32_t dwHighDateTime; };
 
-struct HKEY__; int32_t (RegCloseKey)(struct HKEY__ *);
-struct _FILETIME; void (GetSystemTimeAsFileTime)(struct _FILETIME *);
+int32_t (RegCloseKey)(struct HKEY__ *);
 uint32_t (GetCurrentThreadId)(void);
 uint32_t (GetFileType)(void *);
 unsigned long long (socket)(int, int, int);
+void (GetSystemTimeAsFileTime)(struct _FILETIME *);
 void *(OpenProcess)(uint32_t, int, uint32_t);
 void *(VirtualAlloc)(void *, unsigned long long, uint32_t, uint32_t);
 /* end vlk prelude */
@@ -51,7 +52,7 @@ void *windows_process(uint32_t dwProcessId) {
 /* vlk pseudo-C: windows_memory @ 0x14000102b */
 /* ref: 0x1400050d0 .idata */
 void *windows_memory(unsigned long long dwSize) {
-    return VirtualAlloc(0x0, dwSize, 0x3000, 4);
+    return VirtualAlloc(0, dwSize, 0x3000, 4);
 }
 -- references
 0x1400050d0 .idata

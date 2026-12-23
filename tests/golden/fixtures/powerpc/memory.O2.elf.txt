@@ -12,30 +12,27 @@
 /* vlk prelude */
 #include <stdint.h>
 
-int32_t __LongThunk_strlen();
-uint64_t sub_0();
-void __LongThunk_memset();
+extern int grid[]; /* address: 0x10030348 */
+
+int32_t __LongThunk_strlen(void);
+uint32_t sub_0();
+void __LongThunk_memset(int32_t a0, int32_t a1, int32_t a2);
 /* end vlk prelude */
 
 == 0x100101e4 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x100101e4 */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    uintptr_t v1;
-    uintptr_t v2;
-
-    if (n != 0) {
-        v1 = (uintptr_t)(src - 0x1);
-        v2 = (uintptr_t)(dst - 0x1);
-        uint32_t i = n;
-        do {
-            uint8_t v4 = *(uint8_t *)((v1 + 1) & 0xffffffff);
-            v1 = (uint64_t)(uint32_t)v1 + 1;
-            *(uint8_t *)((v2 + 1) & 0xffffffff) = v4;
-            v2 = (uint64_t)(uint32_t)v2 + 1;
-            --i;
-        } while (i != 0);
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    if (n == 0) {
         return;
+    }
+    uintptr_t v1 = (uintptr_t)(src - 0x1);
+    uintptr_t v2 = (uintptr_t)(dst - 0x1);
+    for (uint32_t i = n; i != 0; i--) {
+        uint8_t v4 = *(uint8_t *)(v1 + 0x1);
+        ++v1;
+        *(uint8_t *)(v2 + 0x1) = v4;
+        ++v2;
     }
 }
 
@@ -44,14 +41,14 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 /* vlk pseudo-C: fill_bytes @ 0x10010208 */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
     if (n != 0) {
-        __LongThunk_memset();
+        __LongThunk_memset((uintptr_t)dst, value, n);
     }
 }
 
 == 0x10010230 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x10010230 */
-uint32_t string_length(char *s) {
+uint32_t string_length(const char *s) {
     return __LongThunk_strlen();
 }
 
@@ -60,7 +57,7 @@ uint32_t string_length(char *s) {
 /* vlk pseudo-C: grid_get @ 0x10010254 */
 /* ref: 0x10030348 .bss */
 int grid_get(int row, int col) {
-    return *(uint32_t *)(0x10030348 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c));
+    return *(uint32_t *)((uintptr_t)grid + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c));
 }
 -- references
 0x10030348 .bss
@@ -70,7 +67,7 @@ int grid_get(int row, int col) {
 /* vlk pseudo-C: grid_set @ 0x100102a0 */
 /* ref: 0x10030348 .bss */
 void grid_set(int row, int col, int value) {
-    *(uint32_t *)(0x10030348 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c)) = value;
+    *(uint32_t *)((uintptr_t)grid + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c)) = value;
 }
 -- references
 0x10030348 .bss
@@ -78,14 +75,14 @@ void grid_set(int row, int col, int value) {
 == 0x100102e8 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x100102e8 */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x100102f4 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100102f4 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 
@@ -101,8 +98,8 @@ void swap_ints(int *a, int *b) {
 == 0x10010318 __LongThunk_memset
 -- decompile
 /* vlk pseudo-C: __LongThunk_memset @ 0x10010318 */
-void __LongThunk_memset(void) {
-    sub_0();
+void __LongThunk_memset(int32_t a0, int32_t a1, int32_t a2) {
+    sub_0(a0, a1, a2);
 }
 
 == 0x10010328 __LongThunk_strlen

@@ -1,0 +1,68 @@
+# i386/float.O0.elf: elf i386 no entry, 5 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401170 122 average symtab,dwarf,unwind
+0x4011f0 59 lerp symtab,dwarf,unwind
+0x401230 15 truncate_to_int symtab,dwarf,unwind
+0x401240 37 widen symtab,dwarf,unwind
+0x401270 77 compare_doubles symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+#ifndef VLK_INT32_FROM_DOUBLE_OR_MIN
+#define VLK_INT32_FROM_DOUBLE_OR_MIN
+static inline int32_t vlk_int32_from_double_or_min(double x) {
+    if (x != x) return INT32_MIN;
+    if (x < -0x1.00000001fffffp31) return INT32_MIN;
+    if (x > 0x1.fffffffffffffp30) return INT32_MIN;
+    return (int32_t)x;
+}
+#endif
+/* end vlk prelude */
+
+== 0x401170 average
+-- decompile
+/* vlk pseudo-C: average @ 0x401170 */
+double average(const double *values, int n) {
+    double v1 = 0.0;
+    for (int32_t i = 0; i < n; i++) {
+        v1 = values[i] + v1;
+    }
+    if (n <= 0) {
+        double v3 = 0.0;
+        return v3;
+    }
+    double v4 = v1 / n;
+    return v4;
+}
+
+== 0x4011f0 lerp
+-- decompile
+/* vlk pseudo-C: lerp @ 0x4011f0 */
+float lerp(float a, float b, float t) {
+    float v1 = a;
+    return (b - v1) * t + v1;
+}
+
+== 0x401230 truncate_to_int
+-- decompile
+/* vlk pseudo-C: truncate_to_int @ 0x401230 */
+int truncate_to_int(double x) {
+    return vlk_int32_from_double_or_min(x);
+}
+
+== 0x401240 widen
+-- decompile
+/* vlk pseudo-C: widen @ 0x401240 */
+double widen(float x) {
+    double v1 = x;
+    return v1 + v1;
+}
+
+== 0x401270 compare_doubles
+-- decompile
+/* vlk pseudo-C: compare_doubles @ 0x401270 */
+int compare_doubles(double a, double b) {
+    if (!(a < b)) {
+        return b < a;
+    }
+    return -1;
+}

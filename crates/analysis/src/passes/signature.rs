@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{CType, Precision};
 
 /// The parameter and result types the program's symbols give the functions
@@ -270,6 +270,11 @@ fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) ->
         }
     }
     let reads = crate::ssa::entry_demands(&printed, &[]);
+    // Where the ways through the code are not all known, its statements still name what
+    // they read.
+    let stmts = || printed.blocks.iter().flat_map(|block| &block.stmts);
+    let unknown = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Unsupported { .. });
+    let named = (reads.is_none() && !stmts().any(unknown)).then(|| crate::ssa::needed(stmts()));
     let (isa, abi) = (ir.isa, ir.float_abi);
     for param in &mut ir.params {
         if vlk_arch::arch::vector_half(ir.isa, param.index).is_none() {
@@ -279,15 +284,10 @@ fn float_parameters(ir: &mut FunctionIr, singles: &BTreeMap<u64, Vec<usize>>) ->
             continue;
         };
         let supplied = vlk_ir::ir::semantics::mask(u32::from(precision.bits()));
-        if reads
-            .as_ref()
-            .is_none_or(|reads| reads.get(&param.index).copied().unwrap_or(0) & !supplied != 0)
-        {
+        let read = reads.as_ref().or(named.as_ref());
+        if read.is_none_or(|read| read.get(&param.index).copied().unwrap_or(0) & !supplied != 0) {
             param.ty = CType::U64;
-        } else if reads
-            .as_ref()
-            .is_some_and(|reads| reads.contains_key(&param.index))
-        {
+        } else if read.is_some_and(|read| read.contains_key(&param.index)) {
             captured.insert(param.index);
         }
     }

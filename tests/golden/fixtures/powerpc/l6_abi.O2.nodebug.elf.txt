@@ -7,7 +7,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_target();
+int32_t tail_target(uint32_t a0);
 /* end vlk prelude */
 
 == 0x10010158 tail_target

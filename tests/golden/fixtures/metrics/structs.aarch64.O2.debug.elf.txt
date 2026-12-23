@@ -10,8 +10,12 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct flags;
 struct rect;
+struct big { long a; long b; long c; long d; };
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+struct point { int x; int y; };
+struct record { char tag; uint8_t gap_0x1[0x7]; long value; short count; uint8_t gap_0x12[0x6]; };
+union word { unsigned int u; float f; unsigned char bytes[4]; };
 
 #ifndef VLK_MUL_LANES32
 #define VLK_MUL_LANES32
@@ -54,13 +58,6 @@ int rect_area(struct rect *r) {
 == 0x2101f0 record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x2101f0 */
-struct record {
-    __attribute__((aligned(8))) char tag;
-    uint8_t gap_0x1[0x7];
-    long value;
-    short count;
-    uint8_t gap_0x12[0x6];
-};
 long record_total(struct record *items, int n) {
     int64_t v2;
     int64_t v3;
@@ -68,12 +65,14 @@ long record_total(struct record *items, int n) {
     if (n < 1) {
         return 0;
     }
-    int64_t v1 = (uint32_t)n;
-    if (n != 1) {
+    if (n == 1) {
+        v2 = 0;
+        v3 = 0;
+    } else {
         v3 = 0;
         uint64_t v5 = 0;
         uint8_t *v6 = (uint8_t *)&items[1].value;
-        v2 = v1 & 0x7ffffffe;
+        v2 = n & 0x7ffffffe;
         uint64_t v7 = v2;
         do {
             uint64_t v8 = *(uint64_t *)(v6 - 0x18);
@@ -82,25 +81,22 @@ long record_total(struct record *items, int n) {
             uint64_t v10 = *(uint64_t *)v6;
             uint64_t v11 = *(int16_t *)(v6 + 0x8);
             v6 += 0x30;
-            v3 = v8 * v9 + v3;
-            v5 = v10 * v11 + v5;
+            v3 += v8 * v9;
+            v5 += v10 * v11;
         } while (v7 != 0);
-        v3 = v5 + v3;
-        if (v2 == v1) {
+        v3 += v5;
+        if (v2 == (uint32_t)n) {
             return v3;
         }
-    } else {
-        v2 = 0;
-        v3 = 0;
     }
-    uint64_t v12 = v1 - v2;
+    uint64_t v12 = (uint32_t)n - v2;
     uint8_t *v13 = (uint8_t *)&items[v2].count;
     do {
         uint64_t v14 = *(uint64_t *)(v13 - 0x8);
         uint64_t v15 = *(int16_t *)v13;
         --v12;
         v13 += 0x18;
-        v3 = v14 * v15 + v3;
+        v3 += v14 * v15;
     } while (v12 != 0);
     return v3;
 }
@@ -108,7 +104,6 @@ long record_total(struct record *items, int n) {
 == 0x210290 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x210290 */
-struct point { __attribute__((aligned(4))) int x; int y; };
 struct point point_add(struct point a, struct point b) {
     struct point result = {0};
     uint64_t a_bits = (uint32_t)a.x | (uint64_t)(uint32_t)a.y << 32;
@@ -125,16 +120,14 @@ struct point point_add(struct point a, struct point b) {
 == 0x2102a8 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x2102a8 */
-struct big { __attribute__((aligned(8))) long a; long b; long c; long d; };
 struct big big_make(long seed) {
     struct big result = {0};
-    uint64_t seed_bits = seed;
 
-    uint64_t v1 = seed_bits << 1;
-    result.a = seed_bits;
-    result.b = seed_bits + 1;
+    uint64_t v1 = (uint64_t)seed << 1;
+    result.a = seed;
+    result.b = (uint64_t)seed + 1;
     result.c = v1;
-    result.d = v1 + seed_bits;
+    result.d = v1 + seed;
     return result;
 }
 
@@ -142,7 +135,6 @@ struct big big_make(long seed) {
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x2102c0 */
 /* struct: x0 +0x0:uint64_t, +0x8:uint64_t, +0x10:uint64_t, +0x18:uint64_t */
-struct big { __attribute__((aligned(8))) long a; long b; long c; long d; };
 long big_sum(struct big value) {
     return (uint64_t)value.a + value.c + (int64_t)((uint64_t)value.b + value.d);
 }
@@ -150,7 +142,6 @@ long big_sum(struct big value) {
 == 0x2102d4 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x2102d4 */
-union word { __attribute__((aligned(4))) unsigned int u; float f; unsigned char bytes[4]; };
 unsigned char word_low_byte(union word w) {
     uint64_t w_bits = 0;
     __builtin_memcpy(&w_bits, &w, 4);
@@ -161,7 +152,6 @@ unsigned char word_low_byte(union word w) {
 == 0x2102d8 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x2102d8 */
-struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
 unsigned int flags_level(struct flags f) {
     uint64_t f_bits = 0;
     __builtin_memcpy(&f_bits, &f, 4);

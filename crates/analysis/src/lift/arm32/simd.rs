@@ -519,10 +519,6 @@ fn write(lifter: &mut Lifter<'_>, writes: Vec<(u8, Expr)>) {
     }
 }
 
-fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(cond, lhs, rhs, then, els)
-}
-
 fn and(value: Expr, mask: u64) -> Expr {
     Expr::bin(BinOp::And, value, Expr::number(mask))
 }
@@ -533,8 +529,9 @@ fn single(op: Operation, args: Vec<Expr>) -> Expr {
 
 /// A NaN as the default NaN.
 fn quieted(value: Expr) -> Expr {
-    select(
+    Expr::select(
         Cond::Ne,
+        64,
         single(
             Operation::FloatUnordered(Precision::Single),
             vec![value.clone(), value.clone()],
@@ -571,8 +568,9 @@ fn product_or_nan(a: Expr, b: Expr) -> Expr {
         vec![as_double(flushed(a)), as_double(flushed(b))],
     );
     let smallest_normal = 0x3810_0000_0000_0000;
-    select(
+    Expr::select(
         Cond::Cc,
+        64,
         and(exact.clone(), 0x7fff_ffff_ffff_ffff),
         Expr::number(smallest_normal),
         and(Expr::bin(BinOp::Shr, exact.clone(), Expr::number(32)), SIGN),
@@ -621,8 +619,9 @@ fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
     );
     let magnitude = and(sum.clone(), 0x7fff_ffff_ffff_ffff);
     let smallest_normal = || Expr::number(0x3810_0000_0000_0000);
-    let below = select(
+    let below = Expr::select(
         Cond::Eq,
+        64,
         magnitude.clone(),
         smallest_normal(),
         double(
@@ -632,8 +631,9 @@ fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
         ),
         double(Operation::FloatLess, magnitude, smallest_normal()),
     );
-    quieted(select(
+    quieted(Expr::select(
         Cond::Ne,
+        64,
         below,
         Expr::number(0),
         and(rounded.clone(), SIGN),
@@ -647,8 +647,9 @@ fn fused(a: Expr, b: Expr, addend: Expr) -> Expr {
 /// half is subnormal.
 fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
     let test = |value: &Expr, mask: u64, equal: u64| {
-        select(
+        Expr::select(
             Cond::Eq,
+            32,
             and(value.clone(), mask),
             Expr::number(equal),
             Expr::number(1),
@@ -678,8 +679,9 @@ fn step(constant: f32, halved: bool, a: Expr, b: Expr) -> Expr {
     } else {
         (difference, constant)
     };
-    select(
+    Expr::select(
         Cond::Ne,
+        64,
         invalid,
         Expr::number(0),
         float(special),
@@ -705,23 +707,26 @@ fn extreme(a: Expr, b: Expr, max: bool) -> Expr {
     } else {
         (b.clone(), a.clone())
     };
-    let ordered = select(
+    let ordered = Expr::select(
         Cond::Ne,
+        64,
         single(Operation::FloatLess(Precision::Single), vec![low, high]),
         Expr::number(0),
         b.clone(),
         a.clone(),
     );
-    select(
+    Expr::select(
         Cond::Ne,
+        64,
         single(
             Operation::FloatUnordered(Precision::Single),
             vec![a.clone(), b.clone()],
         ),
         Expr::number(0),
         Expr::number(DEFAULT_NAN),
-        select(
+        Expr::select(
             Cond::Eq,
+            32,
             and(Expr::bin(BinOp::Or, a, b), 0x7fff_ffff),
             Expr::number(0),
             zeros,
@@ -1234,8 +1239,9 @@ fn half_convert(to_half: bool, d: u8, m: u8) -> Vec<(u8, Expr)> {
     if to_half {
         let value = (0..4).fold(Expr::number(0), |value, index| {
             let x = lane(m + (index / 2) as u8, index % 2, 32);
-            let converted = select(
+            let converted = Expr::select(
                 Cond::Ne,
+                64,
                 single(
                     Operation::FloatUnordered(Precision::Single),
                     vec![x.clone(), x.clone()],
@@ -1663,7 +1669,7 @@ impl Instruction {
         };
         if let Some(saturated) = saturated {
             let (zero, one) = (Expr::number(0), Expr::number(1));
-            let set = select(Cond::Ne, saturated, zero.clone(), one, zero);
+            let set = Expr::select(Cond::Ne, 64, saturated, zero.clone(), one, zero);
             let value = Expr::bin(BinOp::Or, Expr::reg(QC, 64), set);
             lifter.out.assign(QC, value);
         }

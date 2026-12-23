@@ -20,23 +20,30 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint64_t f_0; uint32_t f_8; };
-struct S2 { uint64_t f_0; uint32_t f_8; uint32_t f_c; };
+struct S1 { void *f_0; uint32_t f_8; };
+struct S2 { void *f_0; uint32_t f_8; uint32_t f_c; };
 struct S3 { uint8_t gap_0x0[0x8]; uint32_t f_8; uint32_t f_c; };
+struct vlk_area_slot_2_object { struct vlk_area_slot_2_vtable *vtable; };
+struct vlk_area_slot_2_vtable { uint64_t slots[2]; uint64_t (*area)(); };
+struct vlk_scaled_slot_3_object { struct vlk_scaled_slot_3_vtable *vtable; };
+struct vlk_scaled_slot_3_vtable { uint64_t slots[3]; uint64_t (*scaled)(); };
 
 extern uint64_t _ZL4used; /* address: 0x204610 */
+extern uint8_t _ZL5arena; /* address: 0x203610 */
+extern uint8_t _ZTV4Rect[]; /* address: 0x2025a8 */
+extern uint8_t _ZTV6Square[]; /* address: 0x202578 */
 
-int32_t Rect__Rect();
-int32_t Rect__scaled();
-int32_t Square__Square();
-int32_t Square__area();
-void Square___Square();
+int32_t Rect__scaled(struct S2 *a0, uint32_t a1);
+int32_t Square__area(struct S1 *a0);
+uint64_t Rect__Rect(struct S2 *a0, int32_t a1, int32_t a2);
+uint64_t Square__Square(struct S1 *a0, int32_t a1);
+void Square___Square(void);
 /* end vlk prelude */
 
 == 0x2013a0 __cxa_pure_virtual
 -- decompile
 /* vlk pseudo-C: __cxa_pure_virtual @ 0x2013a0 */
-int32_t __cxa_pure_virtual_2013a0(void) {
+void __cxa_pure_virtual_2013a0(void) {
     __builtin_trap();
 }
 
@@ -48,7 +55,7 @@ int32_t __cxa_pure_virtual_2013a0(void) {
 int64_t operator_new_2013b0(uint64_t a0) {
     uint64_t v1 = _ZL4used;
     _ZL4used = (a0 + 15 & 0xfffffffffffffff0) + v1;
-    return 0x203610 + v1;
+    return (uintptr_t)&_ZL5arena + v1;
 }
 -- references
 0x203610 .bss
@@ -69,28 +76,26 @@ void operator_delete_2013f0(void) {
 == 0x201400 Shape::~Shape()
 -- decompile
 /* vlk pseudo-C: Shape::~Shape() @ 0x201400 */
-int32_t Shape___Shape_201400(void) {
+void Shape___Shape_201400(void) {
     __builtin_trap();
 }
 
 == 0x201410 Shape::scaled(int) const
 -- decompile
 /* vlk pseudo-C: Shape::scaled(int) const @ 0x201410 */
-struct vlk_area_slot_2_vtable { uint64_t slots[2]; uint64_t (*area)(); };
-struct vlk_area_slot_2_object { struct vlk_area_slot_2_vtable *vtable; };
 int32_t Shape__scaled(uint64_t *a0, int32_t a1) {
-    uint32_t v3 = ((struct vlk_area_slot_2_object *)(a0))->vtable->area(a0); /* vtable slot 2: Square__area, Rect__area */
-    return v3 * a1;
+    uint32_t v2 = ((struct vlk_area_slot_2_object *)(a0))->vtable->area(a0); /* vtable slot 2: Square__area, Rect__area */
+    return v2 * a1;
 }
 
 == 0x201420 Square::Square(int)
 -- decompile
 /* vlk pseudo-C: Square::Square(int) @ 0x201420 */
 /* ref: 0x202588 .data.rel.ro */
-int32_t Square__Square(struct S1 *a0, int32_t a1) {
-    a0->f_0 = 0x202588;
+uint64_t Square__Square(struct S1 *a0, int32_t a1) {
+    a0->f_0 = (_ZTV6Square + 16);
     a0->f_8 = a1;
-    return 0x202588;
+    return (uintptr_t)(_ZTV6Square + 16);
 }
 -- references
 0x202588 .data.rel.ro
@@ -107,11 +112,11 @@ int32_t Square__area(struct S1 *a0) {
 -- decompile
 /* vlk pseudo-C: Rect::Rect(int, int) @ 0x201440 */
 /* ref: 0x2025b8 .data.rel.ro */
-int32_t Rect__Rect(struct S2 *a0, int32_t a1, int32_t a2) {
-    a0->f_0 = 0x2025b8;
+uint64_t Rect__Rect(struct S2 *a0, int32_t a1, int32_t a2) {
+    a0->f_0 = (_ZTV4Rect + 16);
     a0->f_8 = a1;
     a0->f_c = a2;
-    return 0x2025b8;
+    return (uintptr_t)(_ZTV4Rect + 16);
 }
 -- references
 0x2025b8 .data.rel.ro
@@ -137,9 +142,9 @@ int32_t Rect__scaled(struct S2 *a0, uint32_t a1) {
 /* ref: 0x204610 .bss */
 int32_t square_area(int32_t a0) {
     uint64_t v1 = _ZL4used;
-    struct S1 *v2 = (struct S1 *)(0x203610 + v1);
+    struct S1 *v2 = (struct S1 *)((uintptr_t)&_ZL5arena + v1);
     _ZL4used = v1 + 16;
-    Square__Square(v2, a0 & 0xffffffff);
+    Square__Square(v2, a0);
     int32_t v3 = Square__area(v2); /* via vtable slot 2 */
     Square___Square(); /* via vtable slot 1 */
     return v3;
@@ -154,11 +159,11 @@ int32_t square_area(int32_t a0) {
 /* ref: 0x203610 .bss */
 /* ref: 0x204610 .bss */
 int32_t rect_scaled(int32_t a0, int32_t a1, int32_t a2) {
-    uint64_t v3 = _ZL4used;
-    struct S2 *v4 = (struct S2 *)(0x203610 + v3);
-    _ZL4used = v3 + 16;
-    Rect__Rect(v4, a0 & 0xffffffff, a1 & 0xffffffff);
-    return Rect__scaled(v4, a2 & 0xffffffff); /* via vtable slot 3 */
+    uint64_t v2 = _ZL4used;
+    struct S2 *v3 = (struct S2 *)((uintptr_t)&_ZL5arena + v2);
+    _ZL4used = v2 + 16;
+    Rect__Rect(v3, a0, a1);
+    return Rect__scaled(v3, a2); /* via vtable slot 3 */
 }
 -- references
 0x203610 .bss
@@ -167,8 +172,6 @@ int32_t rect_scaled(int32_t a0, int32_t a1, int32_t a2) {
 == 0x201530 any_area(Shape const*)
 -- decompile
 /* vlk pseudo-C: any_area(Shape const*) @ 0x201530 */
-struct vlk_area_slot_2_vtable { uint64_t slots[2]; uint64_t (*area)(); };
-struct vlk_area_slot_2_object { struct vlk_area_slot_2_vtable *vtable; };
 int64_t any_area(uint64_t *a0) {
     return ((struct vlk_area_slot_2_object *)(a0))->vtable->area(a0); /* vtable slot 2: Square__area, Rect__area */
 }
@@ -176,8 +179,6 @@ int64_t any_area(uint64_t *a0) {
 == 0x201540 any_scaled(Shape const*, int)
 -- decompile
 /* vlk pseudo-C: any_scaled(Shape const*, int) @ 0x201540 */
-struct vlk_scaled_slot_3_vtable { uint64_t slots[3]; uint64_t (*scaled)(); };
-struct vlk_scaled_slot_3_object { struct vlk_scaled_slot_3_vtable *vtable; };
 int64_t any_scaled(uint64_t *a0, int64_t a1) {
     return ((struct vlk_scaled_slot_3_object *)(a0))->vtable->scaled(a0, a1); /* vtable slot 3: Shape__scaled, Rect__scaled */
 }

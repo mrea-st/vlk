@@ -29,8 +29,7 @@ double average(double *a0, int64_t a1) {
     double v1 = 0.0;
     double *v2 = a0 + a1;
     do {
-        double v3 = *a0;
-        v1 = v1 + v3;
+        v1 = v1 + *a0;
         ++a0;
     } while (a0 != v2);
     return v1 / (uint32_t)a1;
@@ -54,12 +53,13 @@ int32_t truncate_to_int(double a0) {
 -- decompile
 /* vlk pseudo-C: widen @ 0x1120e */
 double widen(float a0) {
-    return a0 + (double)a0;
+    double v1 = a0;
+    return v1 + v1;
 }
 
 == 0x11218 compare_doubles
 -- decompile
 /* vlk pseudo-C: compare_doubles @ 0x11218 */
-int64_t compare_doubles(double a0, double a1) {
-    return -(int64_t)(a0 < a1) | (a1 < a0);
+int32_t compare_doubles(double a0, double a1) {
+    return -(uint32_t)(a0 < a1) | (a1 < a0);
 }

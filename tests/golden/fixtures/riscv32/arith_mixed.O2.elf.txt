@@ -5,6 +5,8 @@
 0x1118c 24 sum_arr symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct pair { int a; int b; };
 /* end vlk prelude */
 
 == 0x1113c sum3
@@ -30,7 +32,6 @@ int helper(int x) {
 == 0x11184 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x11184 */
-struct pair { int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->b + p->a;
 }
@@ -38,16 +39,16 @@ int pair_sum(struct pair *p) {
 == 0x1118c sum_arr
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x1118c */
-int sum_arr(int *p, int n) {
-    int32_t v1 = 0;
+int sum_arr(const int *p, int n) {
+    int32_t result = 0;
     if (0 >= n) {
-        return 0;
+        return result;
     }
-    int *v3 = (int *)((int32_t)((uint64_t)n << 2) + (uint8_t *)p);
+    const int *v2 = p + n;
     do {
-        uint32_t v4 = *p;
+        uint32_t v3 = *p;
         ++p;
-        v1 += v4;
-    } while (p != v3);
-    return v1;
+        result += v3;
+    } while (p != v2);
+    return result;
 }

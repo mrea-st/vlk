@@ -45,7 +45,8 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x180001040 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    return x << (k & 0x1f) | x >> (32 - k & 0x1f);
+    uint8_t t1 = k & 0x1f;
+    return x << t1 | x >> (32 - t1 & 0x1f);
 }
 
 == 0x180001050 popcount
@@ -54,16 +55,16 @@ unsigned int rotate_left(unsigned int x, unsigned int k) {
 int popcount(unsigned int x) {
     int32_t v2;
 
-    int32_t v1 = 0;
+    int32_t result = 0;
     if (x == 0) {
-        return 0;
+        return result;
     }
     do {
-        v1 = (uint32_t)v1 + 1;
+        result += 1U;
         v2 = x - 1 & x;
         x = v2;
     } while (v2 != 0);
-    return v1;
+    return result;
 }
 
 == 0x180001070 byte_swap
@@ -85,7 +86,8 @@ int min3(int a, int b, int c) {
 -- decompile
 /* vlk pseudo-C: labs_value @ 0x180001090 */
 int32_t labs_value(int32_t x) {
-    return ((int32_t)-(uint32_t)x < 0 ? x : -(uint32_t)x);
+    int32_t v1 = -(uint32_t)x;
+    return (v1 < 0 ? x : v1);
 }
 
 == 0x1800010a0 mul_high

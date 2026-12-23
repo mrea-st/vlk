@@ -134,3 +134,31 @@ fn a_float_written_into_the_register_of_a_parameter_is_passed_alone() {
     };
     assert_eq!(*args, Some(vec![converted.low(32)]));
 }
+
+#[test]
+fn a_float_parameter_beside_a_switch_without_a_default_keeps_its_type() {
+    let typed = |returned: Expr| {
+        let mut ir = passed_on_under_a_landing_pad(Expr::number(1));
+        ir.landing_pads.clear();
+        ir.blocks[0].stmts.truncate(1);
+        ir.blocks[0].stmts.push(Stmt {
+            at: Some(0x4),
+            kind: StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(1, 64),
+                cases: vec![(0, 0x10), (1, 0x10)],
+                default: None,
+                open: false,
+            },
+        });
+        ir.blocks[1].stmts = vec![Stmt::ret(returned)];
+        ir.params[0].ty = CType::Named("float".into());
+        super::physical_float_parameters(&mut ir, &super::Prototypes::default());
+        ir.params[0].ty.clone()
+    };
+    let float = CType::Named("float".into());
+    assert_eq!(typed(Expr::number(0)), float);
+    assert_eq!(typed(Expr::reg(V0, 64).low(32)), float);
+    let upper = Expr::bin(vlk_ir::ir::BinOp::Shr, Expr::reg(V0, 64), Expr::number(32));
+    assert_eq!(typed(upper), CType::U64);
+}

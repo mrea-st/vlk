@@ -746,7 +746,10 @@ fn divided(dividend: Expr, division: &Division, divisor: i128, remainder: bool, 
     };
     let (value, bits) = if division.signed && division.bits < 32 {
         // C divides narrow integers as `int`.
-        (Expr::bin(op, extended(dividend), Expr::number(divisor)), 64)
+        (
+            Expr::op(op, 64, extended(dividend), Expr::number(divisor)),
+            64,
+        )
     } else {
         let divisor = Expr::number(divisor & mask(division.bits));
         let value = Expr::op(op, recognize::whole(division.bits) as u8, dividend, divisor);

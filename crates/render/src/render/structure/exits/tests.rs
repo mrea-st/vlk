@@ -6,7 +6,7 @@ use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr};
 
 fn guard(then: Vec<Node>, els: Vec<Node>) -> Node {
     Node::If {
-        width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
+        width: vlk_ir::ir::testing::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
         cond: Cond::Eq,
         lhs: Expr::reg(0, 64),
         rhs: Expr::number(0),
@@ -73,7 +73,7 @@ fn return_continuations_stop_at_loops_and_switch_cases() {
     for construct in [
         Node::Forever { body: body.clone() },
         Node::DoWhile {
-            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
+            width: vlk_ir::ir::testing::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
             rhs: Expr::number(0),
@@ -81,7 +81,7 @@ fn return_continuations_stop_at_loops_and_switch_cases() {
             at: None,
         },
         Node::While {
-            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
+            width: vlk_ir::ir::testing::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
             prefix: Vec::new(),
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
@@ -238,7 +238,7 @@ fn partial_forward_exits_preserve_values_and_memory() {
                     (branch, Vec::new())
                 };
                 branch = vec![Node::If {
-                    width: vlk_ir::ir::semantics::comparison_width(
+                    width: vlk_ir::ir::testing::comparison_width(
                         &Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(1 << bit)),
                         &Expr::number(0),
                     ),
@@ -451,7 +451,7 @@ fn printed_return_continuations_execute_the_shared_stores_once() {
         source.push_str(&code);
         ir.name = Some(format!("forward_{index}"));
         let test = |mask, then| Node::If {
-            width: vlk_ir::ir::semantics::comparison_width(
+            width: vlk_ir::ir::testing::comparison_width(
                 &Expr::bin(BinOp::And, Expr::reg(0, 64), Expr::number(mask)),
                 &Expr::number(0),
             ),
@@ -582,7 +582,7 @@ fn conditional_jump_inlines_a_closed_return_tree() {
         return_node(),
         Node::Label(10),
         Node::If {
-            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(1, 64), &Expr::number(0)),
+            width: vlk_ir::ir::testing::comparison_width(&Expr::reg(1, 64), &Expr::number(0)),
             cond: Cond::Eq,
             lhs: Expr::reg(1, 64),
             rhs: Expr::number(0),
@@ -602,7 +602,7 @@ fn return_tree_with_an_internal_label_is_copied_without_it() {
         Node::Stmt(Stmt::branch(10)),
         Node::Label(10),
         Node::If {
-            width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
+            width: vlk_ir::ir::testing::comparison_width(&Expr::reg(0, 64), &Expr::number(0)),
             cond: Cond::Eq,
             lhs: Expr::reg(0, 64),
             rhs: Expr::number(0),
@@ -628,7 +628,7 @@ fn a_tail_that_goes_on_where_the_code_around_the_jump_does_is_copied() {
     // if (r0 == 0) { if (r2 == 0) goto 10; s; return } else { s; 10: s; } s; return
     let jump = Node::Stmt(Stmt::branch(10));
     let test = Node::If {
-        width: vlk_ir::ir::semantics::comparison_width(&Expr::reg(2, 64), &Expr::number(0)),
+        width: vlk_ir::ir::testing::comparison_width(&Expr::reg(2, 64), &Expr::number(0)),
         cond: Cond::Eq,
         lhs: Expr::reg(2, 64),
         rhs: Expr::number(0),

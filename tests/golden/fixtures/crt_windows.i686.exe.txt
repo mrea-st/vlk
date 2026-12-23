@@ -34,10 +34,10 @@
 #include <stdint.h>
 #include <stdio.h>
 
-char * setlocale_plt();
-char * strchr_plt();
 char *(setlocale)(int, const char *);
 char *(strchr)(const char *, int);
+char *setlocale_plt(int a0, const char *a1);
+char *strchr_plt(const char *a0, int a1);
 double (sin)(double);
 int (_close)(int);
 int (_getpid)(void);
@@ -45,22 +45,21 @@ int (isalpha)(int);
 int (strcpy_s)(char *, unsigned int, const char *);
 int (wcscpy_s)(unsigned short *, unsigned int, const unsigned short *);
 int *(_errno)(void);
-int fputs_plt();
 int printf_plt();
 int32_t (strtol)(const char *, char **, int);
 int32_t (time)(int32_t *);
-int32_t strtol_plt();
+int32_t fputs_plt(const char *a0, FILE *a1);
+int32_t strtol_plt(const char *a0, char **a1, int a2);
+int32_t wcslen_plt(const unsigned short *a0);
 uint32_t (wcslen)(const unsigned short *);
-uint32_t wcslen_plt();
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
-void * calloc_plt();
 void *(calloc)(uint32_t, uint32_t);
+void *calloc_plt(uint32_t a0, uint32_t a1);
 /* end vlk prelude */
 
 == 0x401000 crt_stdio
 -- decompile
 /* vlk pseudo-C: crt_stdio @ 0x401000 */
-int32_t crt_stdio(const char *a0, FILE *a1) {
+int crt_stdio(const char *a0, FILE *a1) {
     return fputs_plt(a0, a1);
 }
 
@@ -68,7 +67,7 @@ int32_t crt_stdio(const char *a0, FILE *a1) {
 -- decompile
 /* vlk pseudo-C: crt_alloc @ 0x40101b */
 void *crt_alloc(uint32_t a0, uint32_t a1) {
-    return (void *)(uintptr_t)(uint32_t)(uint64_t)calloc_plt(a0, a1);
+    return (void *)(uintptr_t)(uint32_t)(uintptr_t)calloc_plt(a0, a1);
 }
 
 == 0x401036 crt_number
@@ -82,13 +81,13 @@ int32_t crt_number(const char *a0, char **a1) {
 -- decompile
 /* vlk pseudo-C: crt_string @ 0x401059 */
 char *crt_string(const char *a0, int a1) {
-    return (char *)(uintptr_t)(uint32_t)(uint64_t)strchr_plt(a0, a1);
+    return (char *)(uintptr_t)(uint32_t)(uintptr_t)strchr_plt(a0, a1);
 }
 
 == 0x401074 crt_wide
 -- decompile
 /* vlk pseudo-C: crt_wide @ 0x401074 */
-int32_t crt_wide(const unsigned short *a0) {
+uint32_t crt_wide(const unsigned short *a0) {
     return wcslen_plt(a0);
 }
 
@@ -106,12 +105,11 @@ int32_t crt_time(int32_t *a0) {
 -- decompile
 /* vlk pseudo-C: crt_math @ 0x40109b */
 /* ref: 0x402220 .rdata */
-double crt_math(uint32_t a0, uint32_t a1) {
-    uint64_t esp = vlk_entry_stack_pointer();
-    double local_0; /* [sp-1c] */
+double crt_math(double a0) {
+    double X; /* [sp-1c] */
 
-    local_0 = *(double *)(esp + 0x4);
-    double v1 = sin(local_0);
+    X = a0;
+    double v1 = sin(X);
     return v1;
 }
 -- references
@@ -141,7 +139,7 @@ int32_t crt_wide_secure(unsigned short *a0, unsigned int a1, const unsigned shor
 -- decompile
 /* vlk pseudo-C: crt_process @ 0x4010f7 */
 /* ref: 0x402208 .rdata */
-int32_t crt_process(void) {
+uint32_t crt_process(void) {
     return _getpid();
 }
 -- references
@@ -151,7 +149,7 @@ int32_t crt_process(void) {
 -- decompile
 /* vlk pseudo-C: crt_io @ 0x401104 */
 /* ref: 0x402200 .rdata */
-int32_t crt_io(int a0) {
+uint32_t crt_io(int a0) {
     return _close(a0);
 }
 -- references
@@ -162,7 +160,7 @@ int32_t crt_io(int a0) {
 /* vlk pseudo-C: crt_errno @ 0x401118 */
 /* ref: 0x402204 .rdata */
 int *crt_errno(void) {
-    return (int *)(uintptr_t)(uint32_t)(uint64_t)_errno();
+    return (int *)(uintptr_t)(uint32_t)(uintptr_t)_errno();
 }
 -- references
 0x402204 .rdata
@@ -171,14 +169,14 @@ int *crt_errno(void) {
 -- decompile
 /* vlk pseudo-C: crt_locale @ 0x401125 */
 char *crt_locale(int a0, const char *a1) {
-    return (char *)(uintptr_t)(uint32_t)(uint64_t)setlocale_plt(a0, a1);
+    return (char *)(uintptr_t)(uint32_t)(uintptr_t)setlocale_plt(a0, a1);
 }
 
 == 0x401140 crt_ctype
 -- decompile
 /* vlk pseudo-C: crt_ctype @ 0x401140 */
 /* ref: 0x402214 .rdata */
-int32_t crt_ctype(int a0) {
+uint32_t crt_ctype(int a0) {
     return isalpha(a0);
 }
 -- references
@@ -188,7 +186,7 @@ int32_t crt_ctype(int a0) {
 -- decompile
 /* vlk pseudo-C: crt_format @ 0x401154 */
 /* ref: 0x402000 "%d\n" */
-int32_t crt_format(int a0) {
+int crt_format(int a0) {
     return printf_plt("%d\n", a0);
 }
 -- references
@@ -215,7 +213,7 @@ int32_t _close_plt(int a0) {
 /* vlk pseudo-C: _errno @ 0x401178 */
 /* ref: 0x402204 .rdata */
 int *_errno_plt(void) {
-    return (int *)(uintptr_t)(uint32_t)(uint64_t)_errno();
+    return (int *)(uintptr_t)(uint32_t)(uintptr_t)_errno();
 }
 -- references
 0x402204 .rdata
@@ -235,7 +233,7 @@ int32_t _getpid_plt(void) {
 /* vlk pseudo-C: calloc @ 0x401188 */
 /* ref: 0x40220c .rdata */
 void *calloc_plt(uint32_t a0, uint32_t a1) {
-    return (void *)(uintptr_t)(uint32_t)(uint64_t)calloc(a0, a1);
+    return (void *)(uintptr_t)(uint32_t)(uintptr_t)calloc(a0, a1);
 }
 -- references
 0x40220c .rdata
@@ -277,7 +275,7 @@ int printf_plt(const char *format, ...) {
 /* vlk pseudo-C: setlocale @ 0x4011a8 */
 /* ref: 0x40221c .rdata */
 char *setlocale_plt(int a0, const char *a1) {
-    return (char *)(uintptr_t)(uint32_t)(uint64_t)setlocale(a0, a1);
+    return (char *)(uintptr_t)(uint32_t)(uintptr_t)setlocale(a0, a1);
 }
 -- references
 0x40221c .rdata
@@ -287,7 +285,7 @@ char *setlocale_plt(int a0, const char *a1) {
 /* vlk pseudo-C: strchr @ 0x4011b0 */
 /* ref: 0x402224 .rdata */
 char *strchr_plt(const char *a0, int a1) {
-    return (char *)(uintptr_t)(uint32_t)(uint64_t)strchr(a0, a1);
+    return (char *)(uintptr_t)(uint32_t)(uintptr_t)strchr(a0, a1);
 }
 -- references
 0x402224 .rdata

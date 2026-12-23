@@ -10,81 +10,80 @@ extern uint32_t g_sink; /* address: 0x14c */
 == 0x0 dense
 -- decompile
 /* vlk pseudo-C: dense @ 0x0 */
+/* ref: 0x13c .rodata */
 /* ref: 0x14c .bss */
-int32_t dense(uint32_t a0) {
+int32_t dense(int32_t a0) {
     int32_t v3;
 
-    if (a0 - 10 > 15) {
+    switch (a0) {
+    case 10:
+        v3 = g_sink + 11;
+        break;
+    case 11:
+        v3 = g_sink ^ 0x12;
+        break;
+    case 12:
+        v3 = g_sink - 25;
+        break;
+    case 13:
+        v3 = g_sink | 0x20;
+        break;
+    case 14:
+        v3 = g_sink + 39;
+        break;
+    case 15:
+        v3 = g_sink ^ 0x2e;
+        break;
+    case 16:
+        v3 = g_sink - 53;
+        break;
+    case 17:
+        v3 = g_sink | 0x3c;
+        break;
+    case 18:
+        v3 = g_sink + 67;
+        break;
+    case 19:
+        v3 = g_sink ^ 0x4a;
+        break;
+    case 20:
+        v3 = g_sink - 81;
+        break;
+    case 21:
+        v3 = g_sink;
+        int32_t v5 = 88;
+        v3 |= v5;
+        break;
+    case 22:
+        v3 = g_sink + 95;
+        break;
+    case 23:
+        v3 = g_sink ^ 0x66;
+        break;
+    case 24:
+        v3 = g_sink - 109;
+        break;
+    case 25:
+        v3 = g_sink;
+        int32_t v6 = 116;
+        v3 |= v6;
+        break;
+    default:
         v3 = 0;
-    } else {
-        switch (a0) {
-        case 10:
-            v3 = g_sink + 11;
-            break;
-        case 11:
-            v3 = g_sink ^ 0x12;
-            break;
-        case 12:
-            v3 = g_sink - 25;
-            break;
-        case 13:
-            v3 = g_sink | 0x20;
-            break;
-        case 14:
-            v3 = g_sink + 39;
-            break;
-        case 15:
-            v3 = g_sink ^ 0x2e;
-            break;
-        case 16:
-            v3 = g_sink - 53;
-            break;
-        case 17:
-            v3 = g_sink | 0x3c;
-            break;
-        case 18:
-            v3 = g_sink + 67;
-            break;
-        case 19:
-            v3 = g_sink ^ 0x4a;
-            break;
-        case 20:
-            v3 = g_sink - 81;
-            break;
-        case 21:
-            v3 = g_sink;
-            int32_t v5 = 88;
-            v3 |= v5;
-            break;
-        case 22:
-            v3 = g_sink + 95;
-            break;
-        case 23:
-            v3 = g_sink ^ 0x66;
-            break;
-        case 24:
-            v3 = g_sink - 109;
-            break;
-        case 25:
-            v3 = g_sink;
-            int32_t v6 = 116;
-            v3 |= v6;
-            break;
-        default:
-            __builtin_unreachable();
-        }
+        break;
     }
     g_sink = v3;
     return g_sink;
 }
 -- references
+0x13c .rodata
 0x14c .bss
 
 == 0x10c sparse
 -- decompile
 /* vlk pseudo-C: sparse @ 0x10c */
-int32_t sparse(int64_t a0) {
-    switch ((uint32_t)a0) {
+int32_t sparse(int32_t a0) {
+    switch (a0) {
     case 1:
         return 100;
     case 50:

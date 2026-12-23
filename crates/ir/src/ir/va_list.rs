@@ -52,10 +52,6 @@ fn load(addr: Expr, width: u8) -> Expr {
     }
 }
 
-fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(cond, lhs, rhs, then, els)
-}
-
 fn masked(value: Expr, mask: u64) -> Expr {
     if mask == u64::MAX {
         value
@@ -105,8 +101,9 @@ impl Start {
                 Layout::Pointer { .. } => continue,
             };
             let value = match guard {
-                Some(guard) => select(
+                Some(guard) => Expr::select(
                     Cond::Eq,
+                    8,
                     Expr::bin(BinOp::And, guard.clone(), Expr::number(0xff)),
                     Expr::number(0),
                     load(addr.clone(), 8),
@@ -201,8 +198,9 @@ impl Arg {
         );
         let limit = descriptor.limits[0];
         let in_registers = |then: Expr, els: Expr| {
-            select(
+            Expr::select(
                 Cond::Cc,
+                8,
                 aligned.clone(),
                 Expr::number(limit as u64 - 1),
                 then,
@@ -338,11 +336,19 @@ impl Arg {
                     },
                 );
                 let in_registers = |then: Expr, els: Expr| {
-                    select(
+                    Expr::select(
                         Cond::Lt,
+                        32,
                         count.clone(),
                         Expr::number(0),
-                        select(Cond::Le, taken.clone(), Expr::number(0), then, els.clone()),
+                        Expr::select(
+                            Cond::Le,
+                            32,
+                            taken.clone(),
+                            Expr::number(0),
+                            then,
+                            els.clone(),
+                        ),
                         els,
                     )
                 };
@@ -351,7 +357,7 @@ impl Arg {
                     store(stack_at, in_registers(stack, past), descriptor.pointer),
                     store(
                         count_at,
-                        select(Cond::Lt, count.clone(), Expr::number(0), taken, count),
+                        Expr::select(Cond::Lt, 32, count.clone(), Expr::number(0), taken, count),
                         descriptor.counter,
                     ),
                 ]
@@ -381,7 +387,14 @@ impl Arg {
                     ),
                 };
                 let in_registers = |then: Expr, els: Expr| {
-                    select(cond, count.clone(), Expr::number(limit as u64), then, els)
+                    Expr::select(
+                        cond,
+                        8 * descriptor.counter,
+                        count.clone(),
+                        Expr::number(limit as u64),
+                        then,
+                        els,
+                    )
                 };
                 vec![
                     assign(in_registers(saved, argument)),

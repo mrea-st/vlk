@@ -20,7 +20,7 @@ int32_t original_line(uint32_t a0) {
 == 0x10 flattened_line
 -- decompile
 /* vlk pseudo-C: flattened_line @ 0x10 */
-int32_t flattened_line(uint64_t result) {
+int64_t flattened_line(uint64_t result) {
     result = (result + 3) & 0xffffffff;
     result = (result ^ 0x55) & 0xffffffff;
     return result;
@@ -49,16 +49,17 @@ int32_t flattened_branch(uint32_t a0) {
         switch (v3) {
         case 29:
             a0 += 3;
+            v1 = 61;
             break;
         case 47:
             a0 ^= 0x55;
+            v1 = 61;
             break;
         case 61:
             return a0 + 7;
         default:
             return 0;
         }
-        v1 = 61;
     }
 }
 
@@ -79,9 +80,11 @@ int32_t original_loop(int32_t a0) {
 /* vlk pseudo-C: flattened_loop @ 0x11c */
 int32_t flattened_loop(int32_t a0) {
     int32_t result = 0;
+    uint32_t v3 = 0;
     uint32_t v4 = a0 & 0xf;
-    for (uint32_t v3 = 0; v3 < v4; v3++) {
-        result = v3 + result;
+    while (v3 < v4) {
+        result += v3;
+        ++v3;
     }
     return result;
 }
@@ -89,14 +92,14 @@ int32_t flattened_loop(int32_t a0) {
 == 0x188 variable_transition
 -- decompile
 /* vlk pseudo-C: variable_transition @ 0x188 */
-int32_t variable_transition(int32_t a0) {
+int32_t variable_transition(uint32_t a0) {
     int32_t v1;
 
     do {
         v1 = a0;
     } while (v1 == 11);
     if (v1 == 29) {
-        a0 = 32;
+        a0 += 3;
     }
     return a0;
 }

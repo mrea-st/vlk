@@ -10,17 +10,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct flags;
-struct record;
-struct S1 { uint8_t gap_0x0[0x8]; uint64_t f_8; int16_t f_10; };
-struct S2 { uint64_t f_0; uint64_t f_8; uint64_t f_10; uint64_t f_18; };
+struct big { long a; long b; long c; long d; };
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+struct point { int x; int y; };
+struct record { char tag; uint8_t gap_0x1[0x7]; long value; short count; uint8_t gap_0x12[0x6]; };
+struct rect { struct point min; struct point max; };
+union word { unsigned int u; float f; unsigned char bytes[4]; };
 /* end vlk prelude */
 
 == 0x20210 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x20210 */
-struct point { int x; int y; };
-struct rect { struct point min; struct point max; };
 int rect_area(struct rect *r) {
     return ((uint32_t)r->max.x - r->min.x) * ((uint32_t)r->max.y - r->min.y);
 }
@@ -29,13 +29,10 @@ int rect_area(struct rect *r) {
 -- decompile
 /* vlk pseudo-C: record_total @ 0x20260 */
 long record_total(struct record *items, int n) {
-    int64_t result; /* [sp-28] */
-    int32_t i; /* [sp-2c] */
-
-    result = 0;
-    for (i = 0; i < n; i++) {
-        struct S1 *v5 = (struct S1 *)((uint8_t *)items + (int64_t)i * 24);
-        result += v5->f_8 * v5->f_10;
+    int64_t result = 0;
+    for (int32_t i = 0; i < n; i += 1U) {
+        struct record *v2 = items + i;
+        result += (uint64_t)v2->value * v2->count;
     }
     return result;
 }
@@ -43,61 +40,62 @@ long record_total(struct record *items, int n) {
 == 0x20318 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x20318 */
-int64_t point_add(int64_t a0, int64_t a1) {
-    int64_t local_0; /* [sp-20] */
-    int64_t local_1; /* [sp-28] */
-    int64_t local_2; /* [sp-18] */
+struct point point_add(struct point a, struct point b) {
+    struct point result = {0};
 
-    local_0 = a0;
-    local_1 = a1;
-    *(uint32_t *)&local_2 = (uint32_t)*(int32_t *)&local_0 + *(int32_t *)&local_1;
-    *(uint32_t *)((uint8_t *)&local_2 + 0x4) = (uint32_t)*(int32_t *)((uint8_t *)&local_0 + 0x4) + *(int32_t *)((uint8_t *)&local_1 + 0x4);
-    return local_2;
+    result.x = (uint32_t)a.x + b.x;
+    result.y = (uint32_t)a.y + b.y;
+    return result;
 }
 
 == 0x20378 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x20378 */
-int64_t big_make(struct S2 *a0, uint64_t a1) {
-    a0->f_0 = a1;
-    a0->f_8 = a1 + 1;
-    a0->f_10 = a1 << 1;
-    a0->f_18 = a1 * 3;
-    return (uintptr_t)a0;
+struct big big_make(long seed) {
+    struct big result = {0};
+
+    result.a = seed;
+    result.b = (uint64_t)seed + 1;
+    result.c = (uint64_t)seed << 1;
+    result.d = (uint64_t)seed * 3;
+    return result;
 }
 
 == 0x203d8 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x203d8 */
-long big_sum(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3) {
-    return a0 + a1 + a2 + a3;
+long big_sum(struct big value) {
+    return (uint64_t)value.a + value.b + value.c + value.d;
 }
 
 == 0x20430 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x20430 */
-unsigned char word_low_byte(int32_t a0) {
-    return (uint8_t)a0;
+unsigned char word_low_byte(union word w) {
+    uint64_t w_bits = 0;
+    __builtin_memcpy(&w_bits, &w, 4);
+
+    return w_bits;
 }
 
 == 0x20468 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x20468 */
-unsigned int flags_level(int32_t a0) {
-    int32_t v1 = (uint8_t)a0;
-    if ((v1 & 0x1) == 0) {
-        int32_t v5 = (uint8_t)a0;
-        int32_t v6 = v5 >> 1 & 0x7;
-        return v6;
+unsigned int flags_level(struct flags f) {
+    uint64_t f_bits = 0;
+    __builtin_memcpy(&f_bits, &f, 4);
+
+    if ((f_bits & 0x1) == 0) {
+        int32_t v1 = (uint8_t)f_bits >> 1 & 0x7;
+        return v1;
     }
-    int32_t v7 = (uint8_t)a0;
-    int32_t v8 = v7 >> 4;
-    return v8;
+    int32_t v2 = (uint8_t)f_bits >> 4;
+    return v2;
 }
 
 == 0x204e8 flags_set_mode
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x204e8 */
 void flags_set_mode(struct flags *f, unsigned int mode) {
-    *(uint8_t *)f = *(uint8_t *)f & 0xf1 | (mode & 0x7) << 1;
+    *(uint8_t *)f = *(uint8_t *)f & 0xf1 | ((int32_t)mode & 0x7) << 1;
 }

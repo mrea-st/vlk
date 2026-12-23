@@ -20,6 +20,7 @@ vlk-prototypes.workspace = true
 vlk-types.workspace = true
 
 [dev-dependencies]
+vlk-ir = { path = "../ir", features = ["testing"] }
 object.workspace = true
 vlk-loader = { path = "../loader", features = ["testing"] }
 vlk-eval = { path = "../eval" }

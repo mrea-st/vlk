@@ -18,15 +18,16 @@ extern uint32_t g_3026c; /* address: 0x3026c */
 == 0x20150 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x20150 */
-void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
-    if (n != 0) {
-        unsigned char *v1 = dst + n;
-        do {
-            *dst = *src;
-            ++dst;
-            ++src;
-        } while (dst != v1);
+void copy_bytes(unsigned char *dst, const unsigned char *src, uint32_t n) {
+    if (n == 0) {
+        return;
     }
+    unsigned char *v1 = dst + (int32_t)n;
+    do {
+        *dst = *src;
+        ++dst;
+        ++src;
+    } while (dst != v1);
 }
 
 == 0x20170 fill_bytes
@@ -35,8 +36,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, uint32_t n) {
 /* ref: 0x30268 .got */
 void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
     if (n != 0) {
-        int32_t v1 = g_30268;
-        ((uint32_t (*)())(uintptr_t)(uint32_t)v1)();
+        /* unknown call arguments */ ((uint32_t (*)())(uintptr_t)g_30268)(dst, value, n);
     }
 }
 -- references
@@ -46,9 +46,8 @@ void fill_bytes(unsigned char *dst, unsigned char value, uint32_t n) {
 -- decompile
 /* vlk pseudo-C: string_length @ 0x2019c */
 /* ref: 0x3026c .got */
-uint32_t string_length(char *s) {
-    int32_t v1 = g_3026c;
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v1)();
+uint32_t string_length(const char *s) {
+    return /* unknown call arguments */ ((uint32_t (*)())(uintptr_t)g_3026c)(s);
 }
 -- references
 0x3026c .got
@@ -76,14 +75,14 @@ void grid_set(int row, int col, int value) {
 == 0x20224 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x20224 */
-int32_t pointer_distance(int *begin, int *end) {
+int32_t pointer_distance(const int *begin, const int *end) {
     return (int32_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x20230 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x20230 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 

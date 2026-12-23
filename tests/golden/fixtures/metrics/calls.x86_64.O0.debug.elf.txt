@@ -14,13 +14,13 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-extern uint64_t table[]; /* address: 0x202670 */
+extern int (*table[])(int); /* address: 0x202670 */
 
-int is_even(int);
-int is_odd(int);
-int square(int);
-int twice(int);
-long sum9(long, long, long, long, long, long, long, long, long);
+int is_even(int n);
+int is_odd(int n);
+int square(int x);
+int twice(int x);
+long sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i);
 /* end vlk prelude */
 
 == 0x201310 twice
@@ -49,8 +49,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x201360 */
 /* ref: 0x202670 .data.rel.ro */
 int apply_table(unsigned int index, int x) {
-    uint32_t v1 = index % 3;
-    return ((uint64_t (*)())table[v1])(x & 0xffffffff);
+    return ((uint64_t (*)())(table[index % 3]))(x);
 }
 -- references
 0x202670 .data.rel.ro
@@ -59,17 +58,17 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x2013a0 */
 int apply_pointer(int (*f)(int), int x) {
-    return ((uint32_t)(f(x))) + 1;
+    return (uint32_t)f(x) + 1;
 }
 
 == 0x2013d0 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x2013d0 */
 int factorial(int n) {
-    if (n > 1) {
-        return n * ((uint32_t)(factorial((uint32_t)n - 1)));
+    if (n <= 1) {
+        return 1;
     }
-    return 1;
+    return n * (uint32_t)factorial((uint32_t)n - 1);
 }
 
 == 0x201420 is_odd
@@ -112,12 +111,14 @@ long call_sum9(long x) {
 int sum_varargs(int count, ...) {
     va_list varargs;
     va_start(varargs, count);
+    uint32_t count_2; /* [sp-c] */
     uint32_t total; /* [sp-2c] */
     int i; /* [sp-30] */
 
+    count_2 = count;
     total = 0;
-    for (i = 0; i < count; i++) {
-        total += va_arg(varargs, int);
+    for (i = 0; i < count; i += 1U) {
+        total += (int32_t)va_arg(varargs, int);
     }
     va_end(varargs);
     return total;

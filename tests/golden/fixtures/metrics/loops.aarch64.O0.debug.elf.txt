@@ -13,7 +13,7 @@
 int count_bits(unsigned int x) {
     int32_t result = 0;
     while (x != 0) {
-        result += (x & 0x1);
+        result += x & 0x1;
         x >>= 1;
     }
     return result;
@@ -24,8 +24,8 @@ int count_bits(unsigned int x) {
 /* vlk pseudo-C: sum_until @ 0x2101e8 */
 int sum_until(int limit) {
     int32_t result = 0;
-    for (int32_t i = 1; i <= limit; i = (uint32_t)i + 1) {
-        result = (uint32_t)result + i;
+    for (int32_t i = 1; i <= limit; i += 1U) {
+        result += (uint32_t)i;
     }
     return result;
 }
@@ -33,36 +33,30 @@ int sum_until(int limit) {
 == 0x210244 sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x210244 */
-int sum_till_neg(int *p, int n) {
-    uint32_t total; /* [sp-10] */
-    int i; /* [sp-14] */
-
-    total = 0;
-    for (i = 0; i < n; i++) {
+int sum_till_neg(const int *p, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
         uint32_t v1 = p[i];
         if ((v1 & 0x80000000) != 0) {
-            return total;
+            break;
         }
-        total += v1;
+        result += v1;
     }
-    return total;
+    return result;
 }
 
 == 0x2102bc sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x2102bc */
-int sum_until_zero(int *p, int n) {
-    uint32_t total; /* [sp-10] */
-    int i; /* [sp-14] */
-
-    total = 0;
-    for (i = 0; i < n; i++) {
+int sum_until_zero(const int *p, int n) {
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
         if (p[i] == 0) {
-            return total;
+            break;
         }
         if ((p[i] & 0x80000000) == 0) {
-            total += p[i];
+            result += (uint32_t)p[i];
         }
     }
-    return total;
+    return result;
 }

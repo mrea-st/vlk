@@ -4,10 +4,12 @@
 0x180001050 49 saved_xmm symtab,dwarf,unwind
 0x180001090 23 make_triple symtab,dwarf
 0x1800010b0 54 stack_arguments symtab,dwarf
-0x1800010f0 16 __chkstk symtab,plt
+0x1800010f0 16 __chkstk plt,symtab
 0x180001100 6 imported_value plt
 /* vlk prelude */
 #include <stdint.h>
+
+struct triple { unsigned long long a; unsigned long long b; unsigned long long c; };
 
 uint64_t imported_value();
 /* end vlk prelude */
@@ -17,7 +19,7 @@ uint64_t imported_value();
 /* vlk pseudo-C: call_import @ 0x180001000 */
 /* ref: 0x1800020a0 .rdata */
 int call_import(int value) {
-    return ((uint32_t)(imported_value(value))) + 3;
+    return (uint32_t)imported_value(value) + 3;
 }
 -- references
 0x1800020a0 .rdata
@@ -28,8 +30,9 @@ int call_import(int value) {
 int large_frame(int index) {
     _Alignas(16) uint8_t local_0[0x2000]; /* [sp-2000] */
 
-    *(uint8_t *)((uintptr_t)(local_0) + (index & 0x1fff)) = index;
-    return (int8_t)index;
+    uint16_t v2 = index & 0x1fff;
+    *(uint8_t *)((uintptr_t)(local_0) + v2) = index;
+    return (int8_t)*(uint8_t *)((uintptr_t)(local_0) + v2);
 }
 
 == 0x180001050 saved_xmm
@@ -47,11 +50,6 @@ double saved_xmm(double value) {
 == 0x180001090 make_triple
 -- decompile
 /* vlk pseudo-C: make_triple @ 0x180001090 */
-struct triple {
-    __attribute__((aligned(8))) unsigned long long a;
-    unsigned long long b;
-    unsigned long long c;
-};
 struct triple make_triple(unsigned long long value) {
     struct triple result = {0};
 

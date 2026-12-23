@@ -16,9 +16,9 @@ void __wasm_call_ctors(void) {
 == 0x100000192 pick
 -- decompile
 /* vlk pseudo-C: pick @ 0x100000192 */
-/* ref: 0x10014 .data */
+/* ref: 0x10014 -> 0x10000 "test-aarch64-string" */
 int32_t pick(void) {
     return *(int8_t *)((uint64_t)kName_10014 + 0x2);
 }
 -- references
-0x10014 .data
+0x10014 -> 0x10000 "test-aarch64-string"

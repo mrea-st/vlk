@@ -1,13 +1,10 @@
-# powerpc64/imports.O2.stripped.so: elf powerpc64 no entry, 12 functions, 0 lift failures, 0 unsupported, 0 gotos
+# powerpc64/imports.O2.stripped.so: elf powerpc64 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
 0x104a0 112 report dynamic,unwind,prologue
 0x10510 96 - unwind,prologue
 0x10570 56 forward dynamic,unwind,prologue
 0x105b0 36 chain dynamic,unwind,prologue
 0x105e0 44 - unwind,prologue
 0x10610 116 copy dynamic,unwind,prologue
-0x10684 4 - prologue
-0x10688 4 - prologue
-0x1068c 4 - prologue
 0x10690 20 puts plt,prologue
 0x106a4 20 strlen plt,prologue
 0x106b8 20 memcpy plt,prologue
@@ -18,8 +15,8 @@
 
 extern uint32_t sink; /* address: 0x30828 */
 
-int32_t sub_10510();
-uint64_t sub_105e0();
+int32_t sub_10510(uint8_t *a0, int32_t a1);
+int32_t sub_105e0(int32_t a0);
 /* end vlk prelude */
 
 == 0x104a0 report
@@ -28,8 +25,7 @@ uint64_t sub_105e0();
 int32_t report(const char *s) {
     puts(s);
     size_t len = strlen(s);
-    int32_t v4 = sub_10510(s, 3);
-    return v4 + len;
+    return sub_10510((uint8_t *)s, 3) + len;
 }
 
 == 0x10510 -
@@ -39,13 +35,11 @@ int32_t report(const char *s) {
 int32_t sub_10510(uint8_t *a0, int32_t a1) {
     int32_t v1 = *a0;
     int32_t result = 0;
-    if (v1 != 0) {
-        do {
-            result = (uint32_t)a1 * v1 + result;
-            sink = result;
-            v1 = a0[1];
-            ++a0;
-        } while (v1 != 0);
+    while (v1 != 0) {
+        result += (uint32_t)a1 * v1;
+        sink = result;
+        v1 = a0[1];
+        ++a0;
     }
     return result;
 }
@@ -81,30 +75,9 @@ int32_t sub_105e0(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: copy @ 0x10610 */
 int32_t copy(void *dst, const char *s) {
-    size_t len = strlen(s);
+    uint64_t len = strlen(s);
     memcpy(dst, s, len + 1);
     return sub_10510(dst, 1);
-}
-
-== 0x10684 -
--- decompile
-/* vlk pseudo-C: sub_10684 @ 0x10684 */
-int32_t sub_10684(void) {
-    __builtin_trap();
-}
-
-== 0x10688 -
--- decompile
-/* vlk pseudo-C: sub_10688 @ 0x10688 */
-int32_t sub_10688(void) {
-    __builtin_trap();
-}
-
-== 0x1068c -
--- decompile
-/* vlk pseudo-C: sub_1068c @ 0x1068c */
-int32_t sub_1068c(void) {
-    __builtin_trap();
 }
 
 == 0x10690 puts

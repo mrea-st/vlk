@@ -5,7 +5,7 @@ use vlk_loader::loader::{Function, Section};
 
 #[test]
 fn pointer_offsets_smt_preserve_native_addresses() {
-    use vlk_smt::smt::{Proofs, raw_bin};
+    use vlk_smt::smt::Proofs;
     let program = vlk_program::program::Program::new(Image::from_code(Isa::I386, 0, Vec::new()));
     let tracker = Tracker {
         program: &program,
@@ -23,15 +23,15 @@ fn pointer_offsets_smt_preserve_native_addresses() {
         i64::MAX as u64,
         u64::MAX,
     ] {
-        let before = raw_bin(
+        let before = Expr::unfolded(
             BinOp::And,
-            raw_bin(BinOp::Add, Expr::reg(4, 64), Expr::number(offset)),
+            Expr::unfolded(BinOp::Add, Expr::reg(4, 64), Expr::number(offset)),
             Expr::number(u64::from(u32::MAX)),
         );
         let Value::Sym(_, narrowed) = tracker.eval(&State::entry(), &before, (0, 0), &mut 0) else {
             panic!("symbolic pointer must retain its base");
         };
-        let after = raw_bin(BinOp::Add, Expr::reg(4, 32), Expr::number(narrowed));
+        let after = Expr::unfolded(BinOp::Add, Expr::reg(4, 32), Expr::number(narrowed));
         proofs.expression(format!("pointer-offset/{offset:x}"), &before, &after, 32);
     }
     if Proofs::available() {

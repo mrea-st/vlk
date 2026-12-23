@@ -22,9 +22,9 @@ struct S1 {
 };
 struct S3 { uint8_t gap_0x0[0x10]; struct S1 *f_10; uint32_t f_18; };
 
-int32_t sub_180001040();
-int32_t sub_1800010d0();
-void sub_180001000();
+int32_t sub_180001040(struct S1 *a0, int32_t a1);
+int32_t sub_1800010d0(struct S1 *a0, int32_t a1);
+void sub_180001000(struct S1 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x180001000 -
@@ -32,9 +32,8 @@ void sub_180001000();
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 void sub_180001000(struct S1 *a0, int32_t a1) {
     uint8_t v2 = a1 & 0xf;
-    uint16_t v3 = a0->f_20[v2].f_0;
-    a0->f_20[v2].f_0 = v3 + 1;
-    a0->f_10 += 1;
+    ++a0->f_20[v2].f_0;
+    ++a0->f_10;
 }
 
 == 0x180001040 -
@@ -50,8 +49,8 @@ int32_t sub_180001040(struct S1 *a0, int32_t a1) {
         *v1 = (uintptr_t)(v2 + 0x1);
         a0->f_8[a0->f_1c + a0->f_18] = *v2;
         uint32_t *v5 = a0->f_0;
-        v5[2] += -1;
-        a0->f_18 += 1;
+        --v5[2];
+        ++a0->f_18;
     }
     return 0;
 }
@@ -60,18 +59,18 @@ int32_t sub_180001040(struct S1 *a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_1800010d0 @ 0x1800010d0 */
 int32_t sub_1800010d0(struct S1 *a0, int32_t a1) {
-    int32_t v1 = sub_180001040(a0, a1 & 0xffffffff);
-    if (v1 == 0 && a0->f_18 != 0) {
-        sub_180001000(a0, a0->f_8[a0->f_1c]);
-        a0->f_1c += 1;
-        a0->f_18 += -1;
-        a0->f_60 = a0->f_60 << 1 | a0->f_14 & 0x1;
-        if (a0->f_68 < 0) {
-            a0->f_68 = a0->f_1c;
-        }
-        return a0->f_64;
+    int32_t v1 = sub_180001040(a0, a1);
+    if (v1 != 0 || a0->f_18 == 0) {
+        return -1;
     }
-    return -1;
+    sub_180001000(a0, a0->f_8[a0->f_1c]);
+    ++a0->f_1c;
+    --a0->f_18;
+    a0->f_60 = a0->f_60 << 1 | a0->f_14 & 0x1;
+    if (a0->f_68 < 0) {
+        a0->f_68 = a0->f_1c;
+    }
+    return a0->f_64;
 }
 
 == 0x1800011a0 -
@@ -79,10 +78,10 @@ int32_t sub_1800010d0(struct S1 *a0, int32_t a1) {
 /* vlk pseudo-C: sub_1800011a0 @ 0x1800011a0 */
 int32_t sub_1800011a0(struct S3 *a0, int32_t a1) {
     struct S1 *v1 = a0->f_10;
-    if (v1 != 0 && v1->f_0 == a0) {
-        int32_t v2 = sub_1800010d0(v1, (uint32_t)a1);
-        a0->f_18 += v1->f_10;
-        return v2;
+    if (v1 == 0 || v1->f_0 != a0) {
+        return -2;
     }
-    return -2;
+    int32_t v2 = sub_1800010d0(v1, a1);
+    a0->f_18 += v1->f_10;
+    return v2;
 }

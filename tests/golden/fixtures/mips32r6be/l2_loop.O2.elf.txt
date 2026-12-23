@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x30240 */
+extern volatile int sink; /* address: 0x30240 */
 /* end vlk prelude */
 
 == 0x20150 sum_while
@@ -14,17 +14,17 @@ extern uint32_t sink; /* address: 0x30240 */
 /* vlk pseudo-C: sum_while @ 0x20150 */
 /* ref: 0x30240 .bss */
 int sum_while(int n) {
-    int32_t v1 = 0;
+    int32_t result = 0;
     if (n <= 0) {
-        return 0;
+        return result;
     }
     uint32_t v2 = 0;
-    do {
-        v1 = v2 + v1;
+    while (n != v2) {
+        result += v2;
         ++v2;
-        sink = v1;
-    } while (n != v2);
-    return v1;
+        sink = result;
+    }
+    return result;
 }
 -- references
 0x30240 .bss
@@ -37,12 +37,12 @@ int count_down(int n) {
     int32_t result = n < 2;
     uint32_t v2 = 1;
     result = (result == 0 ? n : 0) | (result != 0);
-    uint32_t v6 = result;
+    uint32_t v4 = result;
     do {
         sink = v2;
-        --v6;
+        --v4;
         ++v2;
-    } while (v6 != 0);
+    } while (v4 != 0);
     return result;
 }
 -- references
@@ -53,17 +53,17 @@ int count_down(int n) {
 /* vlk pseudo-C: sum_skip_odd @ 0x201bc */
 /* ref: 0x30240 .bss */
 int sum_skip_odd(int n) {
-    int32_t v1 = 0;
+    int32_t result = 0;
     if (n <= 0) {
-        return 0;
+        return result;
     }
-    for (int32_t i = 0; i < n; i++) {
+    for (uint32_t i = 0; n != i; i++) {
         if ((i & 0x1) != 0) {
-            v1 = (uint32_t)v1 + i;
-            sink = v1;
+            result += i;
+            sink = result;
         }
     }
-    return v1;
+    return result;
 }
 -- references
 0x30240 .bss
@@ -71,17 +71,17 @@ int sum_skip_odd(int n) {
 == 0x201fc find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x201fc */
-int find_first(int *p, int n, int v) {
+int find_first(const int *p, int n, int v) {
     if (n <= 0) {
         return -1;
     }
     int32_t v1 = 0;
-    while (*p != v) {
-        v1 = (uint32_t)v1 + 1;
-        ++p;
-        if (n == v1) {
-            return -1;
+    while (n != v1) {
+        if (*p == v) {
+            return v1;
         }
+        ++v1;
+        ++p;
     }
-    return v1;
+    return -1;
 }

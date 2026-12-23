@@ -12,13 +12,13 @@
 
 extern uint32_t g; /* address: 0x402314 */
 
-uint64_t sw();
-void a();
-void b();
-void c();
-void d();
-void e();
-void f();
+int32_t sw(uint32_t a0);
+void a(void);
+void b(void);
+void c(void);
+void d(void);
+void e(void);
+void f(void);
 /* end vlk prelude */
 
 == 0x401260 a
@@ -26,7 +26,7 @@ void f();
 /* vlk pseudo-C: a @ 0x401260 */
 /* ref: 0x402314 .bss */
 void a(void) {
-    g += 1;
+    ++g;
 }
 -- references
 0x402314 .bss
@@ -46,7 +46,7 @@ void b(void) {
 /* vlk pseudo-C: c @ 0x401280 */
 /* ref: 0x402314 .bss */
 void c(void) {
-    g ^= 7;
+    g ^= 0x7;
 }
 -- references
 0x402314 .bss
@@ -56,7 +56,7 @@ void c(void) {
 /* vlk pseudo-C: d @ 0x401288 */
 /* ref: 0x402314 .bss */
 void d(void) {
-    g += -9;
+    g -= 9;
 }
 -- references
 0x402314 .bss
@@ -66,7 +66,7 @@ void d(void) {
 /* vlk pseudo-C: e @ 0x401290 */
 /* ref: 0x402314 .bss */
 void e(void) {
-    g = g << 1;
+    g <<= 1;
 }
 -- references
 0x402314 .bss
@@ -76,7 +76,7 @@ void e(void) {
 /* vlk pseudo-C: f @ 0x401298 */
 /* ref: 0x402314 .bss */
 void f(void) {
-    g |= 5;
+    g |= 0x5;
 }
 -- references
 0x402314 .bss
@@ -86,32 +86,28 @@ void f(void) {
 /* vlk pseudo-C: sw @ 0x4012a0 */
 /* ref: 0x402314 .bss */
 int32_t sw(uint32_t a0) {
-    uint32_t v1 = a0 - 5;
-    if (v1 > 5) {
-        g = 0;
-        return g;
-    }
-    switch (v1 + 5) {
+    switch (a0) {
     case 5:
         a();
-        return g;
+        break;
     case 6:
         b();
-        return g;
+        break;
     case 7:
         c();
-        return g;
+        break;
     case 8:
         d();
-        return g;
+        break;
     case 9:
         e();
-        return g;
+        break;
     case 10:
         f();
-        return g;
+        break;
     default:
-        __builtin_unreachable();
+        g = 0;
+        break;
     }
     return g;
 }

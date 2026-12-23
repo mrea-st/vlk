@@ -169,8 +169,9 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
     lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.
     let kept = |register: u16, found: Expr| {
-        Expr::choice(
+        Expr::select(
             Cond::Eq,
+            half,
             difference.clone(),
             Expr::number(0),
             Expr::reg(register, 64),

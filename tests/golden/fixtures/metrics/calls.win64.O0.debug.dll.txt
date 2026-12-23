@@ -11,16 +11,16 @@
 0x1800011c0 80 call_sum9 symtab,dwarf,unwind
 0x180001210 104 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
-static const uint64_t table[3] = {0x180001000, 0x180001010, 0x180001000}; /* address: 0x180002000 */
+extern int (*table[])(int); /* address: 0x180002000 */
 
-int is_even(int);
-int is_odd(int);
-int square(int);
-int twice(int);
-int32_t sum9(int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
-uint64_t *vlk_return_address_slot(void); /* target frame's return-address slot */
+int is_even(int n);
+int is_odd(int n);
+int square(int x);
+int twice(int x);
+int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i);
 /* end vlk prelude */
 
 == 0x180001000 twice
@@ -49,8 +49,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x180001040 */
 /* ref: 0x180002000 .rdata */
 int apply_table(unsigned int index, int x) {
-    uint32_t v1 = index % 3;
-    return ((uint64_t (*)())table[v1])(x & 0xffffffff);
+    return ((uint64_t (*)())(table[index % 3]))(x);
 }
 -- references
 0x180002000 .rdata
@@ -59,17 +58,17 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x180001080 */
 int apply_pointer(int (*f)(int), int x) {
-    return ((uint32_t)(f(x))) + 1;
+    return (uint32_t)f(x) + 1;
 }
 
 == 0x1800010a0 factorial
 -- decompile
 /* vlk pseudo-C: factorial @ 0x1800010a0 */
 int factorial(int n) {
-    if (n > 1) {
-        return n * ((uint32_t)(factorial((uint32_t)n - 1)));
+    if (n <= 1) {
+        return 1;
     }
-    return 1;
+    return n * (uint32_t)factorial((uint32_t)n - 1);
 }
 
 == 0x1800010f0 is_odd
@@ -121,24 +120,17 @@ int32_t call_sum9(int32_t x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x180001210 */
 int sum_varargs(int count, ...) {
-    uint64_t v2;
-    uint64_t v3;
-    uint64_t v4;
-    int32_t local_3; /* [sp-4] */
-    uint32_t *local_4; /* [sp-10] */
+    va_list varargs;
+    va_start(varargs, count);
+    uint32_t local_0; /* [sp-4] */
     uint32_t result; /* [sp-14] */
     int32_t i; /* [sp-18] */
 
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x20) = v4;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x18) = v3;
-    *(uint64_t *)((uint8_t *)vlk_return_address_slot() + 0x10) = v2;
-    local_3 = count;
-    local_4 = (uint32_t *)(((uint8_t *)vlk_return_address_slot() + 0x10));
+    local_0 = count;
     result = 0;
-    for (i = 0; i < local_3; i++) {
-        uint32_t *v1 = local_4;
-        local_4 = v1 + 0x2;
-        result += *v1;
+    for (i = 0; i < count; i += 1U) {
+        result += (int32_t)va_arg(varargs, int);
     }
+    va_end(varargs);
     return result;
 }

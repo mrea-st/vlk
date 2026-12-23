@@ -29,8 +29,8 @@ int32_t widen_mul(uint32_t a0, uint32_t a1) {
 == 0x111ae mixed_sign
 -- decompile
 /* vlk pseudo-C: mixed_sign @ 0x111ae */
-int32_t mixed_sign(int32_t a0, uint32_t a1) {
-    return a0 - a1;
+uint64_t mixed_sign(int32_t a0, uint32_t a1) {
+    return (int64_t)a0 - a1;
 }
 
 == 0x111be in_range
@@ -43,7 +43,7 @@ int32_t in_range(int32_t a0, int32_t a1, int32_t a2) {
 == 0x111ce rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x111ce */
-int32_t rotate_left(uint32_t a0, uint32_t a1) {
+uint32_t rotate_left(uint32_t a0, uint32_t a1) {
     return a0 >> (-a1 & 0x1f) | a0 << (a1 & 0x1f);
 }
 
@@ -51,15 +51,12 @@ int32_t rotate_left(uint32_t a0, uint32_t a1) {
 -- decompile
 /* vlk pseudo-C: popcount @ 0x111de */
 int32_t popcount(uint32_t a0) {
-    int32_t v1 = 0;
-    if (a0 == 0) {
-        return 0;
-    }
-    do {
+    int32_t result = 0;
+    while (a0 != 0) {
         a0 &= a0 - 1;
-        v1 = (uint32_t)v1 + 1;
-    } while (a0 != 0);
-    return v1;
+        result += 1U;
+    }
+    return result;
 }
 
 == 0x111f0 byte_swap
@@ -75,10 +72,10 @@ uint32_t byte_swap(uint32_t a0) {
 int32_t min3(int32_t a0, int32_t a1, int32_t a2) {
     if (a0 >= a1) {
         int32_t v1 = a1;
-        if (a1 < a2) {
-            return v1;
+        if (a1 >= a2) {
+            return a2;
         }
-        return a2;
+        return v1;
     }
     if (a0 >= a2) {
         return a2;

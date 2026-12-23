@@ -22,22 +22,22 @@
 
 extern uint32_t g_202760; /* address: 0x202760 */
 
-void sub_2014f0();
-void sub_201510();
-void sub_201530();
-void sub_201550();
-void sub_201570();
-void sub_201590();
-void sub_2015b0();
-void sub_2015d0();
-void sub_2015f0();
-void sub_201610();
-void sub_201630();
-void sub_201650();
-void sub_201670();
-void sub_201690();
-void sub_2016b0();
-void sub_2016d0();
+void sub_2014f0(void);
+void sub_201510(void);
+void sub_201530(void);
+void sub_201550(void);
+void sub_201570(void);
+void sub_201590(void);
+void sub_2015b0(void);
+void sub_2015d0(void);
+void sub_2015f0(void);
+void sub_201610(void);
+void sub_201630(void);
+void sub_201650(void);
+void sub_201670(void);
+void sub_201690(void);
+void sub_2016b0(void);
+void sub_2016d0(void);
 /* end vlk prelude */
 
 == 0x201400 -
@@ -46,62 +46,59 @@ void sub_2016d0();
 /* ref: 0x200158 .rodata */
 /* ref: 0x202760 .bss */
 int32_t sub_201400(int32_t a0) {
-    uint32_t v1 = (uint32_t)a0 - 10;
-    if (v1 <= 15) {
-        switch (v1 + 10) {
-        case 10:
-            sub_2014f0();
-            return g_202760;
-        case 11:
-            sub_201510();
-            return g_202760;
-        case 12:
-            sub_201530();
-            return g_202760;
-        case 13:
-            sub_201550();
-            return g_202760;
-        case 14:
-            sub_201570();
-            return g_202760;
-        case 15:
-            sub_201590();
-            return g_202760;
-        case 16:
-            sub_2015b0();
-            return g_202760;
-        case 17:
-            sub_2015d0();
-            return g_202760;
-        case 18:
-            sub_2015f0();
-            return g_202760;
-        case 19:
-            sub_201610();
-            return g_202760;
-        case 20:
-            sub_201630();
-            return g_202760;
-        case 21:
-            sub_201650();
-            return g_202760;
-        case 22:
-            sub_201670();
-            return g_202760;
-        case 23:
-            sub_201690();
-            return g_202760;
-        case 24:
-            sub_2016b0();
-            return g_202760;
-        case 25:
-            sub_2016d0();
-            return g_202760;
-        default:
-            break;
-        }
+    switch (a0) {
+    case 10:
+        sub_2014f0();
+        break;
+    case 11:
+        sub_201510();
+        break;
+    case 12:
+        sub_201530();
+        break;
+    case 13:
+        sub_201550();
+        break;
+    case 14:
+        sub_201570();
+        break;
+    case 15:
+        sub_201590();
+        break;
+    case 16:
+        sub_2015b0();
+        break;
+    case 17:
+        sub_2015d0();
+        break;
+    case 18:
+        sub_2015f0();
+        break;
+    case 19:
+        sub_201610();
+        break;
+    case 20:
+        sub_201630();
+        break;
+    case 21:
+        sub_201650();
+        break;
+    case 22:
+        sub_201670();
+        break;
+    case 23:
+        sub_201690();
+        break;
+    case 24:
+        sub_2016b0();
+        break;
+    case 25:
+        sub_2016d0();
+        break;
+    default:
+        g_202760 = 0;
+        break;
     }
-    g_202760 = 0;
     return g_202760;
 }
 -- references
@@ -123,7 +120,7 @@ void sub_2014f0(void) {
 /* vlk pseudo-C: sub_201510 @ 0x201510 */
 /* ref: 0x202760 .bss */
 void sub_201510(void) {
-    g_202760 ^= 18;
+    g_202760 ^= 0x12;
 }
 -- references
 0x202760 .bss
@@ -143,7 +140,7 @@ void sub_201530(void) {
 /* vlk pseudo-C: sub_201550 @ 0x201550 */
 /* ref: 0x202760 .bss */
 void sub_201550(void) {
-    g_202760 |= 32;
+    g_202760 |= 0x20;
 }
 -- references
 0x202760 .bss
@@ -163,7 +160,7 @@ void sub_201570(void) {
 /* vlk pseudo-C: sub_201590 @ 0x201590 */
 /* ref: 0x202760 .bss */
 void sub_201590(void) {
-    g_202760 ^= 46;
+    g_202760 ^= 0x2e;
 }
 -- references
 0x202760 .bss
@@ -183,7 +180,7 @@ void sub_2015b0(void) {
 /* vlk pseudo-C: sub_2015d0 @ 0x2015d0 */
 /* ref: 0x202760 .bss */
 void sub_2015d0(void) {
-    g_202760 |= 60;
+    g_202760 |= 0x3c;
 }
 -- references
 0x202760 .bss
@@ -203,7 +200,7 @@ void sub_2015f0(void) {
 /* vlk pseudo-C: sub_201610 @ 0x201610 */
 /* ref: 0x202760 .bss */
 void sub_201610(void) {
-    g_202760 ^= 74;
+    g_202760 ^= 0x4a;
 }
 -- references
 0x202760 .bss
@@ -223,7 +220,7 @@ void sub_201630(void) {
 /* vlk pseudo-C: sub_201650 @ 0x201650 */
 /* ref: 0x202760 .bss */
 void sub_201650(void) {
-    g_202760 |= 88;
+    g_202760 |= 0x58;
 }
 -- references
 0x202760 .bss
@@ -243,7 +240,7 @@ void sub_201670(void) {
 /* vlk pseudo-C: sub_201690 @ 0x201690 */
 /* ref: 0x202760 .bss */
 void sub_201690(void) {
-    g_202760 ^= 102;
+    g_202760 ^= 0x66;
 }
 -- references
 0x202760 .bss
@@ -263,7 +260,7 @@ void sub_2016b0(void) {
 /* vlk pseudo-C: sub_2016d0 @ 0x2016d0 */
 /* ref: 0x202760 .bss */
 void sub_2016d0(void) {
-    g_202760 |= 116;
+    g_202760 |= 0x74;
 }
 -- references
 0x202760 .bss
@@ -272,13 +269,13 @@ void sub_2016d0(void) {
 -- decompile
 /* vlk pseudo-C: sub_2016f0 @ 0x2016f0 */
 int32_t sub_2016f0(int32_t a0) {
-    if ((uint32_t)a0 - 1 == 0) {
+    if (a0 == 1) {
         return 100;
     }
-    if ((uint32_t)a0 - 50 == 0) {
+    if (a0 == 50) {
         return 7;
     }
-    if ((uint32_t)a0 - 300 == 0) {
+    if (a0 == 300) {
         return 300;
     }
     return -1;

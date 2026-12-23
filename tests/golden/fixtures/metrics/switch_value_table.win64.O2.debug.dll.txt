@@ -15,7 +15,8 @@ int dispatch(int x) {
     if (v1 > 4) {
         return 0;
     }
-    return g_180002000[v1];
+    int32_t v3 = g_180002000[v1];
+    return v3;
 }
 -- references
 0x180002000 .rdata

@@ -6,6 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "Intermediate representation of the vlk decompiler"
 
+[features]
+testing = []
+
 [dependencies]
 rustc-hash.workspace = true
 serde.workspace = true

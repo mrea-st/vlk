@@ -876,7 +876,12 @@ fn element_terms<'e>(addr: &'e Expr, ctx: &Ctx<'_>) -> Option<(String, u64, Expr
                             .offset_scale
                             .is_some_and(|scale| scale.is_multiple_of(size))
                     {
-                        add(Expr::bin(BinOp::DivS, (*other).clone(), Expr::number(size)));
+                        add(Expr::op(
+                            BinOp::DivS,
+                            *width,
+                            (*other).clone(),
+                            Expr::number(size),
+                        ));
                         continue;
                     }
                     return None;

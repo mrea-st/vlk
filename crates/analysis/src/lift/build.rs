@@ -2,7 +2,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_base::error::LiftError;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind, visit};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
 
@@ -44,6 +44,79 @@ fn finish_instruction<M: Machine>(machine: &mut M, instruction: &M::Instruction,
         state.pending = None;
     }
     state.touched |= sets || state.written || (unsupported && !reads);
+}
+
+/// Lets `stmts`, which the instruction at `range` became, go to or use the place that stands
+/// for what a relocation puts there that was not applied. Returns what to say where they
+/// cannot; `flags` tells whether the instruction sets flags, whose operands are not among them.
+fn unresolved(
+    image: &Image,
+    range: std::ops::Range<u64>,
+    stmts: &mut [Stmt],
+    flags: bool,
+) -> Option<String> {
+    let start = range.start;
+    let (at, relocation) = image.unresolved_relocations.range(range).next()?;
+    let place = [start, *at]
+        .iter()
+        .find_map(|at| image.relocations.get(at).copied());
+    let branches = stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Br { target, .. }
+        | StmtKind::Brif { target, .. }
+        | StmtKind::BrifFlags { target, .. } => place == Some(*target),
+        StmtKind::Call(call) => place.is_some() && call.target == place,
+        _ => false,
+    });
+    if branches || !flags && place.is_some_and(|place| uses_place(stmts, place)) {
+        return None;
+    }
+    let relocation = vlk_base::text::in_comment(relocation);
+    Some(format!("relocation not applied at 0x{at:x}: {relocation}"))
+}
+
+/// Makes `place` the address that `stmts` form, or read or write at, unless they do more.
+fn uses_place(stmts: &mut [Stmt], place: u64) -> bool {
+    let mut registers = 0;
+    let simple = stmts.iter().all(|stmt| match &stmt.kind {
+        StmtKind::Assign { dest, .. } => {
+            registers += usize::from(!vlk_ir::ir::is_temp(dest.index));
+            true
+        }
+        // A constant may be what the relocation gives, as may the address.
+        StmtKind::Store { value, .. } => !matches!(value, Expr::Const(..)),
+        _ => false,
+    });
+    if stmts.is_empty() || !simple || registers > 1 {
+        return false;
+    }
+    for stmt in stmts {
+        match &mut stmt.kind {
+            StmtKind::Assign { value, .. } => {
+                if !loads_at(value, place) {
+                    *value = Expr::address(place);
+                }
+            }
+            StmtKind::Store { addr, value, .. } => {
+                *addr = Expr::address(place);
+                loads_at(value, place);
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Makes `place` the address of the loads in `value`, and says whether it has any.
+fn loads_at(value: &mut Expr, place: u64) -> bool {
+    if let Expr::Load { addr, .. } = value {
+        **addr = Expr::address(place);
+        return true;
+    }
+    let mut any = false;
+    for child in visit::children_mut(value) {
+        any |= loads_at(child, place);
+    }
+    any
 }
 
 fn begin<M: Machine>(machine: &mut M, calls: &mut calls::Calls, carried: &Carried, address: u64) {
@@ -300,7 +373,16 @@ fn build<M: Machine>(
         if mode == Mode::Execution {
             machine.out().stmts.push(execution::marker(d.pc));
         }
+        let first = machine.out().stmts.len();
         let mut ended = machine.step(&d.instruction, d.pc);
+        let out = machine.out();
+        let flags = out.flags.written;
+        let new = out.stmts.get_mut(first..).unwrap_or_default();
+        if let Some(note) = unresolved(image, d.pc..d.next, new, flags) {
+            machine.out().give_up(first, note);
+            machine.take_extra_blocks();
+            ended = false;
+        }
         finish_instruction(&mut machine, &d.instruction, from);
         let facts = (mode == Mode::Execution).then(|| execution::Facts::of(&machine, d));
         let out = machine.out();

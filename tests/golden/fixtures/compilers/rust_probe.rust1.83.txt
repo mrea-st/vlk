@@ -1,4 +1,4 @@
-# compilers/rust_probe.rust1.83: elf x86_64 0x68a0, 501 functions, 0 lift failures, 0 unsupported, 1255 gotos
+# compilers/rust_probe.rust1.83: elf x86_64 0x68a0, 501 functions, 0 lift failures, 0 unsupported, 843 gotos
 0x5000 27 _init symtab
 0x5030 16 __tls_get_addr plt
 0x5040 16 _Unwind_Resume plt
@@ -58,7 +58,7 @@
 0x6980 16 frame_dummy symtab
 0x6990 13 std::rt::lang_start::{{closure}} symtab,unwind
 0x69a0 5 std::sys::backtrace::__rust_begin_short_backtrace symtab,unwind
-0x69b0 13 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
+0x69b0 13 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::h8109d7ea87b4c290 symtab,unwind
 0x69c0 99 rust_probe::main symtab,unwind
 0x6a30 39 main symtab,unwind,call
 0x6a60 5 __rust_alloc symtab,unwind
@@ -66,12 +66,12 @@
 0x6a80 5 __rust_realloc symtab,unwind
 0x6a90 5 __rust_alloc_zeroed symtab,unwind
 0x6aa0 5 __rust_alloc_error_handler symtab,unwind
-0x6ab0 26 <T as core::any::Any>::type_id symtab,unwind
-0x6ad0 26 <T as core::any::Any>::type_id symtab,unwind
-0x6af0 26 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x6b10 39 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x6b40 24 <&T as core::fmt::Display>::fmt symtab,unwind
-0x6b60 124 <&T as core::fmt::Display>::fmt symtab,unwind
+0x6ab0 26 _$LT$T$u20$as$u20$core..any..Any$GT$::type_id::h077c7ddc12692fbc symtab,unwind
+0x6ad0 26 _$LT$T$u20$as$u20$core..any..Any$GT$::type_id::heb9e9f6a0de930c9 symtab,unwind
+0x6af0 26 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h1b936542e2e8545c symtab,unwind
+0x6b10 39 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h31faa68dbfc7d170 symtab,unwind
+0x6b40 24 _$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$::fmt::h47e87377b8d66034 symtab,unwind
+0x6b60 124 _$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$::fmt::he64f56a0be9466ac symtab,unwind
 0x6be0 404 core::fmt::Write::write_char symtab,unwind
 0x6d80 246 core::fmt::Write::write_char symtab,unwind
 0x6e80 261 core::fmt::Write::write_char symtab,unwind
@@ -79,59 +79,59 @@
 0x6fb0 21 core::fmt::Write::write_fmt symtab,unwind
 0x6fd0 21 core::fmt::Write::write_fmt symtab,unwind
 0x6ff0 21 core::fmt::Write::write_fmt symtab,unwind
-0x7010 130 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x70a0 73 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x70f0 129 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x7180 17 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x71a0 10 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x71b0 30 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x71d0 17 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x71f0 10 core::ops::function::FnOnce::call_once{{vtable.shim}} symtab,unwind
-0x7200 21 core::ptr::drop_in_place<alloc::sync::Arc<std::sync::mutex::Mutex<alloc::vec::Vec<u8>>>> symtab,unwind
-0x7220 201 core::ptr::drop_in_place<alloc::collections::btree::map::BTreeMap<u64,gimli::read::abbrev::Abbreviation>> symtab,unwind
-0x72f0 136 core::ptr::drop_in_place<alloc::vec::Vec<std::backtrace_rs::symbolize::gimli::parse_running_mmaps::MapsEntry>> symtab,unwind
-0x7380 305 core::ptr::drop_in_place<addr2line::Context<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>> symtab,unwind
-0x74c0 242 core::ptr::drop_in_place<addr2line::ResUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>> symtab,unwind
-0x75c0 74 core::ptr::drop_in_place<addr2line::SupUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>> symtab,unwind
-0x7610 91 core::ptr::drop_in_place<gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>> symtab,unwind
-0x7670 74 core::ptr::drop_in_place<gimli::read::dwarf::Unit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,usize>> symtab,unwind
-0x76c0 198 core::ptr::drop_in_place<alloc::vec::Vec<addr2line::ResUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>> symtab,unwind
-0x7790 245 core::ptr::drop_in_place<alloc::vec::Vec<addr2line::SupUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>> symtab,unwind
-0x7890 190 core::ptr::drop_in_place<alloc::boxed::Box<[addr2line::ResUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>]>> symtab,unwind
-0x7950 237 core::ptr::drop_in_place<alloc::boxed::Box<[addr2line::SupUnit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>]>> symtab,unwind
-0x7a40 91 core::ptr::drop_in_place<alloc::sync::ArcInner<gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>> symtab,unwind
-0x7aa0 50 core::ptr::drop_in_place<core::result::Result<addr2line::FrameIter<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>,gimli::read::Error>> symtab,unwind
-0x7ae0 59 core::ptr::drop_in_place<std::sync::reentrant_lock::ReentrantLockGuard<core::cell::RefCell<std::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>>>> symtab,unwind
-0x7b20 153 core::ptr::drop_in_place<core::option::Option<gimli::read::line::IncompleteLineProgram<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,usize>>> symtab,unwind
-0x7bc0 229 core::ptr::drop_in_place<core::result::Result<addr2line::function::Functions<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>,gimli::read::Error>> symtab,unwind
-0x7cb0 36 core::ptr::drop_in_place<std::sys::thread_local::native::lazy::State<core::cell::Cell<core::option::Option<alloc::sync::Arc<std::sync::mutex::Mutex<alloc::vec::Vec<u8>>>>>,()>> symtab,unwind
-0x7ce0 100 core::ptr::drop_in_place<(gimli::read::UnitOffset,addr2line::lazy::LazyCell<core::result::Result<addr2line::function::Function<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>,gimli::read::Error>>)> symtab,unwind
-0x7d50 188 core::ptr::drop_in_place<alloc::vec::Vec<(gimli::read::UnitOffset,addr2line::lazy::LazyCell<core::result::Result<addr2line::function::Function<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>,gimli::read::Error>>)>> symtab,unwind
-0x7e10 144 core::ptr::drop_in_place<gimli::read::line::LineRows<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,gimli::read::line::IncompleteLineProgram<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,usize>,usize>> symtab,unwind
-0x7ea0 115 core::ptr::drop_in_place<<alloc::collections::btree::map::IntoIter<K,V,A> as core::ops::drop::Drop>::drop::DropGuard<u64,core::result::Result<alloc::sync::Arc<gimli::read::abbrev::Abbreviations>,gimli::read::Error>,alloc::alloc::Global>> symtab,unwind
-0x7f20 120 core::ptr::drop_in_place<(alloc::sync::Arc<gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>,gimli::read::dwarf::Unit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,usize>)> symtab,unwind
-0x7fa0 175 core::ptr::drop_in_place<alloc::boxed::Box<[(gimli::read::UnitOffset,addr2line::lazy::LazyCell<core::result::Result<addr2line::function::Function<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>,gimli::read::Error>>)]>> symtab,unwind
-0x8050 165 core::ptr::drop_in_place<core::result::Result<core::option::Option<alloc::boxed::Box<(alloc::sync::Arc<gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>,gimli::read::dwarf::Unit<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>,usize>)>>,gimli::read::Error>> symtab,unwind
-0x8100 30 core::ptr::drop_in_place<alloc::string::String> symtab,unwind
-0x8120 164 core::ptr::drop_in_place<std::io::error::Error> symtab,unwind
-0x81d0 97 core::ptr::drop_in_place<std::io::stdio::StdinLock> symtab,unwind
-0x8240 145 core::ptr::drop_in_place<gimli::read::abbrev::Abbreviations> symtab,unwind
-0x82e0 221 core::ptr::drop_in_place<gimli::read::abbrev::AbbreviationsCache> symtab,unwind
-0x83c0 140 core::ptr::drop_in_place<alloc::vec::Vec<alloc::string::String>> symtab,unwind
-0x8450 73 core::ptr::drop_in_place<std::backtrace_rs::symbolize::gimli::Library> symtab,unwind
-0x84a0 169 core::ptr::drop_in_place<std::backtrace_rs::symbolize::gimli::Mapping> symtab,unwind
-0x8550 144 core::ptr::drop_in_place<alloc::vec::Vec<addr2line::LineSequence>> symtab,unwind
-0x85e0 26 core::ptr::drop_in_place<core::option::Option<std::thread::Thread>> symtab,unwind
-0x8600 221 core::ptr::drop_in_place<std::backtrace_rs::symbolize::gimli::stash::Stash> symtab,unwind
-0x86e0 130 core::ptr::drop_in_place<alloc::boxed::Box<[alloc::string::String]>> symtab,unwind
-0x8770 38 core::ptr::drop_in_place<std::panicking::begin_panic_handler::FormatStringPayload> symtab,unwind
-0x87a0 18 core::ptr::drop_in_place<core::result::Result<(),std::io::error::Error>> symtab,unwind
-0x87c0 35 core::ptr::drop_in_place<std::sync::rwlock::RwLockReadGuard<std::panicking::Hook>> symtab,unwind
-0x87f0 146 core::ptr::drop_in_place<alloc::sync::ArcInner<gimli::read::abbrev::Abbreviations>> symtab,unwind
-0x8890 249 core::ptr::drop_in_place<core::result::Result<addr2line::Lines,gimli::read::Error>> symtab,unwind
-0x8990 23 core::ptr::drop_in_place<std::io::Write::write_fmt::Adapter<alloc::vec::Vec<u8>>> symtab,unwind
-0x89b0 84 core::ptr::drop_in_place<std::io::buffered::bufwriter::BufWriter<W>::flush_buf::BufGuard> symtab,unwind
-0x8a10 242 core::ptr::drop_in_place<std::io::buffered::linewriter::LineWriter<std::io::stdio::StdoutRaw>> symtab,unwind
+0x7010 130 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::h00bf4fa1a7c61c6e symtab,unwind
+0x70a0 73 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::h21b3abb59b16a515 symtab,unwind
+0x70f0 129 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::h7f180bb28e8c54a3 symtab,unwind
+0x7180 17 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::hbb26fb62e2993042 symtab,unwind
+0x71a0 10 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::hbe755ec6e554cd59 symtab,unwind
+0x71b0 30 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::hc31a58aacf6c5afa symtab,unwind
+0x71d0 17 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::hc83e05398875cbbe symtab,unwind
+0x71f0 10 core::ops::function::FnOnce::call_once$u7b$$u7b$vtable.shim$u7d$$u7d$::hdcbd1847c04af8d0 symtab,unwind
+0x7200 21 core::ptr::drop_in_place$LT$alloc..sync..Arc$LT$std..sync..mutex..Mutex$LT$alloc..vec..Vec$LT$u8$GT$$GT$$GT$$GT$::hb10ed89713464b61 symtab,unwind
+0x7220 201 core::ptr::drop_in_place$LT$alloc..collections..btree..map..BTreeMap$LT$u64$C$gimli..read..abbrev..Abbreviation$GT$$GT$::h1928135d8d3ca737 symtab,unwind
+0x72f0 136 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$std..backtrace_rs..symbolize..gimli..parse_running_mmaps..MapsEntry$GT$$GT$::h4ab650135dcac682 symtab,unwind
+0x7380 305 core::ptr::drop_in_place$LT$addr2line..Context$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$::h7a5af3932247c151 symtab,unwind
+0x74c0 242 core::ptr::drop_in_place$LT$addr2line..ResUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$::h6d7741a22a6bcb50 symtab,unwind
+0x75c0 74 core::ptr::drop_in_place$LT$addr2line..SupUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$::h5138e5500c177053 symtab,unwind
+0x7610 91 core::ptr::drop_in_place$LT$gimli..read..dwarf..Dwarf$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$::hdbbe800b5763b1d5 symtab,unwind
+0x7670 74 core::ptr::drop_in_place$LT$gimli..read..dwarf..Unit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$usize$GT$$GT$::h0f8954d9cd553b64 symtab,unwind
+0x76c0 198 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$addr2line..ResUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$$GT$::hcc00451b459bd1c6 symtab,unwind
+0x7790 245 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$addr2line..SupUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$$GT$::he8c194b974dcc198 symtab,unwind
+0x7890 190 core::ptr::drop_in_place$LT$alloc..boxed..Box$LT$$u5b$addr2line..ResUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$u5d$$GT$$GT$::h2bf2f1bf0deca012 symtab,unwind
+0x7950 237 core::ptr::drop_in_place$LT$alloc..boxed..Box$LT$$u5b$addr2line..SupUnit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$u5d$$GT$$GT$::h37db417bdcdb1264 symtab,unwind
+0x7a40 91 core::ptr::drop_in_place$LT$alloc..sync..ArcInner$LT$gimli..read..dwarf..Dwarf$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$$GT$::h661aee3d377d646b symtab,unwind
+0x7aa0 50 core::ptr::drop_in_place$LT$core..result..Result$LT$addr2line..FrameIter$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$C$gimli..read..Error$GT$$GT$::hbf3a9fcfe1fcf9d0 symtab,unwind
+0x7ae0 59 core::ptr::drop_in_place$LT$std..sync..reentrant_lock..ReentrantLockGuard$LT$core..cell..RefCell$LT$std..io..buffered..linewriter..LineWriter$LT$std..io..stdio..StdoutRaw$GT$$GT$$GT$$GT$::hf4d7cdfba0eabcda symtab,unwind
+0x7b20 153 core::ptr::drop_in_place$LT$core..option..Option$LT$gimli..read..line..IncompleteLineProgram$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$usize$GT$$GT$$GT$::ha5b804c21e9bb0da symtab,unwind
+0x7bc0 229 core::ptr::drop_in_place$LT$core..result..Result$LT$addr2line..function..Functions$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$C$gimli..read..Error$GT$$GT$::h8db98b895ed10326 symtab,unwind
+0x7cb0 36 core::ptr::drop_in_place$LT$std..sys..thread_local..native..lazy..State$LT$core..cell..Cell$LT$core..option..Option$LT$alloc..sync..Arc$LT$std..sync..mutex..Mutex$LT$alloc..vec..Vec$LT$u8$GT$$GT$$GT$$GT$$GT$$C$$LP$$RP$$GT$$GT$::hcc494c1b3b8e2ace symtab,unwind
+0x7ce0 100 core::ptr::drop_in_place$LT$$LP$gimli..read..UnitOffset$C$addr2line..lazy..LazyCell$LT$core..result..Result$LT$addr2line..function..Function$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$C$gimli..read..Error$GT$$GT$$RP$$GT$::h824b899336829a64 symtab,unwind
+0x7d50 188 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$$LP$gimli..read..UnitOffset$C$addr2line..lazy..LazyCell$LT$core..result..Result$LT$addr2line..function..Function$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$C$gimli..read..Error$GT$$GT$$RP$$GT$$GT$::h0f29a6a8e6f35ae4 symtab,unwind
+0x7e10 144 core::ptr::drop_in_place$LT$gimli..read..line..LineRows$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$gimli..read..line..IncompleteLineProgram$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$usize$GT$$C$usize$GT$$GT$::hcebf6304ee04c1da symtab,unwind
+0x7ea0 115 core::ptr::drop_in_place$LT$$LT$alloc..collections..btree..map..IntoIter$LT$K$C$V$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$..drop..DropGuard$LT$u64$C$core..result..Result$LT$alloc..sync..Arc$LT$gimli..read..abbrev..Abbreviations$GT$$C$gimli..read..Error$GT$$C$alloc..alloc..Global$GT$$GT$::h8bc9224e176792bd symtab,unwind
+0x7f20 120 core::ptr::drop_in_place$LT$$LP$alloc..sync..Arc$LT$gimli..read..dwarf..Dwarf$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$$C$gimli..read..dwarf..Unit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$usize$GT$$RP$$GT$::hb76b845716e273c9 symtab,unwind
+0x7fa0 175 core::ptr::drop_in_place$LT$alloc..boxed..Box$LT$$u5b$$LP$gimli..read..UnitOffset$C$addr2line..lazy..LazyCell$LT$core..result..Result$LT$addr2line..function..Function$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$C$gimli..read..Error$GT$$GT$$RP$$u5d$$GT$$GT$::h07c967d994656c4d symtab,unwind
+0x8050 165 core::ptr::drop_in_place$LT$core..result..Result$LT$core..option..Option$LT$alloc..boxed..Box$LT$$LP$alloc..sync..Arc$LT$gimli..read..dwarf..Dwarf$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$GT$$GT$$C$gimli..read..dwarf..Unit$LT$gimli..read..endian_slice..EndianSlice$LT$gimli..endianity..LittleEndian$GT$$C$usize$GT$$RP$$GT$$GT$$C$gimli..read..Error$GT$$GT$::hd6896fb9e42a4d3d symtab,unwind
+0x8100 30 core::ptr::drop_in_place$LT$alloc..string..String$GT$::h824b2f2ee651e01e symtab,unwind
+0x8120 164 core::ptr::drop_in_place$LT$std..io..error..Error$GT$::h231ec00975b297ae symtab,unwind
+0x81d0 97 core::ptr::drop_in_place$LT$std..io..stdio..StdinLock$GT$::h400734cb06e2bb0c symtab,unwind
+0x8240 145 core::ptr::drop_in_place$LT$gimli..read..abbrev..Abbreviations$GT$::h06264274e61b07a3 symtab,unwind
+0x82e0 221 core::ptr::drop_in_place$LT$gimli..read..abbrev..AbbreviationsCache$GT$::h2529f977810448dc symtab,unwind
+0x83c0 140 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$alloc..string..String$GT$$GT$::h847d67d1e1c61006 symtab,unwind
+0x8450 73 core::ptr::drop_in_place$LT$std..backtrace_rs..symbolize..gimli..Library$GT$::hfa4feb97b858b693 symtab,unwind
+0x84a0 169 core::ptr::drop_in_place$LT$std..backtrace_rs..symbolize..gimli..Mapping$GT$::hc970c6230e7f036a symtab,unwind
+0x8550 144 core::ptr::drop_in_place$LT$alloc..vec..Vec$LT$addr2line..LineSequence$GT$$GT$::h6c67172b5f5a4f96 symtab,unwind
+0x85e0 26 core::ptr::drop_in_place$LT$core..option..Option$LT$std..thread..Thread$GT$$GT$::hbdf8967c00883811 symtab,unwind
+0x8600 221 core::ptr::drop_in_place$LT$std..backtrace_rs..symbolize..gimli..stash..Stash$GT$::h5d37ac29fe47bb52 symtab,unwind
+0x86e0 130 core::ptr::drop_in_place$LT$alloc..boxed..Box$LT$$u5b$alloc..string..String$u5d$$GT$$GT$::h21c99657b7584c14 symtab,unwind
+0x8770 38 core::ptr::drop_in_place$LT$std..panicking..begin_panic_handler..FormatStringPayload$GT$::h1de0f9840d5252bd symtab,unwind
+0x87a0 18 core::ptr::drop_in_place$LT$core..result..Result$LT$$LP$$RP$$C$std..io..error..Error$GT$$GT$::h14fd358cea262a0a symtab,unwind
+0x87c0 35 core::ptr::drop_in_place$LT$std..sync..rwlock..RwLockReadGuard$LT$std..panicking..Hook$GT$$GT$::ha3e8639fec57e558 symtab,unwind
+0x87f0 146 core::ptr::drop_in_place$LT$alloc..sync..ArcInner$LT$gimli..read..abbrev..Abbreviations$GT$$GT$::ha9e491eae3f7b667 symtab,unwind
+0x8890 249 core::ptr::drop_in_place$LT$core..result..Result$LT$addr2line..Lines$C$gimli..read..Error$GT$$GT$::h1b59bfac758a864b symtab,unwind
+0x8990 23 core::ptr::drop_in_place$LT$std..io..Write..write_fmt..Adapter$LT$alloc..vec..Vec$LT$u8$GT$$GT$$GT$::hc4309823dbb07926 symtab,unwind
+0x89b0 84 core::ptr::drop_in_place$LT$std..io..buffered..bufwriter..BufWriter$LT$W$GT$..flush_buf..BufGuard$GT$::h62070dc36c2cab36 symtab,unwind
+0x8a10 242 core::ptr::drop_in_place$LT$std..io..buffered..linewriter..LineWriter$LT$std..io..stdio..StdoutRaw$GT$$GT$::h857d350db19dc54e symtab,unwind
 0x8b10 148 core::str::validations::next_code_point symtab,unwind
 0x8bb0 287 core::str::<impl str>::split_once symtab,unwind
 0x8cd0 384 core::str::<impl str>::trim_start_matches symtab,unwind
@@ -163,11 +163,11 @@
 0xf8d0 230 core::slice::sort::unstable::ipnsort symtab,unwind
 0xf9c0 262 core::slice::sort::unstable::heapsort::heapsort symtab,unwind
 0xfad0 1107 core::slice::sort::unstable::quicksort::quicksort symtab,unwind
-0xff30 14 <*mut T as core::fmt::Debug>::fmt symtab,unwind
-0xff40 21 <&mut T as core::fmt::Display>::fmt symtab,unwind
-0xff60 2290 <&str as core::str::pattern::Pattern>::is_contained_in symtab,unwind
-0x10860 293 <alloc::string::String as core::fmt::Write>::write_char symtab,unwind
-0x10990 103 <alloc::string::String as core::fmt::Write>::write_str symtab,unwind
+0xff30 14 _$LT$$BP$mut$u20$T$u20$as$u20$core..fmt..Debug$GT$::fmt::hb6e0365c2e719b35 symtab,unwind
+0xff40 21 _$LT$$RF$mut$u20$T$u20$as$u20$core..fmt..Display$GT$::fmt::h7f671fbd06cfca54 symtab,unwind
+0xff60 2290 _$LT$$RF$str$u20$as$u20$core..str..pattern..Pattern$GT$::is_contained_in::hf8206fecb7d2b9a9 symtab,unwind
+0x10860 293 _$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$::write_char::he6aac71cfb97f6be symtab,unwind
+0x10990 103 _$LT$alloc..string..String$u20$as$u20$core..fmt..Write$GT$::write_str::h1776f8b83974ca3f symtab,unwind
 0x10a00 1030 alloc::collections::btree::map::IntoIter<K,V,A>::dying_next symtab,unwind
 0x10e10 1030 alloc::collections::btree::map::IntoIter<K,V,A>::dying_next symtab,unwind
 0x11220 78 alloc::sync::Arc<T,A>::drop_slow symtab,unwind
@@ -208,10 +208,10 @@
 0x18fe0 264 gimli::read::reader::Reader::read_sized_offset symtab,unwind
 0x190f0 658 gimli::read::aranges::ArangeHeader<R,Offset>::parse symtab,unwind
 0x19390 3834 gimli::read::rnglists::RngListIter<R>::next symtab,unwind
-0x1a290 25 <alloc::string::String as core::fmt::Display>::fmt symtab,unwind
-0x1a2b0 522 <core::str::pattern::CharSearcher as core::str::pattern::Searcher>::next_match symtab,unwind
-0x1a4c0 85 <gimli::read::unit::AttributeValue<R,Offset> as core::clone::Clone>::clone symtab,unwind
-0x1a520 1397 <gimli::read::line::LineProgramHeader<R,Offset> as core::clone::Clone>::clone symtab,unwind
+0x1a290 25 _$LT$alloc..string..String$u20$as$u20$core..fmt..Display$GT$::fmt::h6e7c1492a3cc2a04 symtab,unwind
+0x1a2b0 522 _$LT$core..str..pattern..CharSearcher$u20$as$u20$core..str..pattern..Searcher$GT$::next_match::h04a0ceb7cb80b7e3 symtab,unwind
+0x1a4c0 85 _$LT$gimli..read..unit..AttributeValue$LT$R$C$Offset$GT$$u20$as$u20$core..clone..Clone$GT$::clone::h7c74e4b95e3e75de symtab,unwind
+0x1a520 1397 _$LT$gimli..read..line..LineProgramHeader$LT$R$C$Offset$GT$$u20$as$u20$core..clone..Clone$GT$::clone::he1548a4c62776d95 symtab,unwind
 0x1aaa0 1152 addr2line::render_file symtab,unwind
 0x1af20 339 addr2line::Context<R>::find_unit symtab,unwind
 0x1b080 1334 addr2line::ResUnit<R>::find_function_or_location symtab,unwind
@@ -226,14 +226,14 @@
 0x214a0 528 std::env::current_dir symtab,unwind
 0x216b0 344 std::env::_var_os symtab,unwind
 0x21810 440 std::env::current_exe symtab,unwind
-0x219d0 31 <std::ffi::os_str::Display as core::fmt::Debug>::fmt symtab,unwind
+0x219d0 31 _$LT$std..ffi..os_str..Display$u20$as$u20$core..fmt..Debug$GT$::fmt::h9c09d6be95ad98e2 symtab,unwind
 0x219f0 385 std::fs::buffer_capacity_required symtab,unwind
-0x21b80 245 <&std::fs::File as std::io::Read>::read_to_string symtab,unwind
+0x21b80 245 _$LT$$RF$std..fs..File$u20$as$u20$std..io..Read$GT$::read_to_string::h737ab2759755d480 symtab,unwind
 0x21c80 512 std::fs::OpenOptions::_open symtab,unwind
 0x21e80 671 std::io::buffered::bufwriter::BufWriter<W>::flush_buf symtab,unwind
-0x22120 626 <std::io::error::Error as core::fmt::Display>::fmt symtab,unwind
-0x223a0 611 <&std::io::stdio::Stdout as std::io::Write>::write_fmt symtab,unwind
-0x22610 642 <std::io::stdio::StdoutLock as std::io::Write>::write_all symtab,unwind
+0x22120 626 _$LT$std..io..error..Error$u20$as$u20$core..fmt..Display$GT$::fmt::h13e3f10f975081a6 symtab,unwind
+0x223a0 611 _$LT$$RF$std..io..stdio..Stdout$u20$as$u20$std..io..Write$GT$::write_fmt::h1279e9ed8a6bc90c symtab,unwind
+0x22610 642 _$LT$std..io..stdio..StdoutLock$u20$as$u20$std..io..Write$GT$::write_all::h2df484ccd02477f8 symtab,unwind
 0x228a0 174 std::io::stdio::try_set_output_capture symtab,unwind
 0x22950 552 std::io::stdio::print_to_buffer_if_capture_used symtab,unwind
 0x22b80 232 std::io::stdio::_print symtab,unwind
@@ -241,16 +241,16 @@
 0x22f50 259 std::io::default_read_to_end::small_probe_read symtab,unwind
 0x23060 303 std::io::Write::write_fmt symtab,unwind
 0x23190 303 std::io::Write::write_fmt symtab,unwind
-0x232c0 103 <std::io::Write::write_fmt::Adapter<T> as core::fmt::Write>::write_str symtab,unwind
-0x23330 228 <std::io::Write::write_fmt::Adapter<T> as core::fmt::Write>::write_str symtab,unwind
-0x23420 80 <std::io::Write::write_fmt::Adapter<T> as core::fmt::Write>::write_str symtab,unwind
+0x232c0 103 _$LT$std..io..Write..write_fmt..Adapter$LT$T$GT$$u20$as$u20$core..fmt..Write$GT$::write_str::h153d38dac71b903e symtab,unwind
+0x23330 228 _$LT$std..io..Write..write_fmt..Adapter$LT$T$GT$$u20$as$u20$core..fmt..Write$GT$::write_str::h19551be0f45a0e3a symtab,unwind
+0x23420 80 _$LT$std..io..Write..write_fmt..Adapter$LT$T$GT$$u20$as$u20$core..fmt..Write$GT$::write_str::h5cef4747c09d1487 symtab,unwind
 0x23470 198 std::panic::get_backtrace_style symtab,unwind
 0x23540 333 std::path::Components::len_before_body symtab,unwind
 0x23690 1362 std::path::Components::as_path symtab,unwind
 0x23bf0 227 std::path::Components::parse_next_component_back symtab,unwind
-0x23ce0 888 <std::path::Components as core::iter::traits::iterator::Iterator>::next symtab,unwind
-0x24060 876 <std::path::Components as core::iter::traits::double_ended::DoubleEndedIterator>::next_back symtab,unwind
-0x243d0 654 <std::path::Components as core::cmp::PartialEq>::eq symtab,unwind
+0x23ce0 888 _$LT$std..path..Components$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h25e49ecf065fd650 symtab,unwind
+0x24060 876 _$LT$std..path..Components$u20$as$u20$core..iter..traits..double_ended..DoubleEndedIterator$GT$::next_back::hc995fbbd26e06b9f symtab,unwind
+0x243d0 654 _$LT$std..path..Components$u20$as$u20$core..cmp..PartialEq$GT$::eq::h390e836f90370b5d symtab,unwind
 0x24660 288 std::path::PathBuf::push symtab,unwind
 0x24780 726 std::path::PathBuf::_set_extension symtab,unwind
 0x24a60 746 std::path::Path::_strip_prefix symtab,unwind
@@ -261,7 +261,7 @@
 0x251f0 129 std::sync::once::Once::call_once_force::{{closure}} symtab,unwind
 0x25280 99 std::sys::backtrace::lock symtab,unwind
 0x252f0 88 std::sys::backtrace::BacktraceLock::print symtab,unwind
-0x25350 639 <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt symtab,unwind
+0x25350 639 _$LT$std..sys..backtrace..BacktraceLock..print..DisplayBacktrace$u20$as$u20$core..fmt..Display$GT$::fmt::h5b6bd5631a6d1f6b symtab,unwind
 0x255d0 31 std::sys::backtrace::_print_fmt::{{closure}} symtab,unwind
 0x255f0 297 std::sys::backtrace::_print_fmt::{{closure}} symtab,unwind
 0x25720 676 std::sys::backtrace::_print_fmt::{{closure}}::{{closure}} symtab,unwind
@@ -278,22 +278,22 @@
 0x26211 353 std::panicking::default_hook::{{closure}} symtab,unwind
 0x26380 72 std::panicking::panic_count::increase symtab,unwind
 0x263d0 28 rust_begin_unwind symtab,unwind
-0x263f0 298 <std::panicking::begin_panic_handler::FormatStringPayload as core::panic::PanicPayload>::take_box symtab,unwind
-0x26520 169 <std::panicking::begin_panic_handler::FormatStringPayload as core::panic::PanicPayload>::get symtab,unwind
-0x265d0 89 <std::panicking::begin_panic_handler::FormatStringPayload as core::fmt::Display>::fmt symtab,unwind
-0x26630 80 <std::panicking::begin_panic_handler::StaticStrPayload as core::panic::PanicPayload>::take_box symtab,unwind
-0x26680 16 <std::panicking::begin_panic_handler::StaticStrPayload as core::panic::PanicPayload>::get symtab,unwind
-0x26690 13 <std::panicking::begin_panic_handler::StaticStrPayload as core::panic::PanicPayload>::as_str symtab,unwind
-0x266a0 24 <std::panicking::begin_panic_handler::StaticStrPayload as core::fmt::Display>::fmt symtab,unwind
+0x263f0 298 _$LT$std..panicking..begin_panic_handler..FormatStringPayload$u20$as$u20$core..panic..PanicPayload$GT$::take_box::h1130e2a9d4549295 symtab,unwind
+0x26520 169 _$LT$std..panicking..begin_panic_handler..FormatStringPayload$u20$as$u20$core..panic..PanicPayload$GT$::get::h40eea13f1defc921 symtab,unwind
+0x265d0 89 _$LT$std..panicking..begin_panic_handler..FormatStringPayload$u20$as$u20$core..fmt..Display$GT$::fmt::h131e19ec7fe255d9 symtab,unwind
+0x26630 80 _$LT$std..panicking..begin_panic_handler..StaticStrPayload$u20$as$u20$core..panic..PanicPayload$GT$::take_box::hcefc5708db52b137 symtab,unwind
+0x26680 16 _$LT$std..panicking..begin_panic_handler..StaticStrPayload$u20$as$u20$core..panic..PanicPayload$GT$::get::h8615ac11425d1867 symtab,unwind
+0x26690 13 _$LT$std..panicking..begin_panic_handler..StaticStrPayload$u20$as$u20$core..panic..PanicPayload$GT$::as_str::h4846b1d415a6fff4 symtab,unwind
+0x266a0 24 _$LT$std..panicking..begin_panic_handler..StaticStrPayload$u20$as$u20$core..fmt..Display$GT$::fmt::h4451ac8f1d9eb5c7 symtab,unwind
 0x266c0 210 std::panicking::begin_panic_handler::{{closure}} symtab,unwind
 0x267a0 131 std::panicking::payload_as_str symtab,unwind
 0x26823 620 std::panicking::rust_panic_with_hook symtab,unwind
 0x26a90 111 rust_panic symtab,unwind
 0x26b00 207 std::backtrace_rs::symbolize::Symbol::name symtab,unwind
-0x26bd0 214 <std::backtrace_rs::symbolize::SymbolName as core::fmt::Display>::fmt symtab,unwind
+0x26bd0 214 _$LT$std..backtrace_rs..symbolize..SymbolName$u20$as$u20$core..fmt..Display$GT$::fmt::h47a23aad69379b29 symtab,unwind
 0x26cb0 1777 std::backtrace_rs::print::BacktraceFrameFmt::print_raw_with_column symtab,unwind
-0x273b0 190 <std::path::Component as core::cmp::PartialEq>::eq symtab,unwind
-0x27470 53 <std::path::StripPrefixError as core::fmt::Debug>::fmt symtab,unwind
+0x273b0 190 _$LT$std..path..Component$u20$as$u20$core..cmp..PartialEq$GT$::eq::he07bfcb9cdf066d9 symtab,unwind
+0x27470 53 _$LT$std..path..StripPrefixError$u20$as$u20$core..fmt..Debug$GT$::fmt::h2c7695a584132916 symtab,unwind
 0x274b0 23 std::sys::pal::unix::args::imp::ARGV_INIT_ARRAY::init_wrapper symtab,unwind
 0x274d0 334 std::sys::pal::unix::fs::File::open_c symtab,unwind
 0x27620 474 std::sys::pal::unix::fs::readlink::{{closure}} symtab,unwind
@@ -310,7 +310,7 @@
 0x28610 17 std::sys::personality::gcc::find_eh_action::{{closure}} symtab,unwind
 0x28630 1558 rust_eh_personality symtab,unwind
 0x28c50 425 std::sys::exit_guard::unique_thread_exit symtab,unwind
-0x28e00 212 <std::sys::os_str::bytes::Slice as core::fmt::Display>::fmt symtab,unwind
+0x28e00 212 _$LT$std..sys..os_str..bytes..Slice$u20$as$u20$core..fmt..Display$GT$::fmt::h35b032d1ef1a9b24 symtab,unwind
 0x28ee0 126 std::sys::os_str::bytes::Slice::to_owned symtab,unwind
 0x28f60 68 std::sys::thread_local::native::lazy::destroy symtab,unwind
 0x28fb0 261 std::sys::thread_local::destructors::linux_like::register symtab,unwind
@@ -323,8 +323,8 @@
 0x294b0 13212 std::backtrace_rs::symbolize::gimli::Context::new symtab,unwind
 0x2c850 675 std::backtrace_rs::symbolize::gimli::mmap symtab,unwind
 0x2cb00 15219 std::backtrace_rs::symbolize::gimli::resolve symtab,unwind
-0x30680 3065 std::backtrace_rs::symbolize::gimli::elf::<impl std::backtrace_rs::symbolize::gimli::Mapping>::new_debug symtab,unwind
-0x31280 1039 std::backtrace_rs::symbolize::gimli::elf::<impl std::backtrace_rs::symbolize::gimli::Mapping>::load_dwarf_package symtab,unwind
+0x30680 3065 std::backtrace_rs::symbolize::gimli::elf::_$LT$impl$u20$std..backtrace_rs..symbolize..gimli..Mapping$GT$::new_debug::h8965d2a555d418a3 symtab,unwind
+0x31280 1039 std::backtrace_rs::symbolize::gimli::elf::_$LT$impl$u20$std..backtrace_rs..symbolize..gimli..Mapping$GT$::load_dwarf_package::h24f89a378d45327d symtab,unwind
 0x31690 1809 std::backtrace_rs::symbolize::gimli::elf::Object::parse symtab,unwind
 0x31db0 926 std::backtrace_rs::symbolize::gimli::elf::Object::section symtab,unwind
 0x32150 180 std::backtrace_rs::symbolize::gimli::elf::Object::search_symtab symtab,unwind
@@ -332,35 +332,35 @@
 0x32390 204 std::backtrace_rs::symbolize::gimli::elf::decompress_zlib symtab,unwind
 0x32460 777 std::backtrace_rs::symbolize::gimli::elf::locate_build_id symtab,unwind
 0x32770 2825 std::backtrace_rs::symbolize::gimli::libs_dl_iterate_phdr::callback symtab,unwind
-0x33280 1702 <std::backtrace_rs::symbolize::gimli::parse_running_mmaps::MapsEntry as core::str::traits::FromStr>::from_str symtab,unwind
-0x33930 191 <std::backtrace_rs::symbolize::gimli::parse_running_mmaps::MapsEntry as core::str::traits::FromStr>::from_str::{{closure}} symtab,unwind
-0x339f0 105 core::ptr::drop_in_place<panic_unwind::imp::Exception> symtab,unwind
-0x33a60 141 core::ptr::drop_in_place<alloc::boxed::Box<panic_unwind::imp::Exception>> symtab,unwind
+0x33280 1702 _$LT$std..backtrace_rs..symbolize..gimli..parse_running_mmaps..MapsEntry$u20$as$u20$core..str..traits..FromStr$GT$::from_str::h0ec6c3d70a406e10 symtab,unwind
+0x33930 191 _$LT$std..backtrace_rs..symbolize..gimli..parse_running_mmaps..MapsEntry$u20$as$u20$core..str..traits..FromStr$GT$::from_str::_$u7b$$u7b$closure$u7d$$u7d$::h57b199d1cafc977c symtab,unwind
+0x339f0 105 core::ptr::drop_in_place$LT$panic_unwind..imp..Exception$GT$::h4a9b26916b6328f0 symtab,unwind
+0x33a60 141 core::ptr::drop_in_place$LT$alloc..boxed..Box$LT$panic_unwind..imp..Exception$GT$$GT$::he741e75da7dd1d64 symtab,unwind
 0x33af0 82 __rust_panic_cleanup symtab,unwind
 0x33b50 165 __rust_start_panic symtab,unwind
 0x33c00 24 panic_unwind::imp::panic::exception_cleanup symtab,unwind
-0x33c20 78 <&[u8] as object::read::read_ref::ReadRef>::read_bytes_at_until symtab,unwind
+0x33c20 78 _$LT$$RF$$u5b$u8$u5d$$u20$as$u20$object..read..read_ref..ReadRef$GT$::read_bytes_at_until::h313a3eb568f37de0 symtab,unwind
 0x33c70 470 memchr::memchr::x86::sse2::memchr symtab,unwind
-0x33e46 55 core::ptr::drop_in_place<alloc::string::String> symtab,unwind
+0x33e46 55 core::ptr::drop_in_place$LT$alloc..string..String$GT$::h164ffd8227a95dd9 symtab,unwind
 0x33e7d 58 alloc::raw_vec::RawVec<T,A>::grow_one symtab,unwind
-0x33eb7 267 <addr2line::LocationRangeUnitIter as core::iter::traits::iterator::Iterator>::next symtab,unwind
+0x33eb7 267 _$LT$addr2line..LocationRangeUnitIter$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h37b2e7e4d12caf4f symtab,unwind
 0x33fc2 400 addr2line::path_push symtab,unwind
 0x34152 132 addr2line::has_windows_root symtab,unwind
-0x341d6 39 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x341fd 40 core::ptr::drop_in_place<gimli::read::abbrev::Attributes> symtab,unwind
+0x341d6 39 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h295639ad05da05c8 symtab,unwind
+0x341fd 40 core::ptr::drop_in_place$LT$gimli..read..abbrev..Attributes$GT$::hb8143dd12a33c8e4 symtab,unwind
 0x34225 131 alloc::collections::btree::map::BTreeMap<K,V,A>::get symtab,unwind
 0x342a8 179 alloc::collections::btree::map::BTreeMap<K,V,A>::entry symtab,unwind
 0x3435b 196 alloc::collections::btree::map::entry::VacantEntry<K,V,A>::insert symtab,unwind
-0x3441f 137 alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Leaf>::push_with_handle symtab,unwind
-0x344a8 176 alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Internal>::push symtab,unwind
-0x34558 387 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,NodeType>,alloc::collections::btree::node::marker::KV>::split_leaf_data symtab,unwind
-0x346db 156 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Leaf>,alloc::collections::btree::node::marker::KV>::split symtab,unwind
-0x34777 263 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Leaf>,alloc::collections::btree::node::marker::Edge>::insert_fit symtab,unwind
-0x3487e 732 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Leaf>,alloc::collections::btree::node::marker::Edge>::insert_recursing symtab,unwind
-0x34b5a 379 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Leaf>,alloc::collections::btree::node::marker::Edge>::insert symtab,unwind
-0x34cd5 405 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Internal>,alloc::collections::btree::node::marker::KV>::split symtab,unwind
-0x34e6a 335 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Internal>,alloc::collections::btree::node::marker::Edge>::insert_fit symtab,unwind
-0x34fb9 416 alloc::collections::btree::node::Handle<alloc::collections::btree::node::NodeRef<alloc::collections::btree::node::marker::Mut,K,V,alloc::collections::btree::node::marker::Internal>,alloc::collections::btree::node::marker::Edge>::insert symtab,unwind
+0x3441f 137 alloc::collections::btree::node::NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$::push_with_handle::h4ef38a67e37948b9 symtab,unwind
+0x344a8 176 alloc::collections::btree::node::NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Internal$GT$::push::he73b55c06127e2d3 symtab,unwind
+0x34558 387 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$NodeType$GT$$C$alloc..collections..btree..node..marker..KV$GT$::split_leaf_data::h59c8e4f5ae772694 symtab,unwind
+0x346db 156 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$$C$alloc..collections..btree..node..marker..KV$GT$::split::hec9916eba1f33c77 symtab,unwind
+0x34777 263 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$$C$alloc..collections..btree..node..marker..Edge$GT$::insert_fit::h7d7e6a35cf7c242f symtab,unwind
+0x3487e 732 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$$C$alloc..collections..btree..node..marker..Edge$GT$::insert_recursing::h6503e1975f7989a7 symtab,unwind
+0x34b5a 379 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Leaf$GT$$C$alloc..collections..btree..node..marker..Edge$GT$::insert::h71ca62f9a1ef8e5b symtab,unwind
+0x34cd5 405 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Internal$GT$$C$alloc..collections..btree..node..marker..KV$GT$::split::h7e7f71b44393d431 symtab,unwind
+0x34e6a 335 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Internal$GT$$C$alloc..collections..btree..node..marker..Edge$GT$::insert_fit::ha042ef32c8cbae19 symtab,unwind
+0x34fb9 416 alloc::collections::btree::node::Handle$LT$alloc..collections..btree..node..NodeRef$LT$alloc..collections..btree..node..marker..Mut$C$K$C$V$C$alloc..collections..btree..node..marker..Internal$GT$$C$alloc..collections..btree..node..marker..Edge$GT$::insert::hcd6c2c2aa5853470 symtab,unwind
 0x35159 52 alloc::boxed::Box<T,A>::new_uninit_in symtab,unwind
 0x3518d 52 alloc::boxed::Box<T,A>::new_uninit_in symtab,unwind
 0x351c1 120 alloc::raw_vec::finish_grow symtab,unwind
@@ -368,30 +368,30 @@
 0x35273 58 alloc::raw_vec::RawVec<T,A>::grow_one symtab,unwind
 0x352ad 239 alloc::raw_vec::RawVecInner<A>::grow_amortized symtab,unwind
 0x3539c 177 alloc::raw_vec::RawVecInner<A>::try_allocate_in symtab,unwind
-0x3544d 6 <alloc::vec::Vec<T,A> as core::ops::drop::Drop>::drop symtab,unwind
-0x35453 34 <[A] as core::slice::cmp::SlicePartialEq<B>>::equal symtab,unwind
-0x35475 30 <alloc::raw_vec::RawVec<T,A> as core::ops::drop::Drop>::drop symtab,unwind
+0x3544d 6 _$LT$alloc..vec..Vec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$::drop::hb8c2272cd6624092 symtab,unwind
+0x35453 34 _$LT$$u5b$A$u5d$$u20$as$u20$core..slice..cmp..SlicePartialEq$LT$B$GT$$GT$::equal::h4390ef1bd91831db symtab,unwind
+0x35475 30 _$LT$alloc..raw_vec..RawVec$LT$T$C$A$GT$$u20$as$u20$core..ops..drop..Drop$GT$::drop::h077ee2decf6fd162 symtab,unwind
 0x35493 286 gimli::read::abbrev::Abbreviations::insert symtab,unwind
 0x355b1 118 gimli::read::abbrev::Abbreviation::new symtab,unwind
 0x35627 318 gimli::read::abbrev::Attributes::push symtab,unwind
-0x35765 61 <gimli::read::abbrev::Attributes as core::ops::deref::Deref>::deref symtab,unwind
-0x357b0 1046 <core::iter::sources::from_fn::FromFn<F> as core::iter::traits::iterator::Iterator>::next symtab,unwind
-0x35bd0 39 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x35c00 24 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x35c20 48 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x35c50 77 <&T as core::fmt::Display>::fmt symtab,unwind
-0x35ca0 26 <() as core::fmt::Debug>::fmt symtab,unwind
+0x35765 61 _$LT$gimli..read..abbrev..Attributes$u20$as$u20$core..ops..deref..Deref$GT$::deref::h6c74a94ea43a77ae symtab,unwind
+0x357b0 1046 _$LT$core..iter..sources..from_fn..FromFn$LT$F$GT$$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h0d165b7c2008938e symtab,unwind
+0x35bd0 39 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h69d23c389a97f3d0 symtab,unwind
+0x35c00 24 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h790ce1b6812dc9e4 symtab,unwind
+0x35c20 48 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h8ec953e72e124121 symtab,unwind
+0x35c50 77 _$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$::fmt::h4df4566532e1dd6f symtab,unwind
+0x35ca0 26 _$LT$$LP$$RP$$u20$as$u20$core..fmt..Debug$GT$::fmt::h01c17271533c14aa symtab,unwind
 0x35cc0 217 core::fmt::Write::write_char symtab,unwind
 0x35da0 21 core::fmt::Write::write_fmt symtab,unwind
 0x35dc0 494 core::char::methods::<impl char>::escape_debug_ext symtab,unwind
-0x35fb0 116 <&mut T as core::fmt::Debug>::fmt symtab,unwind
-0x36030 26 <core::fmt::Error as core::fmt::Debug>::fmt symtab,unwind
-0x36050 70 <core::num::error::ParseIntError as core::fmt::Debug>::fmt symtab,unwind
-0x360a0 973 <core::str::pattern::StrSearcher as core::str::pattern::Searcher>::next symtab,unwind
-0x36470 27 <core::str::iter::Chars as core::iter::traits::iterator::Iterator>::count symtab,unwind
-0x36490 522 <core::str::pattern::CharSearcher as core::str::pattern::Searcher>::next_match symtab,unwind
-0x366a0 2779 <rustc_demangle::legacy::Demangle as core::fmt::Display>::fmt symtab,unwind
-0x37180 1477 <rustc_demangle::v0::Ident as core::fmt::Display>::fmt symtab,unwind
+0x35fb0 116 _$LT$$RF$mut$u20$T$u20$as$u20$core..fmt..Debug$GT$::fmt::hbba4d550a72dbd92 symtab,unwind
+0x36030 26 _$LT$core..fmt..Error$u20$as$u20$core..fmt..Debug$GT$::fmt::h6e241d19effa35a3 symtab,unwind
+0x36050 70 _$LT$core..num..error..ParseIntError$u20$as$u20$core..fmt..Debug$GT$::fmt::h88a24259131046f2 symtab,unwind
+0x360a0 973 _$LT$core..str..pattern..StrSearcher$u20$as$u20$core..str..pattern..Searcher$GT$::next::h55e3af907a974b46 symtab,unwind
+0x36470 27 _$LT$core..str..iter..Chars$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::count::h06a9ce42d6dc9be0 symtab,unwind
+0x36490 522 _$LT$core..str..pattern..CharSearcher$u20$as$u20$core..str..pattern..Searcher$GT$::next_match::h04a0ceb7cb80b7e3 symtab,unwind
+0x366a0 2779 _$LT$rustc_demangle..legacy..Demangle$u20$as$u20$core..fmt..Display$GT$::fmt::h3031b020cb21203e symtab,unwind
+0x37180 1477 _$LT$rustc_demangle..v0..Ident$u20$as$u20$core..fmt..Display$GT$::fmt::hced2cf1e689ea27a symtab,unwind
 0x37750 389 rustc_demangle::v0::HexNibbles::try_parse_uint symtab,unwind
 0x378e0 164 rustc_demangle::v0::Parser::hex_nibbles symtab,unwind
 0x37990 187 rustc_demangle::v0::Parser::integer_62 symtab,unwind
@@ -422,37 +422,37 @@
 0x3afb0 736 rustc_demangle::v0::Printer::print_const_str_literal symtab,unwind
 0x3b290 3124 rustc_demangle::demangle symtab,unwind
 0x3bed0 78 rustc_demangle::try_demangle symtab,unwind
-0x3bf20 43 <rustc_demangle::SizeLimitedFmtAdapter<F> as core::fmt::Write>::write_str symtab,unwind
-0x3bf50 478 <rustc_demangle::Demangle as core::fmt::Display>::fmt symtab,unwind
-0x3c130 26 <rustc_demangle::SizeLimitExhausted as core::fmt::Debug>::fmt symtab,unwind
+0x3bf20 43 _$LT$rustc_demangle..SizeLimitedFmtAdapter$LT$F$GT$$u20$as$u20$core..fmt..Write$GT$::write_str::h618a11cfbad1ea27 symtab,unwind
+0x3bf50 478 _$LT$rustc_demangle..Demangle$u20$as$u20$core..fmt..Display$GT$::fmt::h79ac38a941838960 symtab,unwind
+0x3c130 26 _$LT$rustc_demangle..SizeLimitExhausted$u20$as$u20$core..fmt..Debug$GT$::fmt::ha2b3691c0b038262 symtab,unwind
 0x3c150 1094 miniz_oxide::inflate::core::init_tree symtab,unwind
 0x3c5a0 1211 miniz_oxide::inflate::core::transfer symtab,unwind
 0x3ca60 475 miniz_oxide::inflate::core::apply_match symtab,unwind
 0x3cc40 8711 miniz_oxide::inflate::core::decompress symtab,unwind
 0x3ee50 974 adler::Adler32::write_slice symtab,unwind
-0x3f220 26 <core::alloc::layout::LayoutError as core::fmt::Debug>::fmt symtab,unwind
+0x3f220 26 _$LT$core..alloc..layout..LayoutError$u20$as$u20$core..fmt..Debug$GT$::fmt::h7bad8e83b116bdab symtab,unwind
 0x3f240 59 alloc::raw_vec::capacity_overflow symtab,unwind
 0x3f280 118 alloc::raw_vec::finish_grow symtab,unwind
-0x3f300 6 <alloc::collections::btree::mem::replace::PanicGuard as core::ops::drop::Drop>::drop symtab,unwind
-0x3f310 305 <&str as alloc::ffi::c_str::CString::new::SpecNewImpl>::spec_new_impl symtab,unwind
+0x3f300 6 _$LT$alloc..collections..btree..mem..replace..PanicGuard$u20$as$u20$core..ops..drop..Drop$GT$::drop::hbea157b3fc2eeca7 symtab,unwind
+0x3f310 305 _$LT$$RF$str$u20$as$u20$alloc..ffi..c_str..CString..new..SpecNewImpl$GT$::spec_new_impl::hf0a0232b6965a5a4 symtab,unwind
 0x3f450 295 alloc::ffi::c_str::CString::_from_vec_unchecked symtab,unwind
 0x3f580 574 alloc::string::String::from_utf8_lossy symtab,unwind
 0x3f7c0 186 alloc::string::String::try_reserve symtab,unwind
-0x3f880 160 <alloc::string::String as core::convert::From<alloc::borrow::Cow<str>>>::from symtab,unwind
+0x3f880 160 _$LT$alloc..string..String$u20$as$u20$core..convert..From$LT$alloc..borrow..Cow$LT$str$GT$$GT$$GT$::from::hd0658aa63611e5ba symtab,unwind
 0x3f920 105 alloc::sync::arcinner_layout_for_value_layout symtab,unwind
 0x3f990 83 core::num::from_str_radix_panic_rt symtab,unwind
-0x3f9f0 75 <core::ops::range::Range<Idx> as core::fmt::Debug>::fmt symtab,unwind
-0x3fa40 31 <core::cell::BorrowMutError as core::fmt::Debug>::fmt symtab,unwind
+0x3f9f0 75 _$LT$core..ops..range..Range$LT$Idx$GT$$u20$as$u20$core..fmt..Debug$GT$::fmt::h2c052d10dc48919c symtab,unwind
+0x3fa40 31 _$LT$core..cell..BorrowMutError$u20$as$u20$core..fmt..Debug$GT$::fmt::h2c79710a84b41d4b symtab,unwind
 0x3fa60 546 core::char::methods::<impl char>::escape_debug_ext symtab,unwind
 0x3fc90 283 core::ffi::c_str::CStr::from_bytes_with_nul symtab,unwind
-0x3fdb0 615 <core::fmt::builders::PadAdapter as core::fmt::Write>::write_str symtab,unwind
-0x40020 95 <core::fmt::builders::PadAdapter as core::fmt::Write>::write_char symtab,unwind
+0x3fdb0 615 _$LT$core..fmt..builders..PadAdapter$u20$as$u20$core..fmt..Write$GT$::write_str::h90f8701424cd865f symtab,unwind
+0x40020 95 _$LT$core..fmt..builders..PadAdapter$u20$as$u20$core..fmt..Write$GT$::write_char::h4c22a23bdb066d46 symtab,unwind
 0x40080 431 core::fmt::builders::DebugStruct::field symtab,unwind
 0x40230 326 core::fmt::builders::DebugTuple::field symtab,unwind
 0x40380 320 core::fmt::builders::DebugSet::entry symtab,unwind
 0x404c0 53 core::fmt::builders::DebugList::finish symtab,unwind
 0x40500 21 core::fmt::Write::write_fmt symtab,unwind
-0x40520 22 <core::fmt::Arguments as core::fmt::Display>::fmt symtab,unwind
+0x40520 22 _$LT$core..fmt..Arguments$u20$as$u20$core..fmt..Display$GT$::fmt::h789e119fa2aef1ae symtab,unwind
 0x40540 539 core::fmt::write symtab,unwind
 0x40760 1339 core::fmt::Formatter::pad_integral symtab,unwind
 0x40ca0 84 core::fmt::Formatter::pad_integral::write_prefix symtab,unwind
@@ -461,11 +461,11 @@
 0x41180 173 core::fmt::Formatter::debug_struct_field1_finish symtab,unwind
 0x41230 198 core::fmt::Formatter::debug_tuple_field1_finish symtab,unwind
 0x41300 56 core::fmt::Formatter::debug_list symtab,unwind
-0x41340 22 <core::fmt::Formatter as core::fmt::Write>::write_char symtab,unwind
-0x41360 897 <str as core::fmt::Debug>::fmt symtab,unwind
-0x416f0 23 <str as core::fmt::Display>::fmt symtab,unwind
-0x41710 146 <char as core::fmt::Debug>::fmt symtab,unwind
-0x417b0 213 <char as core::fmt::Display>::fmt symtab,unwind
+0x41340 22 _$LT$core..fmt..Formatter$u20$as$u20$core..fmt..Write$GT$::write_char::hbdb640545fd6d882 symtab,unwind
+0x41360 897 _$LT$str$u20$as$u20$core..fmt..Debug$GT$::fmt::haac3498ea6431e04 symtab,unwind
+0x416f0 23 _$LT$str$u20$as$u20$core..fmt..Display$GT$::fmt::h7dd41532bea3c59d symtab,unwind
+0x41710 146 _$LT$char$u20$as$u20$core..fmt..Debug$GT$::fmt::h23d33c91cafe562b symtab,unwind
+0x417b0 213 _$LT$char$u20$as$u20$core..fmt..Display$GT$::fmt::h0080bd53e72fc90b symtab,unwind
 0x41890 216 core::fmt::pointer_fmt_inner symtab,unwind
 0x41970 234 core::slice::memchr::memchr_aligned symtab,unwind
 0x41a60 289 core::slice::memchr::memrchr symtab,unwind
@@ -474,28 +474,28 @@
 0x41dd0 1490 core::str::count::do_count_chars symtab,unwind
 0x423b0 198 core::str::count::char_count_general_case symtab,unwind
 0x42480 1350 core::str::pattern::StrSearcher::new symtab,unwind
-0x429d0 1211 <core::str::lossy::Debug as core::fmt::Debug>::fmt symtab,unwind
-0x42e90 436 <core::str::lossy::Utf8Chunks as core::iter::traits::iterator::Iterator>::next symtab,unwind
+0x429d0 1211 _$LT$core..str..lossy..Debug$u20$as$u20$core..fmt..Debug$GT$::fmt::hd21c9021309ab273 symtab,unwind
+0x42e90 436 _$LT$core..str..lossy..Utf8Chunks$u20$as$u20$core..iter..traits..iterator..Iterator$GT$::next::h51cf4e2986a0b205 symtab,unwind
 0x43050 1056 core::str::slice_error_fail_rt symtab,unwind
 0x43470 281 core::unicode::printable::check symtab,unwind
 0x43590 305 core::unicode::printable::is_printable symtab,unwind
-0x436d0 221 core::num::<impl core::str::traits::FromStr for usize>::from_str symtab,unwind
+0x436d0 221 core::num::_$LT$impl$u20$core..str..traits..FromStr$u20$for$u20$usize$GT$::from_str::h958d3a742f903d73 symtab,unwind
 0x437b0 476 core::num::<impl u32>::from_str_radix symtab,unwind
 0x43990 467 core::num::<impl u64>::from_str_radix symtab,unwind
 0x43b70 61 core::num::<impl usize>::from_str_radix symtab,unwind
-0x43bb0 147 core::fmt::num::<impl core::fmt::LowerHex for i8>::fmt symtab,unwind
-0x43c50 147 core::fmt::num::<impl core::fmt::UpperHex for i8>::fmt symtab,unwind
-0x43cf0 148 core::fmt::num::<impl core::fmt::LowerHex for u32>::fmt symtab,unwind
-0x43d90 148 core::fmt::num::<impl core::fmt::UpperHex for i32>::fmt symtab,unwind
-0x43e30 151 core::fmt::num::<impl core::fmt::LowerHex for u64>::fmt symtab,unwind
-0x43ed0 151 core::fmt::num::<impl core::fmt::UpperHex for usize>::fmt symtab,unwind
-0x43f70 536 core::fmt::num::<impl core::fmt::Debug for usize>::fmt symtab,unwind
-0x44190 138 core::fmt::num::imp::<impl core::fmt::Display for u8>::fmt symtab,unwind
-0x44220 549 core::fmt::num::imp::<impl core::fmt::Display for i32>::fmt symtab,unwind
-0x44450 272 core::fmt::num::imp::<impl core::fmt::Display for u32>::fmt symtab,unwind
-0x44560 282 core::fmt::num::imp::<impl core::fmt::Display for u64>::fmt symtab,unwind
-0x44680 21 <&T as core::fmt::Debug>::fmt symtab,unwind
-0x446a0 24 <&T as core::fmt::Display>::fmt symtab,unwind
+0x43bb0 147 core::fmt::num::_$LT$impl$u20$core..fmt..LowerHex$u20$for$u20$i8$GT$::fmt::hfaafdeb9a448fb86 symtab,unwind
+0x43c50 147 core::fmt::num::_$LT$impl$u20$core..fmt..UpperHex$u20$for$u20$i8$GT$::fmt::h3707e99ed7ae087f symtab,unwind
+0x43cf0 148 core::fmt::num::_$LT$impl$u20$core..fmt..LowerHex$u20$for$u20$u32$GT$::fmt::h77cf6b83da8859f6 symtab,unwind
+0x43d90 148 core::fmt::num::_$LT$impl$u20$core..fmt..UpperHex$u20$for$u20$i32$GT$::fmt::hfd8100f379667919 symtab,unwind
+0x43e30 151 core::fmt::num::_$LT$impl$u20$core..fmt..LowerHex$u20$for$u20$u64$GT$::fmt::h92bd87ed29c42681 symtab,unwind
+0x43ed0 151 core::fmt::num::_$LT$impl$u20$core..fmt..UpperHex$u20$for$u20$usize$GT$::fmt::h8b92b6a9acd8f729 symtab,unwind
+0x43f70 536 core::fmt::num::_$LT$impl$u20$core..fmt..Debug$u20$for$u20$usize$GT$::fmt::ha5e9723cb1c659f4 symtab,unwind
+0x44190 138 core::fmt::num::imp::_$LT$impl$u20$core..fmt..Display$u20$for$u20$u8$GT$::fmt::hcfa7fc3f62dfeaaf symtab,unwind
+0x44220 549 core::fmt::num::imp::_$LT$impl$u20$core..fmt..Display$u20$for$u20$i32$GT$::fmt::h92a745d225553d83 symtab,unwind
+0x44450 272 core::fmt::num::imp::_$LT$impl$u20$core..fmt..Display$u20$for$u20$u32$GT$::fmt::h9a4153c5c33033b1 symtab,unwind
+0x44560 282 core::fmt::num::imp::_$LT$impl$u20$core..fmt..Display$u20$for$u20$u64$GT$::fmt::hdba3dd9f42f074dc symtab,unwind
+0x44680 21 _$LT$$RF$T$u20$as$u20$core..fmt..Debug$GT$::fmt::h6c23dbefb9a1d9a2 symtab,unwind
+0x446a0 24 _$LT$$RF$T$u20$as$u20$core..fmt..Display$GT$::fmt::he053b9bf3996a1c8 symtab,unwind
 0x446c0 23 core::unicode::unicode_data::cc::lookup symtab,unwind
 0x446e0 353 core::unicode::unicode_data::grapheme_extend::lookup_slow symtab,unwind
 0x44850 203 __udivti3 symtab,unwind
@@ -503,8 +503,10 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t stdio___print();
-void imp__fmt_44220();
+extern uint8_t g_525f0; /* address: 0x525f0 */
+
+int64_t stdio___print(int64_t);
+void fmt__h92a745d225553d83();
 /* end vlk prelude */
 
 == 0x69c0 rust_probe::main
@@ -513,17 +515,17 @@ void imp__fmt_44220();
 /* ref: 0x525f0 .data.rel.ro */
 int64_t rust_probe__main(void) {
     uint32_t local_0; /* [sp-44] */
-    _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; int64_t f_8; } local_1; /* [sp-40] */
-    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t *f_10; int64_t f_18; int64_t f_20; uint8_t gap_28[0x8]; } local_2; /* [sp-30] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t *f_0; void *f_8; } local_1; /* [sp-40] */
+    _Alignas(16) struct __attribute__((packed)) { void *f_0; int64_t f_8; int64_t *f_10; int64_t f_18; int64_t f_20; uint8_t gap_28[0x8]; } local_2; /* [sp-30] */
 
     local_0 = 3;
-    local_1 = (__typeof__(local_1)){ &local_0, (uintptr_t)imp__fmt_44220 };
-    local_2.f_0 = 0x525f0;
+    local_1 = (__typeof__(local_1)){ &local_0, (void *)fmt__h92a745d225553d83 };
+    local_2.f_0 = &g_525f0;
     local_2.f_8 = 2;
     local_2.f_20 = 0;
     local_2.f_10 = (int64_t *)(&local_1.f_0);
     local_2.f_18 = 1;
-    return stdio___print(&local_2.f_0);
+    return stdio___print((uintptr_t)(&local_2.f_0));
 }
 -- references
 0x525f0 .data.rel.ro

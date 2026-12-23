@@ -1,0 +1,87 @@
+# object_relocations/references.armv7.arm.o: macho arm32 no entry, 8 functions, 1 lift failures, 0 unsupported, 0 gotos
+0x0 36 _calls symtab,dynamic
+0x24 40 _twice symtab
+0x4c 56 _reads symtab,dynamic
+0x84 8 _leaves symtab,dynamic
+0x8c 36 _near symtab,dynamic
+0xb0 8 _once symtab
+0xb8 36 _far symtab,dynamic
+0x1000 16 _outside plt
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t counter_f4; /* address: 0xf4 */
+extern uint32_t hidden; /* address: 0xf8 */
+extern uint32_t table[]; /* address: 0xdc */
+
+int32_t once(uint32_t a0);
+int32_t twice(uint32_t a0);
+uint32_t outside();
+/* end vlk prelude */
+
+== 0x0 _calls
+-- decompile
+/* vlk pseudo-C: _calls @ 0x0 */
+int32_t calls(uint32_t a0) {
+    uint32_t v2 = outside(a0);
+    return (uint32_t)twice(a0 + 1) + v2;
+}
+
+== 0x24 _twice
+-- decompile
+/* vlk pseudo-C: _twice @ 0x24 */
+/* ref: 0xf8 __bss */
+int32_t twice(uint32_t a0) {
+    hidden += a0;
+    return a0 << 1;
+}
+-- references
+0xf8 __bss
+
+== 0x4c _reads
+-- decompile
+/* vlk pseudo-C: _reads @ 0x4c */
+/* ref: 0xdc __data */
+/* ref: 0xf4 __nl_symbol_ptr */
+/* ref: 0xf8 __bss */
+int32_t reads(uint32_t a0) {
+    return table[(int32_t)a0] + *(uint32_t *)(uintptr_t)counter_f4 + hidden;
+}
+-- references
+0xdc __data
+0xf4 __nl_symbol_ptr
+0xf8 __bss
+
+== 0x84 _leaves
+-- decompile
+/* vlk pseudo-C: _leaves @ 0x84 */
+int32_t leaves(uint32_t a0) {
+    return outside(a0 + 3);
+}
+
+== 0x8c _near
+-- decompile
+/* vlk pseudo-C: _near @ 0x8c */
+int32_t near(int32_t a0) {
+    uint32_t v2 = once(a0);
+    return (uint32_t)twice(a0) + v2;
+}
+
+== 0xb0 _once
+-- decompile
+/* vlk pseudo-C: _once @ 0xb0 */
+int32_t once(uint32_t a0) {
+    return a0 + 1;
+}
+
+== 0xb8 _far
+-- decompile
+/* vlk pseudo-C: _far @ 0xb8 */
+int32_t far(uint32_t a0) {
+    uint32_t v2 = twice(a0);
+    return (uint32_t)once(a0 + 2) + v2;
+}
+
+== 0x1000 _outside
+-- decompile
+error: function at 0x1000: the function's bytes are outside the file

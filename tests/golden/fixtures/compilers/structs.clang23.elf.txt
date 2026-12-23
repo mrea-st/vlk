@@ -10,14 +10,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct flags;
+struct big { long a; long b; long c; long d; };
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+struct point { int x; int y; };
+struct record { char tag; uint8_t gap_0x1[0x7]; long value; short count; uint8_t gap_0x12[0x6]; };
+struct rect { struct point min; struct point max; };
+union word { unsigned int u; float f; unsigned char bytes[4]; };
 /* end vlk prelude */
 
 == 0x2011e0 rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2011e0 */
-struct point { __attribute__((aligned(4))) int x; int y; };
-struct rect { __attribute__((aligned(4))) struct point min; struct point max; };
 int rect_area(struct rect *r) {
     return ((uint32_t)r->max.y - r->min.y) * ((uint32_t)r->max.x - r->min.x);
 }
@@ -25,13 +28,6 @@ int rect_area(struct rect *r) {
 == 0x2011f0 record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x2011f0 */
-struct record {
-    __attribute__((aligned(8))) char tag;
-    uint8_t gap_0x1[0x7];
-    long value;
-    short count;
-    uint8_t gap_0x12[0x6];
-};
 long record_total(struct record *items, int n) {
     int64_t v3;
     int64_t v4;
@@ -47,10 +43,8 @@ long record_total(struct record *items, int n) {
         v3 = 0;
         v4 = 0;
         do {
-            uint64_t v7 = *(int16_t *)(v6 - 0x30) * *(uint64_t *)(v6 - 0x38);
-            uint64_t v8 = *(int16_t *)(v6 - 0x18) * *(uint64_t *)(v6 - 0x20) + v7 + (v4 + *(int16_t *)(v6 - 0x48) * *(uint64_t *)(v6 - 0x50));
-            v4 = *(int16_t *)v6 * *(uint64_t *)(v6 - 0x8) + v8;
-            v3 = (uint64_t)v3 + 4;
+            v4 = *(int16_t *)v6 * *(uint64_t *)(v6 - 0x8) + (*(int16_t *)(v6 - 0x18) * *(uint64_t *)(v6 - 0x20) + *(int16_t *)(v6 - 0x30) * *(uint64_t *)(v6 - 0x38) + (v4 + *(int16_t *)(v6 - 0x48) * *(uint64_t *)(v6 - 0x50)));
+            v3 += 4ULL;
             v6 += 0x60;
         } while (v1 != v3);
         if (v2 == 0) {
@@ -60,21 +54,19 @@ long record_total(struct record *items, int n) {
         v3 = 0;
         v4 = 0;
     }
-    int64_t v11 = (uintptr_t)&items[v3].count;
-    uint8_t v13 = v2 * 24;
+    int64_t v8 = (uintptr_t)&items[v3].count;
+    uint8_t v9 = v2 * 24;
     int64_t i = 0;
     do {
-        uint64_t v15 = *(int16_t *)((uint64_t)v11 + i) * *(uint64_t *)((uint64_t)v11 + i - 0x8);
-        v4 += v15;
-        i = (uint64_t)i + 24;
-    } while (v13 != i);
+        v4 += *(int16_t *)((uint64_t)v8 + i) * *(uint64_t *)((uint64_t)v8 + i - 0x8);
+        i += 24ULL;
+    } while (v9 != i);
     return v4;
 }
 
 == 0x2012a0 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x2012a0 */
-struct point { __attribute__((aligned(4))) int x; int y; };
 struct point point_add(struct point a, struct point b) {
     struct point result = {0};
     uint64_t a_bits = (uint32_t)a.x | (uint64_t)(uint32_t)a.y << 32;
@@ -91,22 +83,19 @@ struct point point_add(struct point a, struct point b) {
 == 0x2012c0 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x2012c0 */
-struct big { __attribute__((aligned(8))) long a; long b; long c; long d; };
 struct big big_make(long seed) {
     struct big result = {0};
-    uint64_t seed_bits = seed;
 
-    result.a = seed_bits;
-    result.b = seed_bits + 1;
-    result.c = seed_bits * 2;
-    result.d = seed_bits * 3;
+    result.a = seed;
+    result.b = (uint64_t)seed + 1;
+    result.c = (uint64_t)seed * 2;
+    result.d = (uint64_t)seed * 3;
     return result;
 }
 
 == 0x2012e0 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x2012e0 */
-struct big { __attribute__((aligned(8))) long a; long b; long c; long d; };
 long big_sum(struct big value) {
     return (uint64_t)value.b + value.d + (int64_t)((uint64_t)value.a + value.c);
 }
@@ -114,7 +103,6 @@ long big_sum(struct big value) {
 == 0x2012fc word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x2012fc */
-union word { __attribute__((aligned(4))) unsigned int u; float f; unsigned char bytes[4]; };
 unsigned char word_low_byte(union word w) {
     uint64_t w_bits = 0;
     __builtin_memcpy(&w_bits, &w, 4);
@@ -125,7 +113,6 @@ unsigned char word_low_byte(union word w) {
 == 0x201300 flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x201300 */
-struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
 unsigned int flags_level(struct flags f) {
     uint64_t f_bits = 0;
     __builtin_memcpy(&f_bits, &f, 4);

@@ -11,16 +11,16 @@
 0x2013b0 43 call_sum9 symtab,dwarf,unwind
 0x2013e0 157 sum_varargs symtab,dwarf,unwind
 /* vlk prelude */
+#include <stdarg.h>
 #include <stdint.h>
 
-extern uint64_t table[]; /* address: 0x200160 */
+extern int (*table[])(int); /* address: 0x200160 */
 
-int is_even(int);
-int is_odd(int);
-int square(int);
-int twice(int);
-long int sum9(long int, long int, long int, long int, long int, long int, long int, long int, long int);
-uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
+int is_even(int n);
+int is_odd(int n);
+int square(int x);
+int twice(int x);
+long int sum9(long int a, long int b, long int c, long int d, long int e, long int f, long int g, long int h, long int i);
 /* end vlk prelude */
 
 == 0x2012a0 twice
@@ -49,9 +49,7 @@ int (*pick_op(int which))(int) {
 /* vlk pseudo-C: apply_table @ 0x2012e0 */
 /* ref: 0x200160 .rodata */
 int apply_table(unsigned int index, int x) {
-    int32_t v1 = index / 3 * 3;
-    int64_t v2 = index - v1;
-    return ((uint64_t (*)())table[v2])(x & 0xffffffff);
+    return ((uint64_t (*)())(table[index % 3]))(x);
 }
 -- references
 0x200160 .rodata
@@ -60,7 +58,7 @@ int apply_table(unsigned int index, int x) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x201300 */
 int apply_pointer(int (*f)(int), int x) {
-    return ((uint32_t)(f(x))) + 1;
+    return (uint32_t)f(x) + 1;
 }
 
 == 0x201320 factorial
@@ -71,10 +69,10 @@ int factorial(int n) {
     if (n <= 1) {
         return 1;
     }
-    do {
-        v1 = (uint32_t)v1 * n;
-        n = (uint32_t)n - 1;
-    } while (n != 1);
+    while (n != 1) {
+        v1 *= (uint32_t)n;
+        n -= 1U;
+    }
     return v1;
 }
 
@@ -82,20 +80,20 @@ int factorial(int n) {
 -- decompile
 /* vlk pseudo-C: is_even @ 0x201350 */
 int is_even(int n) {
-    if (n != 0) {
-        return is_odd((uint32_t)n - 1);
+    if (n == 0) {
+        return 1;
     }
-    return 1;
+    return is_odd((uint32_t)n - 1);
 }
 
 == 0x201370 is_odd
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x201370 */
 int is_odd(int n) {
-    if (n != 0) {
-        return is_even((uint32_t)n - 1);
+    if (n == 0) {
+        return 0;
     }
-    return 0;
+    return is_even((uint32_t)n - 1);
 }
 
 == 0x201390 sum9
@@ -116,49 +114,19 @@ long int call_sum9(long int x) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x2013e0 */
 int sum_varargs(int count, ...) {
-    uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v2;
-    uint64_t v9;
-    uint64_t v10;
-    uint64_t v11;
-    uint64_t v12;
-    int64_t local_0; /* [sp-28] */
-    int64_t local_1; /* [sp-40] */
-    int64_t local_3; /* [sp-20] */
-    int64_t local_4; /* [sp-18] */
-    int64_t local_5; /* [sp-10] */
-    int64_t local_6; /* [sp-8] */
-    int64_t local_8; /* [sp-38] */
+    va_list varargs;
+    va_start(varargs, count);
 
-    local_0 = v10;
-    local_1 = rsp + 8;
-    int64_t v1 = (uintptr_t)((uint8_t *)&local_8 + 0x8);
-    local_3 = v9;
-    local_4 = v2;
-    local_5 = v11;
-    local_6 = v12;
-    local_8 = v1;
     if (count <= 0) {
+        va_end(varargs);
         return 0;
     }
-    uint32_t v3 = 8;
-    int64_t v4 = rsp + 8;
-    uint32_t v5 = 0;
-    int32_t v6 = 0;
-    while (v3 <= 47) {
-        int64_t v7 = v3;
-        ++v5;
-        v3 += 8;
-        v6 += *(uint32_t *)((uint64_t)v1 + v7);
-        if (count == v5) {
-            return v6;
-        }
+    uint32_t v3 = 0;
+    int32_t v4 = 0;
+    while (count != v3) {
+        ++v3;
+        v4 += (uint32_t)va_arg(varargs, int);
     }
-    do {
-        uint32_t *v8 = (uint32_t *)v4;
-        ++v5;
-        v4 = (uint64_t)v4 + 8;
-        v6 += *v8;
-    } while (count != v5);
-    return v6;
+    va_end(varargs);
+    return v4;
 }

@@ -81,7 +81,7 @@ fn shifted(shift: ElementShift, bits: u8, value: Expr, count: Expr) -> Expr {
         ElementShift::Rotate => None,
     };
     if let Some(op) = whole.filter(|_| bits == 64) {
-        return Expr::bin(op, value, count);
+        return Expr::op(op, 64, value, count);
     }
     // A count below zero shifts to the right.
     let below = |by: u64| lanes(LaneOp::Sub, bits, count.clone(), Expr::number(by * ones));
@@ -148,7 +148,7 @@ fn shifted_whole(
     let mut from = Expr::bin(away, from, by());
     let mut into = Expr::bin(BinOp::Or, Expr::bin(away, into, by()), moved);
     if counted & 64 != 0 {
-        let past = |then, els| Expr::choice(Cond::Ne, masked(64), Expr::number(0), then, els);
+        let past = |then, els| Expr::select(Cond::Ne, 64, masked(64), Expr::number(0), then, els);
         into = past(from.clone(), into);
         from = past(Expr::number(0), from);
     }
@@ -342,8 +342,9 @@ impl Lifter<'_> {
                             Operation::FloatLessEqual(Precision::Double),
                             vec![Expr::number(0), first(a)],
                         );
-                        Expr::choice(
+                        Expr::select(
                             Cond::Ne,
+                            64,
                             positive,
                             Expr::number(0),
                             first(multiplier),

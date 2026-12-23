@@ -8,10 +8,8 @@
 0x201fc 16 flags_level symtab,dwarf,unwind
 0x2020c 18 flags_set_mode symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
-struct flags;
 struct S1 {
     uint8_t gap_0x0[0x4];
     uint32_t f_4;
@@ -23,13 +21,17 @@ struct S1 {
     uint32_t f_1c;
     int16_t f_20;
 };
+struct big { int32_t a; int32_t b; int32_t c; int32_t d; };
+struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
+struct point { int x; int y; };
+struct record { char tag; uint8_t gap_0x1[0x3]; int32_t value; short count; uint8_t gap_0xa[0x2]; };
+struct rect { struct point min; struct point max; };
+union word { unsigned int u; float f; unsigned char bytes[4]; };
 /* end vlk prelude */
 
 == 0x2011c rect_area
 -- decompile
 /* vlk pseudo-C: rect_area @ 0x2011c */
-struct point { __attribute__((aligned(4))) int x; int y; };
-struct rect { __attribute__((aligned(4))) struct point min; struct point max; };
 int rect_area(struct rect *r) {
     return ((uint32_t)r->max.x - r->min.x) * ((uint32_t)r->max.y - r->min.y);
 }
@@ -37,71 +39,54 @@ int rect_area(struct rect *r) {
 == 0x2012c record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x2012c */
-struct record {
-    __attribute__((aligned(4))) char tag;
-    uint8_t gap_0x1[0x3];
-    int32_t value;
-    short count;
-    uint8_t gap_0xa[0x2];
-};
 int32_t record_total(struct record *items, int n) {
-    uintptr_t v6;
-    int32_t v17;
+    int32_t v3;
 
-    if (n >= 1) {
-        int32_t v1 = (uintptr_t)items;
-        int32_t v2 = n & 0x3;
-        uint32_t v3 = (uint32_t)n >> 2;
-        uint32_t v5 = 0;
-        if ((uint32_t)n >> 2 != 0) {
-            v6 = (uint64_t)(uint32_t)v1 + 44;
-            int32_t v7 = -(v3 << 2);
-            v17 = 0;
-            while (true) {
-                v5 -= 4;
-                v17 += *(uint32_t *)((v6 - 40) & 0xffffffff) * *(int16_t *)((v6 - 36) & 0xffffffff);
-                v17 += *(uint32_t *)((v6 - 28) & 0xffffffff) * *(int16_t *)((v6 - 24) & 0xffffffff);
-                v17 += *(uint32_t *)((v6 - 16) & 0xffffffff) * *(int16_t *)((v6 - 12) & 0xffffffff);
-                uint32_t v12 = *(uint32_t *)((v6 - 4) & 0xffffffff);
-                uint32_t v13 = *(int16_t *)(uintptr_t)(uint32_t)v6;
-                v6 = (uint64_t)(uint32_t)v6 + 48;
-                v17 += v12 * v13;
-                if (v7 == v5) break;
-            }
-            if (v2 == 0) {
-                return v17;
-            }
-            v5 = -v5;
-        } else {
-            v17 = 0;
-        }
-        struct S1 *v15 = (struct S1 *)(uintptr_t)(v1 + (v5 * 3 << 2));
-        v17 += v15->f_4 * v15->f_8;
-        if (v2 != 1) {
-            v17 += v15->f_10 * v15->f_14;
-            if (v2 != 2) {
-                v17 += v15->f_1c * v15->f_20;
-                return v17;
-            }
-            return v17;
-        }
-        return v17;
+    if (n < 1) {
+        return 0;
     }
-    return 0;
+    uintptr_t v1 = (uintptr_t)items;
+    int32_t v2 = n & 0x3;
+    uint32_t v5 = 0;
+    if ((uint32_t)n >> 2 == 0) {
+        v3 = 0;
+    } else {
+        uintptr_t v6 = v1 + 44;
+        uint32_t v7 = -((uint64_t)(n >> 2) << 2);
+        v3 = 0;
+        do {
+            v5 -= 4;
+            v3 = v3 + *(uint32_t *)(v6 - 0x28) * *(int16_t *)(v6 - 0x24) + *(uint32_t *)(v6 - 0x1c) * *(int16_t *)(v6 - 0x18) + *(uint32_t *)(v6 - 0x10) * *(int16_t *)(v6 - 0xc);
+            uint32_t v10 = *(uint32_t *)(v6 - 0x4);
+            int16_t v11 = *(int16_t *)v6;
+            v6 += 48;
+            v3 += v10 * v11;
+        } while (v7 != v5);
+        if (v2 == 0) {
+            return v3;
+        }
+        v5 = -v5;
+    }
+    struct S1 *v12 = (struct S1 *)(v1 + ((uint64_t)(int32_t)(v5 * 3) << 2));
+    int32_t v14 = v3 + v12->f_4 * v12->f_8;
+    if (v2 == 1) {
+        return v14;
+    }
+    int32_t v15 = v14 + v12->f_10 * v12->f_14;
+    if (v2 == 2) {
+        return v15;
+    }
+    return v15 + v12->f_1c * v12->f_20;
 }
 
 == 0x201d0 point_add
 -- decompile
 /* vlk pseudo-C: point_add @ 0x201d0 */
-struct point { __attribute__((aligned(4))) int x; int y; };
 struct point point_add(struct point a, struct point b) {
     struct point result = {0};
-    int a_bits = a.x;
-    int a_bits_2 = a.y;
-    int b_bits = b.x;
 
-    uint32_t v1 = (uint32_t)a_bits_2 + b.y;
-    result.x = (uint32_t)a_bits + b_bits;
+    uint32_t v1 = (uint32_t)a.y + b.y;
+    result.x = (uint32_t)a.x + b.x;
     result.y = v1;
     return result;
 }
@@ -109,7 +94,6 @@ struct point point_add(struct point a, struct point b) {
 == 0x201e0 big_make
 -- decompile
 /* vlk pseudo-C: big_make @ 0x201e0 */
-struct big { __attribute__((aligned(4))) int32_t a; int32_t b; int32_t c; int32_t d; };
 struct big big_make(int32_t seed) {
     struct big result = {0};
 
@@ -123,20 +107,13 @@ struct big big_make(int32_t seed) {
 == 0x201f0 big_sum
 -- decompile
 /* vlk pseudo-C: big_sum @ 0x201f0 */
-struct big { __attribute__((aligned(4))) int32_t a; int32_t b; int32_t c; int32_t d; };
 int32_t big_sum(struct big value) {
-    int32_t value_bits = value.a;
-    int32_t value_bits_2 = value.b;
-    int32_t value_bits_3 = value.c;
-    int32_t value_bits_4 = value.d;
-
-    return (uint32_t)value_bits + value_bits_2 + value_bits_3 + value_bits_4;
+    return (uint32_t)value.a + value.b + value.c + value.d;
 }
 
 == 0x201f8 word_low_byte
 -- decompile
 /* vlk pseudo-C: word_low_byte @ 0x201f8 */
-union word { __attribute__((aligned(4))) unsigned int u; float f; unsigned char bytes[4]; };
 unsigned char word_low_byte(union word w) {
     unsigned int w_bits = 0;
     __builtin_memcpy(&w_bits, &w, 4);
@@ -147,7 +124,6 @@ unsigned char word_low_byte(union word w) {
 == 0x201fc flags_level
 -- decompile
 /* vlk pseudo-C: flags_level @ 0x201fc */
-struct flags { __attribute__((aligned(4))) uint8_t gap_0x0[0x4]; };
 unsigned int flags_level(struct flags f) {
     uint32_t f_bits = 0;
     __builtin_memcpy(&f_bits, &f, 4);

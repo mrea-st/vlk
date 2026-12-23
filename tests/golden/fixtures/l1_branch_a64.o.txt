@@ -10,7 +10,7 @@
 -- decompile
 /* vlk pseudo-C: classify @ 0x0 */
 int32_t classify(int32_t a0) {
-    return (a0 >= 0 ? a0 != 0 : 0xffffffff);
+    return (a0 >= 0 ? a0 != 0 : -1);
 }
 
 == 0x10 clamp

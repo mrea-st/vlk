@@ -50,11 +50,11 @@ int64_t sub_210214(uint8_t *a0, uint8_t *a1, uint64_t a2) {
         v1 = a2 & 0xfffffffffffffff8;
         uint64_t *v19 = (uint64_t *)(a1 + v18);
         uint64_t *v20 = (uint64_t *)(a0 + v18);
-        v18 = (uint64_t)v18 - v1;
+        v18 -= (uint64_t)v1;
         do {
             int64_t v21 = *v19;
             ++v19;
-            v18 = (uint64_t)v18 + 8;
+            v18 += 8ULL;
             *v20 = v21;
             ++v20;
         } while (v18 != 0);
@@ -80,9 +80,6 @@ L_2102a4:;
 -- decompile
 /* vlk pseudo-C: sub_2102c4 @ 0x2102c4 */
 int64_t sub_2102c4(int64_t a0, int64_t a1, int64_t a2) {
-    if (a2 == 0) {
-        return a0;
-    }
     return a0;
 }
 
@@ -107,7 +104,7 @@ int32_t sub_2102e8(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: sub_210304 @ 0x210304 */
 /* ref: 0x220350 .bss */
-int64_t sub_210304(int64_t a0, int32_t a1, int32_t a2) {
+int32_t sub_210304(int32_t a0, int32_t a1, int32_t a2) {
     g_220350[(a0 & 0x3) * 8 + (a1 & 0x7)] = a2;
     return a0;
 }

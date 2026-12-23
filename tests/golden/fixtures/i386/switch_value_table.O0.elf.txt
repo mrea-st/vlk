@@ -1,0 +1,28 @@
+# i386/switch_value_table.O0.elf: elf i386 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401130 115 dispatch symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x401130 dispatch
+-- decompile
+/* vlk pseudo-C: dispatch @ 0x401130 */
+/* ref: 0x4000d4 .rodata */
+int dispatch(int x) {
+    switch (x) {
+    case 10:
+        return 1;
+    case 11:
+        return 3;
+    case 12:
+        return 7;
+    case 13:
+        return 9;
+    case 14:
+        return 11;
+    default:
+        return 0;
+    }
+}
+-- references
+0x4000d4 .rodata

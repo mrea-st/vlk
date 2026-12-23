@@ -123,7 +123,7 @@ int64_t sub_2013f0(int64_t a0) {
 -- decompile
 /* vlk pseudo-C: sub_201420 @ 0x201420 */
 uint64_t sub_201420(uint64_t a0) {
-    return a0 - ((uint64_t)(((unsigned __int128)a0 * 0xcccccccccccccccd) >> 64) >> 2 & 0xfffffffffffffffe) * 5;
+    return a0 % 10;
 }
 
 == 0x201450 -

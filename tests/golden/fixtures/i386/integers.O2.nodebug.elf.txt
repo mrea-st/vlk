@@ -1,0 +1,92 @@
+# i386/integers.O2.nodebug.elf: elf i386 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401190 10 narrow_add symtab,unwind
+0x4011a0 14 widen_mul symtab,unwind
+0x4011b0 17 mixed_sign symtab,unwind
+0x4011d0 21 in_range symtab,unwind
+0x4011f0 12 rotate_left symtab,unwind
+0x401200 25 popcount symtab,unwind
+0x401220 7 byte_swap symtab,unwind
+0x401230 23 min3 symtab,unwind
+0x401250 12 labs_value symtab,unwind
+/* vlk prelude */
+#include <stdint.h>
+/* end vlk prelude */
+
+== 0x401190 narrow_add
+-- decompile
+/* vlk pseudo-C: narrow_add @ 0x401190 */
+int32_t narrow_add(uint32_t a0, uint32_t a1) {
+    return (uint8_t)a1 + (uint8_t)a0 & 0xff;
+}
+
+== 0x4011a0 widen_mul
+-- decompile
+/* vlk pseudo-C: widen_mul @ 0x4011a0 */
+int32_t widen_mul(uint32_t a0, uint32_t a1) {
+    return (uint8_t)a1 * (uint8_t)a0;
+}
+
+== 0x4011b0 mixed_sign
+-- decompile
+/* vlk pseudo-C: mixed_sign @ 0x4011b0 */
+uint64_t mixed_sign(int32_t a0, uint32_t a1) {
+    return (int64_t)a0 - a1;
+}
+
+== 0x4011d0 in_range
+-- decompile
+/* vlk pseudo-C: in_range @ 0x4011d0 */
+uint8_t in_range(int32_t a0, int32_t a1, int32_t a2) {
+    int32_t v1 = a0;
+    return (v1 <= a2) & (v1 >= a1);
+}
+
+== 0x4011f0 rotate_left
+-- decompile
+/* vlk pseudo-C: rotate_left @ 0x4011f0 */
+uint32_t rotate_left(uint32_t a0, uint32_t a1) {
+    uint32_t v1 = a0;
+    uint32_t t1 = (uint8_t)a1 & 0x1f;
+    return v1 << t1 | v1 >> (32 - t1 & 0x1f);
+}
+
+== 0x401200 popcount
+-- decompile
+/* vlk pseudo-C: popcount @ 0x401200 */
+int32_t popcount(uint32_t a0) {
+    uint32_t v1 = a0;
+    int32_t result = 0;
+    while (v1 != 0) {
+        result += 1U;
+        v1 &= v1 - 1;
+    }
+    return result;
+}
+
+== 0x401220 byte_swap
+-- decompile
+/* vlk pseudo-C: byte_swap @ 0x401220 */
+int32_t byte_swap(uint32_t a0) {
+    uint32_t v1 = a0;
+    return v1 << 24 | (v1 >> 8 & 0xff) << 16 | (v1 >> 16 & 0xff) << 8 | v1 >> 24;
+}
+
+== 0x401230 min3
+-- decompile
+/* vlk pseudo-C: min3 @ 0x401230 */
+int32_t min3(int32_t a0, int32_t a1, int32_t a2) {
+    int32_t v1 = a2;
+    int32_t v2 = a1;
+    int32_t v3 = a0;
+    int32_t v5 = (v3 < v2 ? v3 : v2);
+    return (v5 >= v1 ? v1 : v5);
+}
+
+== 0x401250 labs_value
+-- decompile
+/* vlk pseudo-C: labs_value @ 0x401250 */
+int32_t labs_value(int32_t a0) {
+    uint32_t v1 = a0;
+    int32_t v2 = -v1;
+    return (v2 < 0 ? v1 : v2);
+}

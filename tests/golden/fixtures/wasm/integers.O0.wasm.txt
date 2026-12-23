@@ -34,7 +34,7 @@ int32_t narrow_add(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: widen_mul @ 0x100000256 */
 int32_t widen_mul(int32_t a0, int32_t a1) {
-    return (a0 & 0xff) * (a1 & 0xff);
+    return (uint8_t)a0 * (uint8_t)a1;
 }
 
 == 0x100000291 mixed_sign
@@ -69,8 +69,8 @@ int32_t popcount(int32_t a0) {
     uint32_t v1 = a0;
     int32_t result = 0;
     while (v1 != 0) {
-        v1 = v1 - 1 & v1;
-        result = (uint32_t)result + 1;
+        v1 &= v1 - 1;
+        result += 1U;
     }
     return result;
 }
@@ -86,17 +86,17 @@ int32_t byte_swap(uint32_t a0) {
 -- decompile
 /* vlk pseudo-C: min3 @ 0x1000003fc */
 int32_t min3(int32_t a0, int32_t a1, int32_t a2) {
-    int32_t v1;
+    int32_t result;
 
     if (a0 >= a1) {
-        v1 = a1;
+        result = a1;
     } else {
-        v1 = a0;
+        result = a0;
     }
-    if (v1 >= a2) {
-        return a2;
+    if (result >= a2) {
+        result = a2;
     }
-    return v1;
+    return result;
 }
 
 == 0x100000479 labs_value

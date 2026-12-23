@@ -1,0 +1,17 @@
+# i386/strings.O0.elf: elf i386 no entry, 1 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x401130 27 pick symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t kName; /* address: 0x40214c */
+/* end vlk prelude */
+
+== 0x401130 pick
+-- decompile
+/* vlk pseudo-C: pick @ 0x401130 */
+/* ref: 0x40214c -> 0x4000d4 "test-aarch64-string" */
+int pick(void) {
+    return *(int8_t *)(uintptr_t)(kName + 2);
+}
+-- references
+0x40214c -> 0x4000d4 "test-aarch64-string"

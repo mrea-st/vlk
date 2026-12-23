@@ -270,6 +270,26 @@ fn the_global_pointer_is_read_from_the_startup_code() {
 }
 
 #[test]
+fn an_address_in_the_upper_half_is_a_negative_word() {
+    // srai a0, gp, 4
+    let mut image = Image::from_code(Isa::RiscV32, 0x1000, code(&[0x4041_d513, RET]));
+    image.global_pointer = Some(0x8000_1800);
+    let ir = testing::lifted_image(image);
+    let outcome = eval::run(&ir, &testing::setup(&[]));
+    assert!(
+        matches!(
+            outcome,
+            eval::Outcome::Return {
+                value: 0xf800_0180,
+                ..
+            }
+        ),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
+}
+
+#[test]
 fn control_register_accesses_are_machine_statements() {
     use vlk_ir::ir::MachineInstruction;
     // frcsr a0; fsrm a0, a1; csrci fflags, 1; ret

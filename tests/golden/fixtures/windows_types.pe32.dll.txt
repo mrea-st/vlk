@@ -22,7 +22,7 @@ int32_t windows_file(void *a0) {
 -- decompile
 /* vlk pseudo-C: windows_error @ 0x10001010 */
 /* ref: 0x100020c4 .rdata */
-int32_t windows_error(void) {
+uint32_t windows_error(void) {
     return GetLastError();
 }
 -- references

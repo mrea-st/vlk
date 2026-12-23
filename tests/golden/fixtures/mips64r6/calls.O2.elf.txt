@@ -14,11 +14,14 @@
 #include <stdarg.h>
 #include <stdint.h>
 
-uint64_t is_even();
-uint64_t is_odd();
-uint64_t square();
-uint64_t sum9();
-uint64_t twice();
+extern uint8_t g_304d0; /* address: 0x304d0 */
+extern uint8_t g_304d8; /* address: 0x304d8 */
+
+int is_even(int n);
+int is_odd(int n);
+int square(int x);
+int twice(int x);
+long sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i);
 /* end vlk prelude */
 
 == 0x20210 twice
@@ -41,7 +44,7 @@ int square(int x) {
 /* ref: 0x304d0 .got */
 /* ref: 0x304d8 .got */
 int (*pick_op(int which))(int) {
-    return *(int (**)(int))(uintptr_t)((which == 0 ? 0x304d8 : 0x0) | (which != 0 ? 0x304d0 : 0x0));
+    return *(int (**)(int))((which == 0 ? (uintptr_t)&g_304d8 : 0x0) | (which != 0 ? (uintptr_t)&g_304d0 : 0x0));
 }
 -- references
 0x304d0 .got
@@ -51,26 +54,21 @@ int (*pick_op(int which))(int) {
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x20258 */
 int apply_table(unsigned int index, int x) {
-    int32_t v1 = (uint64_t)index * 0xaaaaaaab >> 32;
-    uint32_t v5 = index - ((v1 & 0xfffffffffffffffe) + ((v1 & 0xffffffff) >> 1));
-    if (v5 == 0) {
-        int32_t v7 = twice(x);
-        return v7;
+    uint8_t v1 = ((int32_t)index & 0xffffffff) % 3;
+    if (v1 == 0) {
+        return twice(x);
     }
-    if (1 != v5) {
-        int32_t v10 = twice(x);
-        return v10;
+    if (1 != v1) {
+        return twice(x);
     }
-    int32_t v11 = square(x);
-    return v11;
+    return square(x);
 }
 
 == 0x202e0 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x202e0 */
 int apply_pointer(int (*f)(int), int x) {
-    int32_t v3 = f(x);
-    return (uint32_t)v3 + 1;
+    return (uint32_t)f(x) + 1;
 }
 
 == 0x20308 factorial
@@ -79,16 +77,17 @@ int apply_pointer(int (*f)(int), int x) {
 int factorial(int n) {
     int32_t v2;
 
-    int32_t result = 1;
-    if (n >= 2) {
-        result = 1;
-        do {
-            result = (uint32_t)n * result;
-            v2 = (uint64_t)n < 3;
-            n = (uint32_t)n - 1;
-        } while (v2 == 0);
+    int32_t v1 = 1;
+    if (n < 2) {
+        return v1;
     }
-    return result;
+    uint32_t v3 = 1;
+    do {
+        v3 *= n;
+        v2 = (uint64_t)n < 3;
+        n -= 1U;
+    } while (v2 == 0);
+    return v3;
 }
 
 == 0x20338 is_odd
@@ -98,8 +97,7 @@ int is_odd(int n) {
     if (n == 0) {
         return 0;
     }
-    int32_t v2 = is_even((int32_t)((uint32_t)n - 1));
-    return v2;
+    return is_even((int32_t)((uint32_t)n - 1));
 }
 
 == 0x20380 is_even
@@ -109,8 +107,7 @@ int is_even(int n) {
     if (n == 0) {
         return 1;
     }
-    int32_t v2 = is_odd((int32_t)((uint32_t)n - 1));
-    return v2;
+    return is_odd((int32_t)((uint32_t)n - 1));
 }
 
 == 0x203c8 sum9
@@ -138,13 +135,13 @@ int sum_varargs(int count, ...) {
         va_end(varargs);
         return 0;
     }
-    int32_t v5 = 0;
-    uint64_t v7 = 0;
-    do {
-        int32_t v6 = va_arg(varargs, int);
-        ++v7;
-        v5 = (uint32_t)v5 + v6;
-    } while (v7 != count);
+    uint32_t v4 = 0;
+    uint64_t v6 = 0;
+    while (v6 != count) {
+        int32_t v5 = va_arg(varargs, int);
+        ++v6;
+        v4 += v5;
+    }
     va_end(varargs);
-    return v5;
+    return v4;
 }

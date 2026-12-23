@@ -7,9 +7,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t address_effect_value; /* address: 0x301f0 */
+extern volatile unsigned int address_effect_value; /* address: 0x301f0 */
 
-uint64_t address_effect();
+uint32_t address_effect(uint32_t value);
 /* end vlk prelude */
 
 == 0x20150 address_effect

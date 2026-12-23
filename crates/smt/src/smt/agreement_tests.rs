@@ -1083,8 +1083,8 @@ fn constant_operations_agree_with_the_interpreter() {
             for b in [0, 1, 2, 63, 64, mask, u64::MAX] {
                 for op in BINARY {
                     let (a, b) = (Expr::number(a), Expr::number(b));
-                    if let Expr::Const(expected, _) = Expr::bin(op, a.clone(), b.clone()) {
-                        check(super::raw_bin(op, a, b), expected);
+                    if let Expr::Const(expected, _) = Expr::inferred(op, a.clone(), b.clone()) {
+                        check(super::Expr::unfolded(op, a, b), expected);
                     }
                 }
             }

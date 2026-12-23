@@ -499,19 +499,16 @@ fn halfword(register: u8, top: bool) -> Expr {
     }
 }
 
-fn select(cond: Cond, lhs: Expr, rhs: Expr, then: Expr, els: Expr) -> Expr {
-    Expr::choice(cond, lhs, rhs, then, els)
-}
-
 /// A 64-bit signed value held between `low` and `high`.
 fn clamp(value: Expr, low: i64, high: i64) -> Expr {
     let (low, high) = (Expr::number(low as u64), Expr::number(high as u64));
-    select(
+    Expr::select(
         Cond::Gt,
+        64,
         value.clone(),
         high.clone(),
         high,
-        select(Cond::Lt, value.clone(), low.clone(), low, value),
+        Expr::select(Cond::Lt, 64, value.clone(), low.clone(), low, value),
     )
 }
 
@@ -578,7 +575,7 @@ fn q() -> Expr {
 
 /// The Q flag `q`, set where `exact` differs from what was `kept` of it.
 fn saturated(q: Expr, exact: Expr, kept: Expr) -> Expr {
-    select(Cond::Ne, exact, kept, Expr::number(1), q)
+    Expr::select(Cond::Ne, 64, exact, kept, Expr::number(1), q)
 }
 
 /// The Q flag set where the 64-bit signed `sum` does not fit 32 bits.
@@ -740,7 +737,7 @@ impl Instruction {
                 let amount = Expr::number(amount.into());
                 let value = match (arithmetic_shift, amount) {
                     (_, Expr::Const(0, _)) => signed_word(read(n)),
-                    (true, amount) => Expr::bin(BinOp::Sar, signed_word(read(n)), amount),
+                    (true, amount) => Expr::op(BinOp::Sar, 64, signed_word(read(n)), amount),
                     (false, amount) => signed_word(Expr::bin(BinOp::Shl, read(n), amount)),
                 };
                 let (low, high) = range(signed, bits);
@@ -795,7 +792,7 @@ impl Instruction {
             }
             Self::MultiplyWord { d, n, m, a, m_top } => {
                 let product = Expr::bin(BinOp::Mul, signed_word(read(n)), halfword(m, m_top));
-                let mut value = Expr::bin(BinOp::Sar, product, Expr::number(16));
+                let mut value = Expr::op(BinOp::Sar, 64, product, Expr::number(16));
                 if let Some(a) = a {
                     let sum = Expr::bin(BinOp::Add, value.clone(), signed_word(read(a)));
                     set_q(lifter, overflowed(sum));

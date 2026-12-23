@@ -35,9 +35,11 @@ int64_t sub_2011b0(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
-    int32_t v1 = a1;
-    if (a1 != 1) {
-        uint32_t v5 = v1 & 0x7ffffffe;
+    if (a1 == 1) {
+        v2 = 0;
+        v3 = 0;
+    } else {
+        uint32_t v5 = a1 & 0x7ffffffe;
         uint8_t *v6 = (uint8_t *)(a0 + 0x6);
         v2 = 0;
         v3 = 0;
@@ -51,16 +53,13 @@ int64_t sub_2011b0(uint32_t *a0, int32_t a1) {
             v2 += 2;
             v6 += 0x20;
         } while (v5 != v2);
-    } else {
-        v2 = 0;
-        v3 = 0;
     }
-    if ((v1 & 0x1) != 0) {
-        int64_t v4 = v2 << 4;
-        if ((int32_t)a0[(int64_t)((uint64_t)(v4 / 4) + 2)] <= 0) {
-            return v3;
-        }
-        v3 = *(uint64_t *)(a0 + v4 / 4);
+    if ((a1 & 0x1) == 0) {
+        return v3;
+    }
+    int64_t v4 = v2 << 4;
+    if ((int32_t)a0[(int64_t)((uint64_t)(v4 / 4) + 2)] > 0) {
+        return *(uint64_t *)(a0 + v4 / 4);
     }
     return v3;
 }

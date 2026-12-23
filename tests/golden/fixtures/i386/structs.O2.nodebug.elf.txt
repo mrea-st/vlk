@@ -1,0 +1,117 @@
+# i386/structs.O2.nodebug.elf: elf i386 no entry, 8 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x4011a0 19 rect_area symtab,unwind
+0x4011c0 174 record_total symtab,unwind
+0x401270 28 point_add symtab,unwind
+0x401290 31 big_make symtab,unwind
+0x4012b0 17 big_sum symtab,unwind
+0x4012c8 6 word_low_byte symtab,unwind
+0x4012d0 32 flags_level symtab,unwind
+0x4012f0 24 flags_set_mode symtab,unwind
+/* vlk prelude */
+#include <stdint.h>
+
+struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S2 { uint32_t f_0; uint32_t f_4; };
+/* end vlk prelude */
+
+== 0x4011a0 rect_area
+-- decompile
+/* vlk pseudo-C: rect_area @ 0x4011a0 */
+int32_t rect_area(struct S1 *a0) {
+    struct S1 *v1 = a0;
+    return (v1->f_c - v1->f_4) * (v1->f_8 - v1->f_0);
+}
+
+== 0x4011c0 record_total
+-- decompile
+/* vlk pseudo-C: record_total @ 0x4011c0 */
+int32_t record_total(uint32_t a0, int32_t a1) {
+    int32_t v1 = a1;
+    if (v1 <= 0) {
+        return 0;
+    }
+    int32_t v2 = a0;
+    uint32_t v3 = v1 & 0x3;
+    int32_t v4 = 0;
+    int32_t v5 = 0;
+    int32_t v6 = 0;
+    if ((uint32_t)v1 >= 4) {
+        v1 &= 0x7ffffffc;
+        uintptr_t v8 = (uint64_t)(uint32_t)v2 + 44;
+        v5 = 0;
+        v6 = 0;
+        do {
+            v6 = *(int16_t *)v8 * *(uint32_t *)((v8 - 4) & 0xffffffff) + (*(int16_t *)((v8 - 12) & 0xffffffff) * *(uint32_t *)((v8 - 16) & 0xffffffff) + *(int16_t *)((v8 - 24) & 0xffffffff) * *(uint32_t *)((v8 - 28) & 0xffffffff) + (v6 + *(int16_t *)((v8 - 36) & 0xffffffff) * *(uint32_t *)((v8 - 40) & 0xffffffff)));
+            v5 += 4U;
+            v8 += 48;
+        } while (v1 != v5);
+        v3 = v3;
+        v2 = a0;
+        if (v3 == 0) {
+            return v6;
+        }
+    }
+    uintptr_t v9 = (uint32_t)v2 + (uint64_t)((uint32_t)v5 * 3) * 4 + 8;
+    uint32_t v11 = v3 * 12;
+    do {
+        v6 += *(int16_t *)((v9 + v4) & 0xffffffff) * *(uint32_t *)((v9 + v4 - 4) & 0xffffffff);
+        v4 += 12U;
+    } while (v11 != v4);
+    return v6;
+}
+
+== 0x401270 point_add
+-- decompile
+/* vlk pseudo-C: point_add @ 0x401270 */
+int32_t point_add(struct S2 *a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4) {
+    struct S2 *v1 = a0;
+    uint32_t v2 = a4;
+    v1->f_0 = a3 + a1;
+    v1->f_4 = v2 + a2;
+    return (uintptr_t)v1;
+}
+
+== 0x401290 big_make
+-- decompile
+/* vlk pseudo-C: big_make @ 0x401290 */
+int32_t big_make(struct S1 *a0, uint32_t a1) {
+    struct S1 *v1 = a0;
+    uint32_t v2 = a1;
+    v1->f_0 = v2;
+    v1->f_4 = v2 + 1;
+    v1->f_8 = v2 * 2;
+    v1->f_c = v2 * 3;
+    return (uintptr_t)v1;
+}
+
+== 0x4012b0 big_sum
+-- decompile
+/* vlk pseudo-C: big_sum @ 0x4012b0 */
+int32_t big_sum(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
+    return a1 + a0 + a2 + a3;
+}
+
+== 0x4012c8 word_low_byte
+-- decompile
+/* vlk pseudo-C: word_low_byte @ 0x4012c8 */
+int32_t word_low_byte(uint32_t a0) {
+    return (uint8_t)a0;
+}
+
+== 0x4012d0 flags_level
+-- decompile
+/* vlk pseudo-C: flags_level @ 0x4012d0 */
+uint32_t flags_level(uint32_t a0) {
+    uint8_t v1 = (uint8_t)a0;
+    return ((v1 & 0x1) != 0 ? v1 >> 4 : v1 >> 1 & 0x7) & 0xff;
+}
+
+== 0x4012f0 flags_set_mode
+-- decompile
+/* vlk pseudo-C: flags_set_mode @ 0x4012f0 */
+uint8_t flags_set_mode(uint8_t *a0, uint32_t a1) {
+    uintptr_t v2 = (uintptr_t)a0;
+    uint8_t v4 = (uint8_t)a1 * 2 & 0xe;
+    *(uint8_t *)v2 = *(uint8_t *)v2 & 0xf1 | v4;
+    return v4;
+}

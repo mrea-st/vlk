@@ -6,7 +6,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t sink; /* address: 0x30430 */
+extern volatile int sink; /* address: 0x30430 */
 /* end vlk prelude */
 
 == 0x20150 sum_while
@@ -14,12 +14,9 @@ extern uint32_t sink; /* address: 0x30430 */
 /* vlk pseudo-C: sum_while @ 0x20150 */
 /* ref: 0x30430 .bss */
 int sum_while(int n) {
-    uint32_t result; /* [sp-10] */
-    int32_t i; /* [sp-14] */
-
-    result = 0;
-    for (i = 0; i < n; i++) {
-        result += i;
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        result += (uint32_t)i;
         sink = result;
     }
     return result;
@@ -32,16 +29,12 @@ int sum_while(int n) {
 /* vlk pseudo-C: count_down @ 0x201f4 */
 /* ref: 0x30430 .bss */
 int count_down(int n) {
-    int32_t local_0; /* [sp-c] */
-    uint32_t result; /* [sp-10] */
-
-    local_0 = n;
-    result = 0;
+    int32_t result = 0;
     do {
-        result += 1;
-        local_0 += 0xffffffff;
+        result += 1U;
+        n -= 1U;
         sink = result;
-    } while (0 < local_0);
+    } while (0 < n);
     return result;
 }
 -- references
@@ -52,14 +45,10 @@ int count_down(int n) {
 /* vlk pseudo-C: sum_skip_odd @ 0x20284 */
 /* ref: 0x30430 .bss */
 int sum_skip_odd(int n) {
-    uint32_t result; /* [sp-10] */
-    int32_t i; /* [sp-14] */
-
-    result = 0;
-    for (i = 0; i < n; i++) {
-        if ((i & 0x1) == 0) {
-        } else {
-            result += i;
+    int32_t result = 0;
+    for (int32_t i = 0; i < n; i++) {
+        if ((i & 0x1) != 0) {
+            result += (uint32_t)i;
             sink = result;
         }
     }
@@ -71,11 +60,9 @@ int sum_skip_odd(int n) {
 == 0x20358 find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x20358 */
-int find_first(int *p, int n, int v) {
-    int32_t i; /* [sp-1c] */
-
-    for (i = 0; i < n; i++) {
-        if ((*(uint32_t *)((uintptr_t)(p + (uint32_t)i) & 0xffffffff) ^ v) == 0) {
+int find_first(const int *p, int n, int v) {
+    for (int32_t i = 0; i < n; i++) {
+        if ((p[i] ^ v) == 0) {
             return i;
         }
     }

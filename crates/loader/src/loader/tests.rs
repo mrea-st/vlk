@@ -129,6 +129,98 @@ fn fixed_data_holds_the_table_entries_fixed_before_the_image_runs() {
     assert!(image.fixed_data().is_empty());
 }
 
+/// Two weak functions, each called, and one that another module may define.
+#[test]
+fn a_weak_external_of_a_coff_object_is_its_default() {
+    use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+    let mut object = Object::new(
+        object::BinaryFormat::Coff,
+        object::Architecture::X86_64,
+        Endianness::Little,
+    );
+    let text = object.section_id(StandardSection::Text);
+    // both: ret; first: ret; used: call both, call first, call gone, ret
+    let mut code = [0xcc; 32];
+    for at in [16, 21, 26] {
+        code[at..at + 5].copy_from_slice(&[0xe8, 0, 0, 0, 0]);
+    }
+    for at in [0, 8, 31] {
+        code[at] = 0xc3;
+    }
+    object.append_section_data(text, &code, 16);
+    let defined = SymbolSection::Section(text);
+    let mut symbol = |name: &str, value, weak, section| {
+        object.add_symbol(Symbol {
+            name: name.as_bytes().to_vec(),
+            value,
+            size: 0,
+            kind: object::SymbolKind::Text,
+            scope: object::SymbolScope::Linkage,
+            weak,
+            section,
+            flags: object::SymbolFlags::None,
+        })
+    };
+    symbol("used", 16, false, defined);
+    let called = [
+        symbol("both", 0, true, defined),
+        symbol("first", 8, true, defined),
+        symbol("gone", 0, true, SymbolSection::Undefined),
+    ];
+    for (offset, symbol) in [17, 22, 27].into_iter().zip(called) {
+        let relocation = Relocation {
+            offset,
+            symbol,
+            addend: -4,
+            flags: object::RelocationFlags::Coff {
+                typ: object::pe::IMAGE_REL_AMD64_REL32,
+            },
+        };
+        object
+            .add_relocation(text, relocation)
+            .expect("call relocation");
+    }
+    let typed_external = object.write().expect("COFF object");
+    // Other compilers give the default the type of a function, and none to the external.
+    let mut typed_default = typed_external.clone();
+    let word = |at: usize| u32::from_le_bytes(typed_external[at..at + 4].try_into().unwrap());
+    let (table, count) = (word(8) as usize, word(12) as usize);
+    for record in (0..count).map(|index| table + 18 * index) {
+        if typed_external[record + 16] == 0x69 {
+            let default = table + 18 * word(record + 18) as usize;
+            typed_default[record + 14] = 0;
+            if typed_external[default + 12..default + 14] == [1, 0] {
+                typed_default[default + 14] = 0x20;
+            }
+        }
+    }
+    for (form, bytes) in [typed_external, typed_default].into_iter().enumerate() {
+        let path = std::env::temp_dir().join(format!("vlk-weak-{form}-{}.obj", std::process::id()));
+        std::fs::write(&path, bytes).expect("scratch object");
+        let image = crate::loader::load_file(&path);
+        std::fs::remove_file(&path).expect("remove scratch object");
+        let image = image.expect("parsed COFF object");
+        let start = |name: &str| {
+            image
+                .functions
+                .values()
+                .find(|function| function.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{form}: {name}"))
+                .addr
+        };
+        let base = start("both");
+        assert_eq!(start("first"), base + 8);
+        assert!(start("gone") >= base + 32);
+        for (call, name) in [(16, "both"), (21, "first"), (26, "gone")] {
+            assert_eq!(
+                image.relocations[&(base + call)],
+                start(name),
+                "{form}: {name}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_addresses_relocations_put_into_code_are_known() {
     use object::write::{Object, Relocation, StandardSection};

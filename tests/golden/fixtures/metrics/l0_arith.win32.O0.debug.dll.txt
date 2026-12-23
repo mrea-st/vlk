@@ -26,11 +26,9 @@ int _scale(int x) {
 /* vlk pseudo-C: _pick @ 0x10001030 */
 int _pick(int a, int b) {
     if (a <= b) {
-        int32_t v1 = b;
-        return v1;
+        return b;
     }
-    int32_t v2 = a;
-    return v2;
+    return a;
 }
 
 == 0x10001060 _negate

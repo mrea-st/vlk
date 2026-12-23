@@ -14,17 +14,17 @@ extern uint32_t sink; /* address: 0x30240 */
 /* vlk pseudo-C: sum_while @ 0x20150 */
 /* ref: 0x30240 .bss */
 int32_t sum_while(int32_t a0) {
-    int32_t v1 = 0;
+    int32_t result = 0;
     if (a0 <= 0) {
-        return 0;
+        return result;
     }
     uint32_t v2 = 0;
-    do {
-        v1 = v2 + v1;
+    while (a0 != v2) {
+        result += v2;
         ++v2;
-        sink = v1;
-    } while (a0 != v2);
-    return v1;
+        sink = result;
+    }
+    return result;
 }
 -- references
 0x30240 .bss
@@ -37,12 +37,12 @@ int32_t count_down(int32_t a0) {
     int32_t result = a0 < 2;
     uint32_t v2 = 1;
     result = (result == 0 ? a0 : 0) | (result != 0);
-    uint32_t v6 = result;
+    uint32_t v4 = result;
     do {
         sink = v2;
-        --v6;
+        --v4;
         ++v2;
-    } while (v6 != 0);
+    } while (v4 != 0);
     return result;
 }
 -- references
@@ -53,17 +53,17 @@ int32_t count_down(int32_t a0) {
 /* vlk pseudo-C: sum_skip_odd @ 0x201bc */
 /* ref: 0x30240 .bss */
 int32_t sum_skip_odd(int32_t a0) {
-    int32_t v1 = 0;
+    int32_t result = 0;
     if (a0 <= 0) {
-        return 0;
+        return result;
     }
-    for (int32_t i = 0; i < a0; i++) {
+    for (uint32_t i = 0; a0 != i; i++) {
         if ((i & 0x1) != 0) {
-            v1 = (uint32_t)v1 + i;
-            sink = v1;
+            result += i;
+            sink = result;
         }
     }
-    return v1;
+    return result;
 }
 -- references
 0x30240 .bss
@@ -71,17 +71,17 @@ int32_t sum_skip_odd(int32_t a0) {
 == 0x201fc find_first
 -- decompile
 /* vlk pseudo-C: find_first @ 0x201fc */
-int32_t find_first(uint32_t a0, int32_t a1, int32_t a2) {
+int32_t find_first(uint32_t *a0, int32_t a1, int32_t a2) {
     if (a1 <= 0) {
         return -1;
     }
     int32_t v1 = 0;
-    while (*(uint32_t *)(uintptr_t)a0 != a2) {
-        v1 = (uint32_t)v1 + 1;
-        a0 += 4;
-        if (a1 == v1) {
-            return -1;
+    while (a1 != v1) {
+        if (*a0 == a2) {
+            return v1;
         }
+        ++v1;
+        ++a0;
     }
-    return v1;
+    return -1;
 }

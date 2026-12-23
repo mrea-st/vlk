@@ -14,32 +14,27 @@
 
 extern uint32_t grid[]; /* address: 0x10030348 */
 
-int32_t __LongThunk_memset();
-int32_t __LongThunk_strlen();
-uint64_t sub_0();
+int32_t __LongThunk_memset(int32_t a0, int32_t a1, int32_t a2);
+int32_t __LongThunk_strlen(void);
+uint32_t sub_0();
 /* end vlk prelude */
 
 == 0x100101e4 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x100101e4 */
-int32_t copy_bytes(uint32_t a0, uint32_t a1, int32_t a2) {
-    uintptr_t v1;
-    uintptr_t v2;
-
-    if (a2 != 0) {
-        v1 = (uint64_t)a1 - 1;
-        v2 = (uint64_t)a0 - 1;
-        uint32_t i = a2;
-        do {
-            uint8_t v4 = *(uint8_t *)((v1 + 1) & 0xffffffff);
-            v1 = (uint64_t)(uint32_t)v1 + 1;
-            *(uint8_t *)((v2 + 1) & 0xffffffff) = v4;
-            v2 = (uint64_t)(uint32_t)v2 + 1;
-            --i;
-        } while (i != 0);
-        return v2;
+int32_t copy_bytes(uint8_t *a0, uint8_t *a1, int32_t a2) {
+    if (a2 == 0) {
+        return (uintptr_t)a0;
     }
-    return a0;
+    uintptr_t v1 = (uintptr_t)(a1 - 0x1);
+    uintptr_t v2 = (uintptr_t)(a0 - 0x1);
+    for (uint32_t i = a2; i != 0; i--) {
+        uint8_t v4 = *(uint8_t *)(v1 + 0x1);
+        ++v1;
+        *(uint8_t *)(v2 + 0x1) = v4;
+        ++v2;
+    }
+    return v2;
 }
 
 == 0x10010208 fill_bytes
@@ -47,7 +42,7 @@ int32_t copy_bytes(uint32_t a0, uint32_t a1, int32_t a2) {
 /* vlk pseudo-C: fill_bytes @ 0x10010208 */
 int32_t fill_bytes(int32_t a0, int32_t a1, int32_t a2) {
     if (a2 != 0) {
-        a0 = __LongThunk_memset();
+        a0 = __LongThunk_memset(a0, a1, a2);
     }
     return a0;
 }
@@ -74,11 +69,9 @@ int32_t grid_get(uint32_t a0, uint32_t a1) {
 /* vlk pseudo-C: grid_set @ 0x100102a0 */
 /* ref: 0x10030348 .bss */
 int32_t grid_set(uint32_t a0, uint32_t a1, int32_t a2) {
-    uintptr_t v2;
-
-    v2 = 0x10030348 + (a0 << 5 & 0x60);
-    *(uint32_t *)(v2 + (a1 << 2 & 0x1c)) = a2;
-    return v2;
+    uintptr_t v1 = (uintptr_t)&grid + (a0 << 5 & 0x60);
+    *(uint32_t *)(v1 + (a1 << 2 & 0x1c)) = a2;
+    return v1;
 }
 -- references
 0x10030348 .bss
@@ -93,25 +86,25 @@ int32_t pointer_distance(int32_t a0, int32_t a1) {
 == 0x100102f4 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100102f4 */
-int32_t read_volatile(int32_t a0) {
-    return *(uint32_t *)(uintptr_t)(uint32_t)a0 + *(uint32_t *)(uintptr_t)(uint32_t)a0;
+int32_t read_volatile(uint32_t *a0) {
+    return *a0 + *a0;
 }
 
 == 0x10010304 swap_ints
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x10010304 */
-int32_t swap_ints(int32_t a0, int32_t a1) {
-    int32_t v1 = *(uint32_t *)(uintptr_t)(uint32_t)a0;
-    *(uint32_t *)(uintptr_t)(uint32_t)a0 = *(uint32_t *)(uintptr_t)(uint32_t)a1;
-    *(uint32_t *)(uintptr_t)(uint32_t)a1 = v1;
+uint32_t *swap_ints(uint32_t *a0, uint32_t *a1) {
+    int32_t v1 = *a0;
+    *a0 = *a1;
+    *a1 = v1;
     return a0;
 }
 
 == 0x10010318 __LongThunk_memset
 -- decompile
 /* vlk pseudo-C: __LongThunk_memset @ 0x10010318 */
-int32_t __LongThunk_memset(void) {
-    return sub_0();
+int32_t __LongThunk_memset(int32_t a0, int32_t a1, int32_t a2) {
+    return sub_0(a0, a1, a2);
 }
 
 == 0x10010328 __LongThunk_strlen

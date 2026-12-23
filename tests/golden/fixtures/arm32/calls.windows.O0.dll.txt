@@ -13,11 +13,15 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t is_even();
-uint64_t is_odd();
-uint64_t sum9();
-void square();
-void twice();
+static const uint32_t g_10002000[3] = {
+    0x10001001, 0x10001015, 0x10001001,
+}; /* address: 0x10002000 */
+
+int32_t is_even(uint32_t a0);
+int32_t is_odd(uint32_t a0);
+int32_t square(uint32_t a0);
+int32_t sum9(uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7, uint32_t a8);
+int32_t twice(uint32_t a0);
 /* end vlk prelude */
 
 == 0x10001000 twice
@@ -45,10 +49,9 @@ int32_t pick_op(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x10001050 */
 /* ref: 0x10002000 .rdata */
-int32_t apply_table(int32_t a0, int32_t a1) {
-    uint64_t v2 = (uint64_t)(uint32_t)a0 * 0xaaaaaaab;
-    int32_t v4 = *(uint32_t *)((0x10002000 + ((a0 - (v2 >> 32 >> 1) * 3) << 2)) & 0xffffffff);
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)v4)(a1, v4, v2 & 0xffffffff);
+int32_t apply_table(uint32_t a0, int32_t a1) {
+    int32_t v3 = g_10002000[a0 % 3];
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)v3)(a1, v3, a0 * 0xaaaaaaab);
 }
 -- references
 0x10002000 .rdata
@@ -57,7 +60,7 @@ int32_t apply_table(int32_t a0, int32_t a1) {
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x10001088 */
 int32_t apply_pointer(int32_t a0, int32_t a1) {
-    return (((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1)) + 1;
+    return ((uint32_t (*)())(uintptr_t)(uint32_t)a0)(a1) + 1;
 }
 
 == 0x100010a2 factorial
@@ -67,8 +70,7 @@ int32_t factorial(int32_t a0) {
     if (a0 <= 1) {
         return 1;
     }
-    uint32_t v4 = ((uint32_t)(factorial((uint32_t)a0 - 1))) * a0;
-    return v4;
+    return (uint32_t)factorial((uint32_t)a0 - 1) * a0;
 }
 
 == 0x100010d6 is_odd
@@ -76,7 +78,7 @@ int32_t factorial(int32_t a0) {
 /* vlk pseudo-C: is_odd @ 0x100010d6 */
 int32_t is_odd(uint32_t a0) {
     if (a0 != 0) {
-        return is_even((uint64_t)a0 - 1);
+        return is_even(a0 - 1);
     }
     return 0;
 }
@@ -86,7 +88,7 @@ int32_t is_odd(uint32_t a0) {
 /* vlk pseudo-C: is_even @ 0x10001100 */
 int32_t is_even(uint32_t a0) {
     if (a0 != 0) {
-        return is_odd((uint64_t)a0 - 1);
+        return is_odd(a0 - 1);
     }
     return 1;
 }
@@ -109,19 +111,20 @@ int32_t call_sum9(int32_t a0) {
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x100011b2 */
 int32_t sum_varargs(int32_t a0, int32_t a1, int32_t a2, int32_t a3) {
-    uintptr_t v1;
-    _Alignas(16) struct __attribute__((packed)) { int32_t f_0; uint32_t f_4; uint32_t f_8; int32_t f_c; uint8_t gap_10[0x8]; uint32_t f_18; uint32_t f_1c; uint32_t f_20; } local_0; /* [sp-24] */
+    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; } local_0; /* [sp-c] */
+    uint32_t local_1; /* [sp-18] */
+    uint8_t *local_2; /* [sp-1c] */
+    uint32_t result; /* [sp-20] */
+    int32_t i; /* [sp-24] */
 
-    local_0.f_20 = a3;
-    local_0.f_1c = a2;
-    local_0.f_18 = a1;
-    local_0.f_c = a0;
-    local_0.f_8 = (uintptr_t)(&local_0.f_18);
-    local_0.f_4 = 0;
-    for (local_0.f_0 = 0; local_0.f_0 < local_0.f_c; local_0.f_0++) {
-        v1 = local_0.f_8;
-        local_0.f_8 = v1 + 4;
-        local_0.f_4 += *(uint32_t *)v1;
+    local_0 = (__typeof__(local_0)){ a1, a2, a3 };
+    local_1 = a0;
+    local_2 = (uint8_t *)(&local_0.f_0);
+    result = 0;
+    for (i = 0; i < a0; i += 1U) {
+        uintptr_t v1 = (uintptr_t)local_2;
+        local_2 = (uint8_t *)(v1 + 4);
+        result += *(uint32_t *)v1;
     }
-    return local_0.f_4;
+    return result;
 }

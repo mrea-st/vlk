@@ -5,27 +5,26 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_one();
+int32_t tail_one(uint32_t a0);
 /* end vlk prelude */
 
 == 0x20210 tail_one
 -- decompile
 /* vlk pseudo-C: tail_one @ 0x20210 */
-int32_t tail_one(int32_t a0) {
-    return (uint32_t)a0 * 3 + 1;
+int32_t tail_one(uint32_t a0) {
+    return a0 * 3 + 1;
 }
 
 == 0x20230 tail_two
 -- decompile
 /* vlk pseudo-C: tail_two @ 0x20230 */
-int32_t tail_two(int32_t a0) {
-    int32_t v2 = tail_one((int32_t)((uint32_t)a0 + 2));
-    return v2;
+int32_t tail_two(uint32_t a0) {
+    return tail_one((int32_t)(a0 + 2));
 }
 
 == 0x20268 tail_three
 -- decompile
 /* vlk pseudo-C: tail_three @ 0x20268 */
-int32_t tail_three(int32_t a0) {
-    return (uint32_t)a0 - 7;
+int32_t tail_three(uint32_t a0) {
+    return a0 - 7;
 }

@@ -10,15 +10,15 @@
 == 0x111c4 add3
 -- decompile
 /* vlk pseudo-C: add3 @ 0x111c4 */
-int32_t add3(int32_t a0, int32_t a1, int32_t a2) {
-    return (uint32_t)a0 + a1 + a2;
+int32_t add3(uint32_t a0, uint32_t a1, uint32_t a2) {
+    return a0 + a1 + a2;
 }
 
 == 0x111ca scale
 -- decompile
 /* vlk pseudo-C: scale @ 0x111ca */
-int32_t scale(int32_t a0) {
-    return (uint32_t)a0 * 7 + 3;
+int32_t scale(uint32_t a0) {
+    return a0 * 7 + 3;
 }
 
 == 0x111d6 pick
@@ -34,6 +34,6 @@ int64_t pick(int64_t a0, int64_t a1) {
 == 0x111de negate
 -- decompile
 /* vlk pseudo-C: negate @ 0x111de */
-int32_t negate(int32_t a0) {
-    return -(uint32_t)a0;
+int32_t negate(uint32_t a0) {
+    return -a0;
 }

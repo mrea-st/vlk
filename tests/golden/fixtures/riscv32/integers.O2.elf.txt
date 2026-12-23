@@ -51,15 +51,12 @@ unsigned int rotate_left(unsigned int x, unsigned int k) {
 -- decompile
 /* vlk pseudo-C: popcount @ 0x111de */
 int popcount(unsigned int x) {
-    int32_t v1 = 0;
-    if (x == 0) {
-        return 0;
-    }
-    do {
+    int32_t result = 0;
+    while (x != 0) {
         x &= x - 1;
-        v1 = (uint32_t)v1 + 1;
-    } while (x != 0);
-    return v1;
+        result += 1U;
+    }
+    return result;
 }
 
 == 0x111f0 byte_swap
@@ -75,10 +72,10 @@ unsigned int byte_swap(unsigned int x) {
 int min3(int a, int b, int c) {
     if (a >= b) {
         int32_t v1 = b;
-        if (b < c) {
-            return v1;
+        if (b >= c) {
+            return c;
         }
-        return c;
+        return v1;
     }
     if (a >= c) {
         return c;

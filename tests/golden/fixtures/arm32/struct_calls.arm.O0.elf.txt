@@ -6,97 +6,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct state;
-
-int state_fill();
-uint64_t state_step();
-void state_tally(void *unused_arg_0, unsigned char unused_arg_1);
-/* end vlk prelude */
-
-== 0x200fc state_tally
--- decompile
-/* vlk pseudo-C: state_tally @ 0x200fc */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
+struct counts { unsigned short freq; unsigned short len; };
 struct state {
-    __attribute__((aligned(4))) uint32_t owner; /* struct stream * */
-    uint32_t window; /* unsigned char * */
-    uint32_t pending;
-    int level;
-    unsigned int lookahead;
-    unsigned int position;
-    struct counts tree[16];
-    unsigned short bits;
-    uint8_t gap_0x5a[0x2];
-    int valid;
-    int32_t start;
-};
-void state_tally(struct state *s, unsigned char symbol) {
-    uintptr_t v3;
-
-    v3 = (uintptr_t)((uint8_t *)s + 0x18 + ((symbol & 0xf) << 2)) & 0xffffffff;
-    *(uint16_t *)v3 = *(uint16_t *)v3 + 1;
-    s->pending += 1;
-}
-
-== 0x2014c state_fill
--- decompile
-/* vlk pseudo-C: state_fill @ 0x2014c */
-int state_fill(struct state *s, int flush) {
-    uintptr_t v1;
-    uintptr_t v2;
-    uintptr_t v5;
-    uintptr_t v6;
-    uint32_t local_0; /* [sp-10] */
-
-    local_0 = (uintptr_t)s;
-    while (*(uint32_t *)(uintptr_t)(local_0 + 16) < 4) {
-        if (*(uint32_t *)(uintptr_t)(*(uint32_t *)(uintptr_t)local_0 + 4) == 0) {
-            return flush;
-        }
-        v1 = *(uint32_t *)(uintptr_t)local_0;
-        v2 = *(uint32_t *)v1;
-        *(uint32_t *)v1 = v2 + 1;
-        *(uint8_t *)(uintptr_t)(*(uint32_t *)(uintptr_t)(local_0 + 4) + (*(uint32_t *)(uintptr_t)(local_0 + 20) + *(uint32_t *)(uintptr_t)(local_0 + 16))) = *(uint8_t *)v2;
-        v5 = *(uint32_t *)(uintptr_t)local_0;
-        *(uint32_t *)((v5 + 4) & 0xffffffff) = *(uint32_t *)((v5 + 4) & 0xffffffff) - 1;
-        v6 = local_0;
-        *(uint32_t *)((v6 + 16) & 0xffffffff) = *(uint32_t *)((v6 + 16) & 0xffffffff) + 1;
-    }
-    return 0;
-}
-
-== 0x2020c state_step
--- decompile
-/* vlk pseudo-C: state_step @ 0x2020c */
-int state_step(struct state *s, int flush) {
-    uintptr_t v3;
-    uintptr_t v4;
-    uint32_t local_0; /* [sp-10] */
-
-    local_0 = (uintptr_t)s;
-    int32_t v1 = state_fill(s, flush);
-    if (v1 == 0 && *(uint32_t *)(uintptr_t)(local_0 + 16) != 0) {
-        state_tally((void *)(uintptr_t)local_0, *(uint8_t *)(uintptr_t)(*(uint32_t *)(uintptr_t)(local_0 + 4) + *(uint32_t *)(uintptr_t)(local_0 + 20)));
-        v3 = local_0;
-        *(uint32_t *)((v3 + 20) & 0xffffffff) = *(uint32_t *)((v3 + 20) & 0xffffffff) + 1;
-        v4 = local_0;
-        *(uint32_t *)((v4 + 16) & 0xffffffff) = *(uint32_t *)((v4 + 16) & 0xffffffff) - 1;
-        uint16_t v6 = *(uint16_t *)(uintptr_t)(local_0 + 88);
-        *(uint16_t *)(uintptr_t)(local_0 + 88) = v6 << 1 | *(uint32_t *)(uintptr_t)(local_0 + 12) & 0x1;
-        if (*(int32_t *)(uintptr_t)(local_0 + 96) < 0) {
-            *(uint32_t *)(uintptr_t)(local_0 + 96) = *(uint32_t *)(uintptr_t)(local_0 + 20);
-        }
-        return *(uint32_t *)(uintptr_t)(local_0 + 92);
-    }
-    return -1;
-}
-
-== 0x202f0 stream_run
--- decompile
-/* vlk pseudo-C: stream_run @ 0x202f0 */
-struct counts { __attribute__((aligned(2))) unsigned short freq; unsigned short len; };
-struct state {
-    __attribute__((aligned(4))) uint32_t owner; /* struct stream * */
+    uint32_t owner; /* struct stream * */
     uint32_t window; /* unsigned char * */
     uint32_t pending;
     int level;
@@ -109,23 +21,73 @@ struct state {
     int32_t start;
 };
 struct stream {
-    __attribute__((aligned(4))) uint32_t next; /* unsigned char * */
+    uint32_t next; /* const unsigned char * */
     unsigned int avail;
     uint32_t state; /* struct state * */
     int32_t total;
 };
-int stream_run(struct stream *strm, int flush) {
-    uintptr_t v2;
-    uint32_t local_0; /* [sp-10] */
-    uint32_t local_1; /* [sp-18] */
 
-    local_0 = (uintptr_t)strm;
-    local_1 = strm->state;
-    if (local_1 != 0 && *(uint32_t *)(uintptr_t)local_1 == (uint32_t)(uintptr_t)strm) {
-        int32_t v1 = (uint32_t)(state_step(local_1, flush));
-        v2 = local_0;
-        *(uint32_t *)((v2 + 12) & 0xffffffff) = *(uint32_t *)((v2 + 12) & 0xffffffff) + *(uint32_t *)(uintptr_t)(local_1 + 8);
-        return v1;
+int state_fill(struct state *s, int flush);
+int state_step(struct state *s, int flush);
+void state_tally(struct state *s, unsigned char symbol);
+/* end vlk prelude */
+
+== 0x200fc state_tally
+-- decompile
+/* vlk pseudo-C: state_tally @ 0x200fc */
+void state_tally(struct state *s, unsigned char symbol) {
+    uintptr_t v1 = (uintptr_t)((uint8_t *)s + ((symbol & 0xf) << 2) + 0x18);
+    ++*(uint16_t *)v1;
+    ++s->pending;
+}
+
+== 0x2014c state_fill
+-- decompile
+/* vlk pseudo-C: state_fill @ 0x2014c */
+int state_fill(struct state *s, int flush) {
+    while (s->lookahead < 4) {
+        if (*(uint32_t *)(uintptr_t)(s->owner + 4) == 0) {
+            return flush;
+        }
+        struct stream *v1 = (struct stream *)(uintptr_t)s->owner;
+        uintptr_t v2 = v1->next;
+        v1->next = v2 + 1;
+        *(uint8_t *)(uintptr_t)(s->window + (s->position + s->lookahead)) = *(uint8_t *)v2;
+        struct stream *v3 = (struct stream *)(uintptr_t)s->owner;
+        --v3->avail;
+        ++s->lookahead;
     }
-    return -2;
+    return 0;
+}
+
+== 0x2020c state_step
+-- decompile
+/* vlk pseudo-C: state_step @ 0x2020c */
+int state_step(struct state *s, int flush) {
+    struct state *v2 = s;
+    int32_t v1 = state_fill(s, flush);
+    if (v1 != 0 || s->lookahead == 0) {
+        return -1;
+    }
+    state_tally(s, *(uint8_t *)(uintptr_t)(s->window + s->position));
+    ++v2->position;
+    --v2->lookahead;
+    v2->bits = v2->bits << 1 | v2->level & 0x1;
+    if (v2->start < 0) {
+        v2->start = v2->position;
+    }
+    return v2->valid;
+}
+
+== 0x202f0 stream_run
+-- decompile
+/* vlk pseudo-C: stream_run @ 0x202f0 */
+int stream_run(struct stream *strm, int flush) {
+    struct state *v2 = (struct state *)(uintptr_t)strm->state;
+    if (v2 == 0 || v2->owner != (uint32_t)(uintptr_t)strm) {
+        return -2;
+    }
+    int32_t v1 = state_step(v2, flush);
+    strm->total += v2->pending;
+    return v1;
 }

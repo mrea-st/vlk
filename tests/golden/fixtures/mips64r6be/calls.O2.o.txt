@@ -13,25 +13,28 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t is_even();
-uint64_t is_odd();
-uint64_t square();
-uint64_t sum9();
-uint64_t twice();
+extern uint8_t g_102f0; /* address: 0x102f0 */
+extern uint8_t g_102f8; /* address: 0x102f8 */
+
+int32_t is_even(uint64_t a0);
+int32_t is_odd(uint64_t a0);
+int32_t square(uint32_t a0);
+int32_t twice(uint32_t a0);
+int64_t sum9(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8);
 /* end vlk prelude */
 
 == 0x10000 twice
 -- decompile
 /* vlk pseudo-C: twice @ 0x10000 */
-int32_t twice(int32_t a0) {
-    return (uint64_t)a0 << 1;
+int32_t twice(uint32_t a0) {
+    return a0 << 1;
 }
 
 == 0x10008 square
 -- decompile
 /* vlk pseudo-C: square @ 0x10008 */
-int32_t square(int32_t a0) {
-    return (uint32_t)a0 * a0;
+int32_t square(uint32_t a0) {
+    return a0 * a0;
 }
 
 == 0x10018 pick_op
@@ -40,7 +43,7 @@ int32_t square(int32_t a0) {
 /* ref: 0x102f0 .got */
 /* ref: 0x102f8 .got */
 int64_t pick_op(int32_t a0) {
-    return *(uint64_t *)(uintptr_t)((a0 == 0 ? 0x102f8 : 0x0) | (a0 != 0 ? 0x102f0 : 0x0));
+    return *(uint64_t *)((a0 == 0 ? (uintptr_t)&g_102f8 : 0x0) | (a0 != 0 ? (uintptr_t)&g_102f0 : 0x0));
 }
 -- references
 0x102f0 .got
@@ -49,30 +52,22 @@ int64_t pick_op(int32_t a0) {
 == 0x10048 apply_table
 -- decompile
 /* vlk pseudo-C: apply_table @ 0x10048 */
-/* ref: 0x102f0 .got */
 int32_t apply_table(uint32_t a0, int32_t a1) {
-    int32_t v1 = (uint64_t)a0 * 0xaaaaaaab >> 32;
-    uint32_t v5 = a0 - ((v1 & 0xfffffffffffffffe) + ((v1 & 0xffffffff) >> 1));
-    if (v5 == 0) {
-        int32_t v7 = twice(a1);
-        return v7;
+    uint8_t v1 = a0 % 3;
+    if (v1 == 0) {
+        return twice(a1);
     }
-    if (1 != v5) {
-        int32_t v10 = twice(a1);
-        return v10;
+    if (1 != v1) {
+        return twice(a1);
     }
-    int32_t v11 = square(a1);
-    return v11;
+    return square(a1);
 }
--- references
-0x102f0 .got
 
 == 0x100d0 apply_pointer
 -- decompile
 /* vlk pseudo-C: apply_pointer @ 0x100d0 */
 int32_t apply_pointer(void *a0, int64_t a1) {
-    int32_t v3 = ((uint64_t (*)())a0)(a1);
-    return (uint32_t)v3 + 1;
+    return (uint32_t)((uint64_t (*)())a0)(a1) + 1;
 }
 
 == 0x100f8 factorial
@@ -81,45 +76,38 @@ int32_t apply_pointer(void *a0, int64_t a1) {
 int32_t factorial(int64_t a0) {
     int32_t v2;
 
-    int32_t result = 1;
-    if (a0 >= 2) {
-        result = 1;
-        do {
-            result = (uint64_t)a0 * result;
-            v2 = (uint64_t)a0 < 3;
-            a0 = (int32_t)(int64_t)((uint64_t)a0 - 1);
-        } while (v2 == 0);
+    int32_t v1 = 1;
+    if (a0 < 2) {
+        return v1;
     }
-    return result;
+    uint32_t v3 = 1;
+    do {
+        v3 *= (uint64_t)a0;
+        v2 = (uint64_t)a0 < 3;
+        a0 = (int32_t)(int64_t)((uint64_t)a0 - 1);
+    } while (v2 == 0);
+    return v3;
 }
 
 == 0x10128 is_odd
 -- decompile
 /* vlk pseudo-C: is_odd @ 0x10128 */
-/* ref: 0x102f0 .got */
-int32_t is_odd(int64_t a0) {
+int32_t is_odd(uint64_t a0) {
     if (a0 == 0) {
         return 0;
     }
-    int32_t v2 = is_even((int32_t)(int64_t)((uint64_t)a0 - 1));
-    return v2;
+    return is_even((int32_t)(a0 - 1));
 }
--- references
-0x102f0 .got
 
 == 0x10170 is_even
 -- decompile
 /* vlk pseudo-C: is_even @ 0x10170 */
-/* ref: 0x102f0 .got */
-int32_t is_even(int64_t a0) {
+int32_t is_even(uint64_t a0) {
     if (a0 == 0) {
         return 1;
     }
-    int32_t v2 = is_odd((int32_t)(int64_t)((uint64_t)a0 - 1));
-    return v2;
+    return is_odd((int32_t)(a0 - 1));
 }
--- references
-0x102f0 .got
 
 == 0x101b8 sum9
 -- decompile
@@ -131,33 +119,34 @@ int64_t sum9(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
 == 0x101e0 call_sum9
 -- decompile
 /* vlk pseudo-C: call_sum9 @ 0x101e0 */
-/* ref: 0x102f0 .got */
 int64_t call_sum9(int64_t a0) {
     return sum9(a0, 1, 2, 3, 4, 5, 6, 7, 8);
 }
--- references
-0x102f0 .got
 
 == 0x10238 sum_varargs
 -- decompile
 /* vlk pseudo-C: sum_varargs @ 0x10238 */
 int32_t sum_varargs(int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7) {
-    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; int64_t f_20; int64_t f_28; int64_t f_30; } local_0; /* [sp-38] */
-    int32_t *local_1; /* [sp-40] */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; int64_t f_10; int64_t f_18; int64_t f_20; int64_t f_28; int64_t f_30; int64_t f_38; } local_0; /* [sp-40] */
 
-    local_0 = (__typeof__(local_0)){ a1, a2, a3, a4, a5, a6, a7 };
-    local_1 = (int32_t *)(&local_0.f_0);
+    local_0.f_38 = a7;
+    local_0.f_30 = a6;
+    local_0.f_28 = a5;
+    local_0.f_20 = a4;
+    local_0.f_18 = a3;
+    local_0.f_10 = a2;
+    local_0.f_8 = a1;
     if (a0 <= 0) {
         return 0;
     }
-    int32_t *v1 = local_1;
-    int32_t v5 = 0;
-    uint64_t v7 = 0;
-    do {
-        local_1 = v1 + (v7 * 0x2 + 0x2);
-        uint32_t v6 = v1[v7 * 2 + 1];
-        ++v7;
-        v5 += v6;
-    } while (v7 != (uint64_t)((int32_t)(int64_t)((uint64_t)a0 - 1) & 0xffffffff) + 1);
-    return v5;
+    int32_t *v1 = (int32_t *)((uint8_t *)&local_0 + 0x8);
+    uint32_t v4 = 0;
+    uint64_t v6 = 0;
+    while (v6 != (uint64_t)((int32_t)(int64_t)((uint64_t)a0 - 1) & 0xffffffff) + 1) {
+        local_0.f_0 = (uintptr_t)(v1 + (v6 * 0x2 + 0x2));
+        uint32_t v5 = v1[v6 * 2 + 1];
+        ++v6;
+        v4 += v5;
+    }
+    return v4;
 }

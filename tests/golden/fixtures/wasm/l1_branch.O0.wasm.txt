@@ -17,26 +17,26 @@ void __wasm_call_ctors(void) {
 -- decompile
 /* vlk pseudo-C: classify @ 0x1000001a0 */
 int32_t classify(int32_t a0) {
-    if (a0 >= 0) {
-        if (a0 != 0) {
-            return 1;
-        }
-        return 0;
+    if (a0 < 0) {
+        return -1;
     }
-    return -1;
+    if (a0 != 0) {
+        return 1;
+    }
+    return 0;
 }
 
 == 0x1000001f4 clamp
 -- decompile
 /* vlk pseudo-C: clamp @ 0x1000001f4 */
 int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
-    if (a0 >= a1) {
-        if (a0 <= a2) {
-            return a0;
-        }
-        return a2;
+    if (a0 < a1) {
+        return a1;
     }
-    return a1;
+    if (a0 <= a2) {
+        return a0;
+    }
+    return a2;
 }
 
 == 0x10000026c sign_of

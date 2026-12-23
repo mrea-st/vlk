@@ -45,7 +45,8 @@ int32_t sub_210228(int32_t a0, int32_t a1, int32_t a2) {
 -- decompile
 /* vlk pseudo-C: sub_210238 @ 0x210238 */
 uint32_t sub_210238(uint32_t a0, uint32_t a1) {
-    return a0 >> (-a1 & 0x1f) | a0 << (32 - -a1 & 0x1f);
+    uint32_t t1 = -a1 & 0x1f;
+    return a0 >> t1 | a0 << (32 - t1 & 0x1f);
 }
 
 == 0x210244 -

@@ -1,0 +1,101 @@
+# object_relocations/sections.mips.o: elf mips32 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x10000 60 begins symtab
+0x1003c 52 calls symtab
+0x10070 48 leaves symtab
+0x100a0 64 maybe symtab
+0x100e0 24 address symtab
+0x100f8 52 through symtab
+0x1012c 24 stores symtab
+0x10144 8 once symtab
+0x1014c 36 twice symtab
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t first; /* address: 0x10170 */
+extern uint32_t handlers[]; /* address: 0x10180 */
+extern uint32_t second; /* address: 0x10174 */
+
+int32_t once(uint32_t a0);
+int32_t twice(uint32_t a0);
+/* end vlk prelude */
+
+== 0x10000 begins
+-- decompile
+/* vlk pseudo-C: begins @ 0x10000 */
+/* ref: 0x10170 .bss */
+int32_t begins(int32_t a0) {
+    first = a0;
+    return (uint32_t)once(a0) + 7;
+}
+-- references
+0x10170 .bss
+
+== 0x1003c calls
+-- decompile
+/* vlk pseudo-C: calls @ 0x1003c */
+int32_t calls(int32_t a0) {
+    return (uint32_t)twice(a0) + 1;
+}
+
+== 0x10070 leaves
+-- decompile
+/* vlk pseudo-C: leaves @ 0x10070 */
+int32_t leaves(uint32_t a0) {
+    return twice(a0 + 3);
+}
+
+== 0x100a0 maybe
+-- decompile
+/* vlk pseudo-C: maybe @ 0x100a0 */
+int32_t maybe(int32_t a0) {
+    int32_t v1 = 5;
+    if (a0 >= 10) {
+        v1 = twice(a0);
+    }
+    return v1;
+}
+
+== 0x100e0 address
+-- decompile
+/* vlk pseudo-C: address @ 0x100e0 */
+int32_t address(void) {
+    return (uintptr_t)twice;
+}
+
+== 0x100f8 through
+-- decompile
+/* vlk pseudo-C: through @ 0x100f8 */
+/* ref: 0x10184 .data */
+int32_t through(int32_t a0) {
+    return ((uint32_t (*)())(uintptr_t)handlers[1])(a0); /* pointer at 0x10184, at first twice */
+}
+-- references
+0x10184 .data
+
+== 0x1012c stores
+-- decompile
+/* vlk pseudo-C: stores @ 0x1012c */
+/* ref: 0x10174 .bss */
+void stores(int32_t a0) {
+    second = a0;
+}
+-- references
+0x10174 .bss
+
+== 0x10144 once
+-- decompile
+/* vlk pseudo-C: once @ 0x10144 */
+int32_t once(uint32_t a0) {
+    return a0 + 1;
+}
+
+== 0x1014c twice
+-- decompile
+/* vlk pseudo-C: twice @ 0x1014c */
+/* ref: 0x10174 .bss */
+int32_t twice(uint32_t a0) {
+    second += a0;
+    return a0 << 1;
+}
+-- references
+0x10174 .bss

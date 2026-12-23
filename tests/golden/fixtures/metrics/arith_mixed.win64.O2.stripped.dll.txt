@@ -39,7 +39,7 @@ int32_t sub_180001010(int32_t a0) {
     if (a0 <= 0) {
         return 0;
     }
-    uint64_t v1 = (uint64_t)((uint32_t)a0 - 2) * ((uint32_t)a0 - 1);
+    uint64_t v1 = ((uint32_t)a0 - 2) * ((uint64_t)(uint32_t)a0 - 1);
     return (((((uint32_t)a0 - 3) * v1) & 0xffffffff) >> 1) * 0x55555556 + a0 + (v1 >> 1) * 3 - 1;
 }
 
@@ -60,23 +60,21 @@ int32_t sub_180001050(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
-    uint64_t v1 = a1 & 0xffffffff;
     if ((uint32_t)a1 >= 8) {
-        v2 = v1 & 0x7ffffff8;
-        int64_t v4 = v1 >> 3 << 5;
+        v2 = a1 & 0x7ffffff8;
+        int64_t v4 = (uint64_t)((a1 & 0xffffffff) >> 3) << 5;
         struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-        int64_t v7 = 0;
         struct vlk_vector vector_2 = { .low.u64 = 0, .high.u64 = 0 };
-        do {
+        for (int64_t v7 = 0; v4 != v7; v7 += 32ULL) {
             vector_2.low.u64 = vlk_add_lanes32(vector_2.low.u64, *(uint64_t *)(a0 + v7 / 4));
             vector_2.high.u64 = vlk_add_lanes32(vector_2.high.u64, *(uint64_t *)(a0 + (int64_t)((uint64_t)(v7 / 4) + 0x2)));
             vector.low.u64 = vlk_add_lanes32(vector.low.u64, *(uint64_t *)(a0 + (int64_t)((uint64_t)(v7 / 4) + 0x4)));
             vector.high.u64 = vlk_add_lanes32(vector.high.u64, *(uint64_t *)(a0 + (int64_t)((uint64_t)(v7 / 4) + 0x6)));
-            v7 = (uint64_t)v7 + 32;
-        } while (v4 != v7);
-        uint64_t v17 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
-        v3 = vlk_add_lanes32(v17 >> 32 | v17 >> 32 << 32, v17);
-        if ((uint32_t)v2 == v1) {
+        }
+        uint64_t v11 = vlk_add_lanes32(vlk_add_lanes32(vector.high.u64, vector_2.high.u64), vlk_add_lanes32(vector.low.u64, vector_2.low.u64));
+        uint32_t t1 = v11 >> 32;
+        v3 = vlk_add_lanes32(t1 | (uint64_t)t1 << 32, v11);
+        if ((uint32_t)v2 == (uint32_t)a1) {
             return v3;
         }
     } else {
@@ -85,7 +83,7 @@ int32_t sub_180001050(uint32_t *a0, int32_t a1) {
     }
     do {
         v3 += a0[v2];
-        v2 = (uint64_t)v2 + 1;
-    } while (v1 != v2);
+        v2 += 1ULL;
+    } while ((uint32_t)a1 != v2);
     return v3;
 }

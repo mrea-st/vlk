@@ -21,22 +21,22 @@
 /* vlk prelude */
 #include <stdint.h>
 
-void sub_100000292();
-void sub_1000002aa();
-void sub_1000002c2();
-void sub_1000002da();
-void sub_1000002f2();
-void sub_10000030a();
-void sub_100000322();
-void sub_10000033a();
-void sub_100000352();
-void sub_10000036b();
-void sub_100000384();
-void sub_10000039d();
-void sub_1000003b6();
-void sub_1000003cf();
-void sub_1000003e8();
-void sub_100000401();
+void sub_100000292(void);
+void sub_1000002aa(void);
+void sub_1000002c2(void);
+void sub_1000002da(void);
+void sub_1000002f2(void);
+void sub_10000030a(void);
+void sub_100000322(void);
+void sub_10000033a(void);
+void sub_100000352(void);
+void sub_10000036b(void);
+void sub_100000384(void);
+void sub_10000039d(void);
+void sub_1000003b6(void);
+void sub_1000003cf(void);
+void sub_1000003e8(void);
+void sub_100000401(void);
 /* end vlk prelude */
 
 == 0x1000001a9 __wasm_call_ctors
@@ -52,182 +52,185 @@ int32_t dense(uint32_t a0) {
     switch (a0 - 10) {
     case 0:
         sub_100000292();
-        return *(uint32_t *)0x10000;
+        break;
     case 1:
         sub_1000002aa();
-        return *(uint32_t *)0x10000;
+        break;
     case 2:
         sub_1000002c2();
-        return *(uint32_t *)0x10000;
+        break;
     case 3:
         sub_1000002da();
-        return *(uint32_t *)0x10000;
+        break;
     case 4:
         sub_1000002f2();
-        return *(uint32_t *)0x10000;
+        break;
     case 5:
         sub_10000030a();
-        return *(uint32_t *)0x10000;
+        break;
     case 6:
         sub_100000322();
-        return *(uint32_t *)0x10000;
+        break;
     case 7:
         sub_10000033a();
-        return *(uint32_t *)0x10000;
+        break;
     case 8:
         sub_100000352();
-        return *(uint32_t *)0x10000;
+        break;
     case 9:
         sub_10000036b();
-        return *(uint32_t *)0x10000;
+        break;
     case 10:
         sub_100000384();
-        return *(uint32_t *)0x10000;
+        break;
     case 11:
         sub_10000039d();
-        return *(uint32_t *)0x10000;
+        break;
     case 12:
         sub_1000003b6();
-        return *(uint32_t *)0x10000;
+        break;
     case 13:
         sub_1000003cf();
-        return *(uint32_t *)0x10000;
+        break;
     case 14:
         sub_1000003e8();
-        return *(uint32_t *)0x10000;
+        break;
     case 15:
         sub_100000401();
-        return *(uint32_t *)0x10000;
+        break;
     default:
         *(uint32_t *)0x10000 = 0;
-        return *(uint32_t *)0x10000;
+        break;
     }
+    return *(uint32_t *)0x10000;
 }
 
 == 0x100000292 -
 -- decompile
 /* vlk pseudo-C: sub_100000292 @ 0x100000292 */
 void sub_100000292(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 11;
+    *(uint32_t *)0x10000 += 11;
 }
 
 == 0x1000002aa -
 -- decompile
 /* vlk pseudo-C: sub_1000002aa @ 0x1000002aa */
 void sub_1000002aa(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x12;
+    *(uint32_t *)0x10000 ^= 0x12;
 }
 
 == 0x1000002c2 -
 -- decompile
 /* vlk pseudo-C: sub_1000002c2 @ 0x1000002c2 */
 void sub_1000002c2(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 25;
+    *(uint32_t *)0x10000 -= 25;
 }
 
 == 0x1000002da -
 -- decompile
 /* vlk pseudo-C: sub_1000002da @ 0x1000002da */
 void sub_1000002da(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x20;
+    *(uint32_t *)0x10000 |= 0x20;
 }
 
 == 0x1000002f2 -
 -- decompile
 /* vlk pseudo-C: sub_1000002f2 @ 0x1000002f2 */
 void sub_1000002f2(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 39;
+    *(uint32_t *)0x10000 += 39;
 }
 
 == 0x10000030a -
 -- decompile
 /* vlk pseudo-C: sub_10000030a @ 0x10000030a */
 void sub_10000030a(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x2e;
+    *(uint32_t *)0x10000 ^= 0x2e;
 }
 
 == 0x100000322 -
 -- decompile
 /* vlk pseudo-C: sub_100000322 @ 0x100000322 */
 void sub_100000322(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 53;
+    *(uint32_t *)0x10000 -= 53;
 }
 
 == 0x10000033a -
 -- decompile
 /* vlk pseudo-C: sub_10000033a @ 0x10000033a */
 void sub_10000033a(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x3c;
+    *(uint32_t *)0x10000 |= 0x3c;
 }
 
 == 0x100000352 -
 -- decompile
 /* vlk pseudo-C: sub_100000352 @ 0x100000352 */
 void sub_100000352(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 67;
+    *(uint32_t *)0x10000 += 67;
 }
 
 == 0x10000036b -
 -- decompile
 /* vlk pseudo-C: sub_10000036b @ 0x10000036b */
 void sub_10000036b(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x4a;
+    *(uint32_t *)0x10000 ^= 0x4a;
 }
 
 == 0x100000384 -
 -- decompile
 /* vlk pseudo-C: sub_100000384 @ 0x100000384 */
 void sub_100000384(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 81;
+    *(uint32_t *)0x10000 -= 81;
 }
 
 == 0x10000039d -
 -- decompile
 /* vlk pseudo-C: sub_10000039d @ 0x10000039d */
 void sub_10000039d(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x58;
+    *(uint32_t *)0x10000 |= 0x58;
 }
 
 == 0x1000003b6 -
 -- decompile
 /* vlk pseudo-C: sub_1000003b6 @ 0x1000003b6 */
 void sub_1000003b6(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 + 95;
+    *(uint32_t *)0x10000 += 95;
 }
 
 == 0x1000003cf -
 -- decompile
 /* vlk pseudo-C: sub_1000003cf @ 0x1000003cf */
 void sub_1000003cf(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 ^ 0x66;
+    *(uint32_t *)0x10000 ^= 0x66;
 }
 
 == 0x1000003e8 -
 -- decompile
 /* vlk pseudo-C: sub_1000003e8 @ 0x1000003e8 */
 void sub_1000003e8(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 - 109;
+    *(uint32_t *)0x10000 -= 109;
 }
 
 == 0x100000401 -
 -- decompile
 /* vlk pseudo-C: sub_100000401 @ 0x100000401 */
 void sub_100000401(void) {
-    *(uint32_t *)0x10000 = *(uint32_t *)0x10000 | 0x74;
+    *(uint32_t *)0x10000 |= 0x74;
 }
 
 == 0x10000041a sparse
 -- decompile
 /* vlk pseudo-C: sparse @ 0x10000041a */
 int32_t sparse(int32_t a0) {
-    if (a0 != 1) {
-        if (a0 == 300) {
-            return 300;
-        }
-        if (a0 != 50) {
-            return -1;
-        }
-        return 7;
+    if (a0 == 1) {
+        return 100;
     }
-    return 100;
+    int32_t v2 = 300;
+    switch (a0) {
+    case 50:
+        return 7;
+    case 300:
+        return v2;
+    default:
+        return -1;
+    }
 }

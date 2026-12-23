@@ -139,7 +139,7 @@ fn a_result_read_once_reads_as_the_call_where_that_keeps_its_value() {
         ),
         (
             "a shift, which computes at the type of its operand",
-            Stmt::ret(Expr::bin(
+            Stmt::ret(Expr::inferred(
                 vlk_ir::ir::BinOp::Sar,
                 variable(),
                 Expr::number(3),

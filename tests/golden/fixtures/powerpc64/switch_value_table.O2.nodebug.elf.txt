@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint8_t g_100001c8[]; /* address: 0x100001c8 */
+static const uint8_t g_100001c8[5] = {1, 3, 7, 9, 11}; /* address: 0x100001c8 */
 /* end vlk prelude */
 
 == 0x10010200 dispatch

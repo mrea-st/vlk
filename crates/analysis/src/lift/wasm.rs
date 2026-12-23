@@ -625,8 +625,8 @@ impl<'a> Lifter<'a> {
             Expr::bin(BinOp::Add, self.read(first, bits), offset)
         };
         let value = match row.meaning {
-            Meaning::EqualsZero => Expr::truth(Cond::Eq, operand(0), Expr::number(0)),
-            Meaning::Compare(cond) => Expr::truth(cond, operand(0), operand(1)),
+            Meaning::EqualsZero => Expr::holds(Cond::Eq, bits, operand(0), Expr::number(0)),
+            Meaning::Compare(cond) => Expr::holds(cond, bits, operand(0), operand(1)),
             Meaning::CompareFloats(relation) => {
                 let (a, b) = (operand(0), operand(1));
                 let p = precision(bits);
@@ -651,11 +651,12 @@ impl<'a> Lifter<'a> {
                     self.set(first, 64, value);
                     return false;
                 }
-                Expr::bin(op, operand(0), operand(1))
+                super::operation(op, bits, operand(0), operand(1))
             }
             Meaning::Shift(op) => {
                 let count = Expr::number(u64::from(bits) - 1);
-                Expr::bin(op, operand(0), Expr::bin(BinOp::And, operand(1), count))
+                let count = Expr::bin(BinOp::And, operand(1), count);
+                super::operation(op, bits, operand(0), count)
             }
             Meaning::Rotate { right } => super::rotate(operand(0), operand(1), bits, right),
             Meaning::Float(op) => Expr::apply(op(precision(bits)), operands()),
@@ -787,8 +788,9 @@ impl<'a> Lifter<'a> {
         let reg = |index| Expr::reg(index, 32);
         let add = |lhs, rhs| Expr::bin(BinOp::Add, lhs, rhs);
         let descent = Expr::number(u64::from(u32::MAX));
-        let direction = Expr::choice(
+        let direction = Expr::select(
             Cond::Hi,
+            32,
             reg(destination),
             reg(source),
             descent.clone(),
@@ -797,8 +799,9 @@ impl<'a> Lifter<'a> {
         self.assign(step, 32, direction);
         let last = Expr::bin(BinOp::Sub, reg(count), Expr::number(1));
         for index in [source, destination] {
-            let begin = Expr::choice(
+            let begin = Expr::select(
                 Cond::Eq,
+                32,
                 reg(step),
                 descent.clone(),
                 add(reg(index), last.clone()),

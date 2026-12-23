@@ -82,7 +82,7 @@ fn a_member_is_read_with_its_sign() {
         width,
     };
     let word = || Expr::reg(7, 64);
-    let shifted = |value, bits| Expr::bin(BinOp::Sar, value, Expr::number(bits));
+    let shifted = |value, bits| Expr::inferred(BinOp::Sar, value, Expr::number(bits));
     let upper = Expr::bin(BinOp::Shr, word(), Expr::number(32));
     for (value, member) in [
         (extended(word(), 4), Some((0, 4))),

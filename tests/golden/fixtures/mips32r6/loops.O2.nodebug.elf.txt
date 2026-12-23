@@ -11,16 +11,13 @@
 -- decompile
 /* vlk pseudo-C: count_bits @ 0x20150 */
 int32_t count_bits(uint32_t a0) {
-    int32_t v1 = 0;
-    if (a0 == 0) {
-        return 0;
-    }
-    do {
+    int32_t result = 0;
+    while (a0 != 0) {
         uint32_t v2 = a0 & 0x1;
         a0 >>= 1;
-        v1 += v2;
-    } while (a0 != 0);
-    return v1;
+        result += v2;
+    }
+    return result;
 }
 
 == 0x2016c sum_until
@@ -38,40 +35,40 @@ int32_t sum_until(int32_t a0) {
 == 0x201a4 sum_till_neg
 -- decompile
 /* vlk pseudo-C: sum_till_neg @ 0x201a4 */
-int32_t sum_till_neg(uint32_t a0, int32_t a1) {
+int32_t sum_till_neg(uint32_t *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
     uint32_t v1 = a1;
     int32_t v2 = 0;
-    do {
-        int32_t v3 = *(uint32_t *)(uintptr_t)a0;
+    while (v1 != 0) {
+        int32_t v3 = *a0;
         if (v3 < 0) {
             break;
         }
-        v2 = (uint32_t)v3 + v2;
+        v2 += (uint32_t)v3;
         --v1;
-        a0 += 4;
-    } while (v1 != 0);
+        ++a0;
+    }
     return v2;
 }
 
 == 0x201d8 sum_until_zero
 -- decompile
 /* vlk pseudo-C: sum_until_zero @ 0x201d8 */
-int32_t sum_until_zero(uint32_t a0, int32_t a1) {
-    int32_t v1 = 0;
+int32_t sum_until_zero(uint32_t *a0, int32_t a1) {
+    int32_t result = 0;
     if (a1 <= 0) {
-        return 0;
+        return result;
     }
-    do {
-        int32_t v2 = *(uint32_t *)(uintptr_t)a0;
+    while (a1 != 0) {
+        int32_t v2 = *a0;
         if (v2 == 0) {
             break;
         }
-        v1 = (uint32_t)(v2 >= 1 ? v2 : 0) + v1;
-        a1 = (uint32_t)a1 - 1;
-        a0 += 4;
-    } while (a1 != 0);
-    return v1;
+        result += (uint32_t)(v2 >= 1 ? v2 : 0);
+        a1 -= 1U;
+        ++a0;
+    }
+    return result;
 }

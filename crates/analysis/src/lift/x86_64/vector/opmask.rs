@@ -87,17 +87,23 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
                 if matches!(ins.mnemonic(), Kortestb | Kortestw | Kortestd | Kortestq) {
                     let either = Expr::bin(BinOp::Or, a, b);
                     (
-                        Expr::truth(Cond::Eq, either.clone(), Expr::number(0)),
-                        Expr::truth(Cond::Eq, either, Expr::number(width)),
+                        Expr::holds(Cond::Eq, bits as u8, either.clone(), Expr::number(0)),
+                        Expr::holds(Cond::Eq, bits as u8, either, Expr::number(width)),
                     )
                 } else {
                     (
-                        Expr::truth(
+                        Expr::holds(
                             Cond::Eq,
+                            bits as u8,
                             Expr::bin(BinOp::And, a.clone(), b.clone()),
                             Expr::number(0),
                         ),
-                        Expr::truth(Cond::Eq, Expr::bin(BinOp::And, not(a), b), Expr::number(0)),
+                        Expr::holds(
+                            Cond::Eq,
+                            bits as u8,
+                            Expr::bin(BinOp::And, not(a), b),
+                            Expr::number(0),
+                        ),
                     )
                 };
             // Zero in bit 6 and carry in bit 0, as `sahf` reads them;

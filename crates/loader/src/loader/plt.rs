@@ -54,7 +54,8 @@ fn named_slots(file: &ObjFile, outside: bool) -> Option<FxHashMap<u64, String>> 
         };
         let symbol = symbols.symbol_by_index(index).ok()?;
         let name = symbol.name().ok()?;
-        (!name.is_empty() && (placed_at_load(&symbol) || !outside)).then(|| (slot, name.to_owned()))
+        (!name.is_empty() && (placed_at_load(file, &symbol) || !outside))
+            .then(|| (slot, name.to_owned()))
     }));
     Some(slots)
 }
@@ -129,7 +130,7 @@ fn mips_imports(file: &ObjFile) -> FxHashMap<u64, String> {
         let Ok(name) = symbol.name() else {
             continue;
         };
-        if name.is_empty() || !placed_at_load(&symbol) {
+        if name.is_empty() || !placed_at_load(file, &symbol) {
             continue;
         }
         let Some(slot) = local
@@ -619,10 +620,21 @@ pub(super) fn macho_bindings(file: &ObjFile) -> BTreeMap<u64, (String, i64)> {
 /// that the indirect symbol table names: the stubs when `stubs`, else the
 /// slots the dynamic linker fills.
 fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
+    match file {
+        ObjFile::MachO32(macho) => indirect_entries(macho, stubs),
+        ObjFile::MachO64(macho) => indirect_entries(macho, stubs),
+        _ => Vec::new(),
+    }
+}
+
+fn indirect_entries<Mach>(
+    macho: &object::read::macho::MachOFile<'_, Mach>,
+    stubs: bool,
+) -> Vec<(u64, String)>
+where
+    Mach: object::read::macho::MachHeader<Endian = object::Endianness>,
+{
     use object::read::macho::Section as _;
-    let ObjFile::MachO64(macho) = file else {
-        return Vec::new();
-    };
     let endian = macho.endian();
     let Ok(mut commands) = macho.macho_load_commands() else {
         return Vec::new();
@@ -648,8 +660,10 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
         };
         let stride = if stubs {
             u64::from(header.symbol_stub_size(endian))
-        } else {
+        } else if macho.is_64() {
             8
+        } else {
+            4
         };
         for (position, entry) in indices.iter().enumerate() {
             // A slot the linker bound to a local definition names no import, but a stub
@@ -657,7 +671,7 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
             let Some(index) = entry.get(endian).index() else {
                 continue;
             };
-            let Ok(symbol) = file.symbol_by_index(SymbolIndex(index as usize)) else {
+            let Ok(symbol) = macho.symbol_by_index(SymbolIndex(index as usize)) else {
                 continue;
             };
             let Ok(name) = symbol.name() else {
@@ -668,7 +682,7 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
             }
             let Some(address) = (position as u64)
                 .checked_mul(stride)
-                .and_then(|offset| header.addr(endian).checked_add(offset))
+                .and_then(|offset| header.addr(endian).into().checked_add(offset))
             else {
                 continue;
             };
@@ -739,7 +753,9 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
 pub(super) fn local_stubs(file: &ObjFile, stubs: &[(u64, String)]) -> FxHashMap<u64, u64> {
     let definitions = |symbols: object::SymbolIterator<'_, '_>| -> FxHashMap<String, u64> {
         symbols
-            .filter(|symbol| !placed_at_load(symbol) && symbol.kind() == object::SymbolKind::Text)
+            .filter(|symbol| {
+                !placed_at_load(file, symbol) && symbol.kind() == object::SymbolKind::Text
+            })
             .filter_map(|symbol| Some((symbol.name().ok()?.to_owned(), symbol.address())))
             .collect()
     };

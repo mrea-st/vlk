@@ -5,7 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-int tail_one(int);
+int tail_one(int x);
 /* end vlk prelude */
 
 == 0x180001000 tail_one

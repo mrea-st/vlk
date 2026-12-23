@@ -8,27 +8,19 @@
 -- decompile
 /* vlk pseudo-C: dispatch @ 0x200e4 */
 int dispatch(int x) {
-    uint32_t local_0; /* [sp-14] */
-    uint32_t result; /* [sp-c] */
-
     uint32_t v1 = (uint32_t)x - 10;
-    local_0 = v1;
-    if (v1 > 4) {
-        return 0;
-    }
-    switch (local_0) {
-    case 0:
+    switch (v1 + 10) {
+    case 10:
         return 1;
-    case 1:
+    case 11:
         return 3;
-    case 2:
+    case 12:
         return 7;
-    case 3:
+    case 13:
         return 9;
-    case 4:
+    case 14:
         return 11;
     default:
-        __builtin_unreachable();
+        return 0;
     }
-    return result;
 }

@@ -22,29 +22,27 @@ static inline int32_t vlk_int32_from_double_sat_nan_min(double x) {
 == 0x10010164 average
 -- decompile
 /* vlk pseudo-C: average @ 0x10010164 */
-double average(double *values, int n) {
-    uintptr_t v1;
-
+double average(const double *values, int n) {
     if (n <= 0) {
         return 0.0;
     }
-    v1 = (uintptr_t)(values - 0x1) & 0xffffffff;
+    uintptr_t v1 = (uintptr_t)(values - 0x1);
     uint32_t v2 = n;
     double v3 = 0.0;
-    do {
-        double v4 = *(double *)((v1 + 8) & 0xffffffff);
-        v1 = (v1 + 8) & 0xffffffff;
+    while (v2 != 0) {
+        double v4 = *(double *)(v1 + 0x8);
+        v1 += 8;
         v3 = v3 + v4;
         --v2;
-    } while (v2 != 0);
+    }
     return v3 / (uint32_t)n;
 }
 
 == 0x100101e8 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x100101e8 */
-double lerp(double a, double b, double t) {
-    return fmaf((float)b - (float)a, (float)t, (float)a);
+float lerp(float a, float b, float t) {
+    return fmaf(b - a, t, a);
 }
 
 == 0x100101f4 truncate_to_int
@@ -57,8 +55,8 @@ int truncate_to_int(double x) {
 == 0x1001020c widen
 -- decompile
 /* vlk pseudo-C: widen @ 0x1001020c */
-double widen(double x) {
-    return x + x;
+double widen(float x) {
+    return (double)x + (double)x;
 }
 
 == 0x10010214 compare_doubles

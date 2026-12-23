@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 struct S1 { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; };
+struct S2 { uint8_t gap_0x0[0x4]; uint32_t f_4; int16_t f_8; uint8_t gap_0xa[0x2]; };
 /* end vlk prelude */
 
 == 0x1118c rect_area
@@ -23,18 +24,18 @@ int32_t rect_area(struct S1 *a0) {
 == 0x1119e record_total
 -- decompile
 /* vlk pseudo-C: record_total @ 0x1119e */
-int32_t record_total(uint32_t a0, int32_t a1) {
+int32_t record_total(struct S2 *a0, int32_t a1) {
     if (0 >= a1) {
         return 0;
     }
     int32_t v2 = 0;
-    int32_t v10 = 0;
-    do {
-        uint32_t v8 = *(int16_t *)(uintptr_t)(a0 + (uint32_t)v10 * 12 + 8);
-        uint32_t v9 = *(uint32_t *)(uintptr_t)(a0 + (uint32_t)v10 * 12 + 4) * v8;
-        v10 = (uint32_t)v10 + 1;
-        v2 += v9;
-    } while (v10 != ((uint32_t)a1 - 1 & 0x3fffffff) + 1);
+    int32_t v7 = 0;
+    while (v7 != ((uint32_t)a1 - 1 & 0x3fffffff) + 1) {
+        uint32_t v5 = a0[v7].f_4;
+        int16_t v6 = a0[v7].f_8;
+        v7 += 1U;
+        v2 += v5 * v6;
+    }
     return v2;
 }
 
@@ -84,7 +85,7 @@ uint32_t flags_level(uint32_t a0) {
 == 0x11210 flags_set_mode
 -- decompile
 /* vlk pseudo-C: flags_set_mode @ 0x11210 */
-int32_t flags_set_mode(int32_t a0, uint32_t a1) {
-    *(uint8_t *)(uintptr_t)(uint32_t)a0 = a1 << 1 & 0xe | *(uint8_t *)(uintptr_t)(uint32_t)a0 & 0xf1;
+uint8_t *flags_set_mode(uint8_t *a0, uint32_t a1) {
+    *a0 = a1 << 1 & 0xe | *a0 & 0xf1;
     return a0;
 }

@@ -4,9 +4,9 @@
 0x20154 12 pair_sum symtab,dwarf,unwind
 0x20160 124 sum_arr symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
+struct pair { int a; int b; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 #ifndef VLK_ADD_LANES32
@@ -36,23 +36,17 @@ int sum3(int a, int b, int c) {
 -- decompile
 /* vlk pseudo-C: helper @ 0x20108 */
 int helper(int x) {
-    int32_t v1 = x;
-    int32_t v2 = 1;
     if (x < 1) {
-        x = 0;
+        return 0;
     }
-    if (v1 >= v2) {
-        uint64_t v4 = (uint64_t)((uint32_t)x - 1) * ((uint32_t)x - 2);
-        uint32_t v5 = v4;
-        return x + (v5 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v5 >> 1 | (uint64_t)((v4 & 0x100000000) != 0) << 31) * 3 - 1;
-    }
-    return x;
+    uint64_t v1 = ((uint64_t)(uint32_t)x - 1) * ((uint32_t)x - 2);
+    uint32_t v2 = v1;
+    return x + (v2 * ((uint32_t)x - 3) >> 1) * 0x55555556 + (v2 >> 1 | (uint64_t)((v1 & 0x100000000) != 0) << 31) * 3 - 1;
 }
 
 == 0x20154 pair_sum
 -- decompile
 /* vlk pseudo-C: pair_sum @ 0x20154 */
-struct pair { __attribute__((aligned(4))) int a; int b; };
 int pair_sum(struct pair *p) {
     return (uint32_t)p->b + p->a;
 }
@@ -60,44 +54,37 @@ int pair_sum(struct pair *p) {
 == 0x20160 sum_arr
 -- decompile
 /* vlk pseudo-C: sum_arr @ 0x20160 */
-int sum_arr(int *p, int n) {
-    uintptr_t t1;
-    uintptr_t v5;
-    uintptr_t v9;
-
-    if (n >= 1) {
-        uint32_t v1 = 0;
-        int32_t v2 = 0;
-        if ((uint32_t)n >= 4) {
-            struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-            v5 = (uintptr_t)p;
-            v1 = n & 0x7ffffffc;
-            uint32_t v6 = v1;
-            while (true) {
-                uint64_t v7 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
-                t1 = (v5 + 8) & 0xffffffff;
-                v5 = (v5 + 16) & 0xffffffff;
-                v6 -= 4;
-                vector.low.u64 = vlk_add_lanes32(v7, vector.low.u64);
-                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, vector.high.u64);
-                if (v6 == 0) break;
-            }
-            uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v12 + (v12 >> 32);
-            if (n == v1) {
-                return v2;
-            }
-        }
-        v9 = (uintptr_t)(p + v1) & 0xffffffff;
-        uint32_t v10 = n - v1;
-        while (true) {
-            uint32_t v13 = *(uint32_t *)v9;
-            v9 = (v9 + 4) & 0xffffffff;
-            --v10;
-            v2 = v13 + v2;
-            if (v10 == 0) break;
-        }
-        return v2;
+int sum_arr(const int *p, int n) {
+    if (n < 1) {
+        return 0;
     }
-    return 0;
+    uint32_t v1 = 0;
+    int32_t v2 = 0;
+    if ((uint32_t)n >= 4) {
+        struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
+        uintptr_t v5 = (uintptr_t)p;
+        v1 = n & 0x7ffffffc;
+        uint32_t v6 = v1;
+        do {
+            struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32, .high.u64 = *(uint64_t *)(v5 + 0x8) << 32 | *(uint64_t *)(v5 + 0x8) >> 32 };
+            v5 += 16;
+            v6 -= 4;
+            vector.low.u64 = vlk_add_lanes32(vector_2.low.u64, vector.low.u64);
+            vector.high.u64 = vlk_add_lanes32(vector_2.high.u64, vector.high.u64);
+        } while (v6 != 0);
+        uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+        v2 = v13 + (v13 >> 32);
+        if (n == v1) {
+            return v2;
+        }
+    }
+    uintptr_t v10 = (uintptr_t)(p + (int32_t)v1);
+    uint32_t v11 = n - v1;
+    do {
+        uint32_t v14 = *(uint32_t *)v10;
+        v10 += 4;
+        --v11;
+        v2 += v14;
+    } while (v11 != 0);
+    return v2;
 }

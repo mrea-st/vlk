@@ -488,7 +488,7 @@ impl Lifter<'_> {
                     let up = Expr::number(u64::from(32 - width - start));
                     let down = Expr::number(u64::from(32 - width));
                     let raised = signed_word(Expr::bin(BinOp::Shl, value, up));
-                    Expr::bin(BinOp::Sar, raised, down)
+                    Expr::op(BinOp::Sar, 64, raised, down)
                 } else {
                     let shifted = Expr::bin(BinOp::Shr, value, Expr::number(u64::from(start)));
                     Expr::bin(BinOp::And, shifted, Expr::number((1 << width) - 1))
@@ -520,7 +520,10 @@ impl Lifter<'_> {
                 let source = self.read(m, place);
                 let (moved, mask) = if top {
                     let amount = Expr::number(u64::from(amount.min(31)));
-                    (Expr::bin(BinOp::Sar, signed_word(source), amount), 0xffff)
+                    (
+                        Expr::op(BinOp::Sar, 64, signed_word(source), amount),
+                        0xffff,
+                    )
                 } else {
                     let amount = Expr::number(u64::from(amount));
                     (Expr::bin(BinOp::Shl, source, amount), 0xffff_0000)
@@ -629,8 +632,9 @@ impl Lifter<'_> {
                 return Some(true);
             }
             Op::BranchZero { n, nonzero, .. } => {
-                self.out.stmts.push(Stmt::brif(
+                self.out.stmts.push(Stmt::branch_if(
                     if nonzero { Cond::Ne } else { Cond::Eq },
+                    32,
                     low(self.read(n, place)),
                     Expr::number(0),
                     place.target?,

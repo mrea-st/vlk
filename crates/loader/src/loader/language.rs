@@ -233,7 +233,7 @@ fn symbol_languages(image: &Image) -> FxHashMap<u64, Language> {
                 .map(|symbol| (symbol.address(), symbol)),
         );
     for (address, symbol) in symbols {
-        if symbol.kind() != object::SymbolKind::Text || symbol.is_undefined() {
+        if !relocate::defines_function(&file, &symbol) {
             continue;
         }
         if let Some(language) = symbol.name().ok().and_then(symbols::language) {

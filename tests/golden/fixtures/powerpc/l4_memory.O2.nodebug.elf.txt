@@ -22,40 +22,36 @@ int32_t point_dot(struct S1 *a0, struct S1 *a1) {
 == 0x10010178 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x10010178 */
-int32_t array_sum(uint32_t a0, int32_t a1) {
-    uintptr_t v4;
-    uintptr_t v10;
-
-    uint8_t v1 = a1 == 1;
+int32_t array_sum(uint32_t *a0, int32_t a1) {
     if (a1 < 1) {
         return 0;
     }
     uint32_t v2 = 0;
     int32_t v3 = 0;
-    if (v1 == 0) {
+    if (a1 != 1) {
         v2 = a1 & 0x7ffffffe;
-        v4 = a0 - 8;
+        uintptr_t v4 = (uintptr_t)(a0 - 0x2);
         uint32_t v5 = 0;
         uint32_t v6 = ((v2 - 2) >> 1) + 1;
         uint32_t v7 = 0;
-        do {
-            uint32_t v8 = *(uint32_t *)((v4 + 8) & 0xffffffff);
-            v4 = (v4 + 8) & 0xffffffff;
-            v5 = v8 + v5;
-            v7 = *(uint32_t *)((v4 + 4) & 0xffffffff) + v7;
+        while (v6 != 0) {
+            uint32_t v8 = *(uint32_t *)(v4 + 0x8);
+            v4 += 8;
+            v5 += v8;
+            v7 += *(uint32_t *)(v4 + 0x4);
             --v6;
-        } while (v6 != 0);
+        }
         v3 = v7 + v5;
         if (a1 == v2) {
             return v3;
         }
     }
-    v10 = (v2 << 2) + a0 - 4;
+    uintptr_t v9 = (uintptr_t)(a0 + ((int32_t)v2 - 0x1));
     uint32_t i = a1 - v2;
     do {
-        uint32_t v12 = *(uint32_t *)((v10 + 4) & 0xffffffff);
-        v10 = (v10 + 4) & 0xffffffff;
-        v3 = v12 + v3;
+        uint32_t v11 = *(uint32_t *)(v9 + 0x4);
+        v9 += 4;
+        v3 += v11;
         --i;
     } while (i != 0);
     return v3;
@@ -66,8 +62,8 @@ int32_t array_sum(uint32_t a0, int32_t a1) {
 /* vlk pseudo-C: bump @ 0x10010200 */
 /* ref: 0x10020294 .bss */
 int32_t bump(void) {
-    g_counter += 1;
-    return (uintptr_t)((uint8_t *)(&g_counter));
+    ++g_counter;
+    return (uintptr_t)&g_counter;
 }
 -- references
 0x10020294 .bss

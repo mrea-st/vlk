@@ -1405,7 +1405,7 @@ fn the_distance_between_two_places_counted_from_one_is_a_number() {
     let halved = |from: i64| {
         let narrow = |by: i64| Expr::bin(BinOp::Add, Expr::reg(4, 32), Expr::number(by as u64));
         let apart = Expr::bin(BinOp::Sub, narrow(from), narrow(8));
-        let mut value = Expr::bin(BinOp::Sar, apart, Expr::number(1));
+        let mut value = Expr::inferred(BinOp::Sar, apart, Expr::number(1));
         super::simplify_expr(&mut value, &Default::default());
         value
     };
@@ -1609,4 +1609,20 @@ fn a_term_added_and_taken_away_leaves_any_comparison() {
     assert_eq!(compared(sum(&word(less(&a, &b)), &b), 32), a);
     // The mask takes away what the wider comparison reads.
     assert_ne!(compared(sum(&word(less(&a, &b)), &b), 64), a);
+}
+
+#[test]
+fn a_register_read_in_part_is_put_together_with_the_rest_of_it() {
+    let high = |by| {
+        let shifted = Expr::bin(BinOp::Shr, Expr::reg(1, 64), Expr::number(by));
+        let kept = Expr::bin(BinOp::And, shifted, Expr::number(0xffff_ffff));
+        Expr::bin(BinOp::Shl, kept, Expr::number(by))
+    };
+    let mut whole = Expr::unfolded(BinOp::Or, Expr::reg(1, 32), high(32));
+    super::simplify_expr(&mut whole, &rustc_hash::FxHashMap::default());
+    assert_eq!(whole, Expr::reg(1, 64));
+    // Bits 16 to 31 are missing.
+    let mut apart = Expr::unfolded(BinOp::Or, Expr::reg(1, 16), high(32));
+    super::simplify_expr(&mut apart, &rustc_hash::FxHashMap::default());
+    assert_ne!(apart, Expr::reg(1, 64));
 }

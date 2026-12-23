@@ -5,7 +5,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t sub_201180();
+int32_t sub_201180(uint32_t a0);
 /* end vlk prelude */
 
 == 0x201180 -

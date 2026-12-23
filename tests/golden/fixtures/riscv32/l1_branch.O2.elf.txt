@@ -17,16 +17,14 @@ int classify(int x) {
 -- decompile
 /* vlk pseudo-C: clamp @ 0x11134 */
 int clamp(int x, int lo, int hi) {
+    int32_t v1 = x;
     if (x >= hi) {
-        if (x < lo) {
-            return lo;
-        }
-        return hi;
+        v1 = hi;
     }
-    if (x >= lo) {
-        return x;
+    if (x < lo) {
+        return lo;
     }
-    return lo;
+    return v1;
 }
 
 == 0x1114c sign_of

@@ -7,9 +7,9 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t address_effect_value; /* address: 0x12280 */
+extern volatile unsigned int address_effect_value; /* address: 0x12280 */
 
-uint64_t address_effect();
+uint32_t address_effect(uint32_t value);
 /* end vlk prelude */
 
 == 0x111d4 address_effect
@@ -42,15 +42,12 @@ unsigned int address_store(unsigned int *pointer, unsigned int value) {
 -- decompile
 /* vlk pseudo-C: address_branch @ 0x1122a */
 unsigned int address_branch(unsigned int *pointer, unsigned int value) {
-    uint32_t local_0; /* [sp-c] */
-
-    local_0 = (uintptr_t)pointer;
     if ((value & 0x1) == 0) {
         *pointer = value ^ 0x55;
-        return *(uint32_t *)(uintptr_t)local_0 + 7;
+    } else {
+        *pointer = value + 3;
     }
-    *pointer = value + 3;
-    return *(uint32_t *)(uintptr_t)local_0 + 7;
+    return *pointer + 7;
 }
 
 == 0x11264 address_call

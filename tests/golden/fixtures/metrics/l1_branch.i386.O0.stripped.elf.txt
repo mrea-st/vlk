@@ -9,38 +9,35 @@
 == 0x1240 classify
 -- decompile
 /* vlk pseudo-C: classify @ 0x1240 */
-int32_t classify(uint32_t a0) {
-    if ((int32_t)a0 >= 0) {
-        if (a0 != 0) {
-            return 1;
-        }
-        return 0;
+int32_t classify(int32_t a0) {
+    if (a0 < 0) {
+        return -1;
     }
-    return -1;
+    if (a0 != 0) {
+        return 1;
+    }
+    return 0;
 }
 
 == 0x1280 clamp
 -- decompile
 /* vlk pseudo-C: clamp @ 0x1280 */
-int32_t clamp(uint32_t a0, uint32_t a1, uint32_t a2) {
-    if ((int32_t)a0 >= (int32_t)a1) {
-        if ((int32_t)a0 <= (int32_t)a2) {
-            int32_t v1 = a0;
-            return v1;
-        }
-        int32_t v2 = a2;
-        return v2;
+int32_t clamp(int32_t a0, int32_t a1, int32_t a2) {
+    if (a0 < a1) {
+        return a1;
     }
-    int32_t v3 = a1;
-    return v3;
+    if (a0 <= a2) {
+        return a0;
+    }
+    return a2;
 }
 
 == 0x12c0 sign_of
 -- decompile
 /* vlk pseudo-C: sign_of @ 0x12c0 */
-int32_t sign_of(uint32_t a0) {
-    if ((int32_t)a0 <= 0) {
-        return ((int32_t)a0 < 0 ? 0xffffffff : 0);
+int32_t sign_of(int32_t a0) {
+    if (a0 <= 0) {
+        return (a0 < 0 ? -1 : 0);
     }
     return 1;
 }

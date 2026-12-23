@@ -19,7 +19,7 @@ uint64_t imported_value();
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 /* ref: 0x1800020a0 .rdata */
 int32_t sub_180001000(int64_t a0) {
-    return ((uint32_t)(imported_value(a0))) + 3;
+    return (uint32_t)imported_value(a0) + 3;
 }
 -- references
 0x1800020a0 .rdata
@@ -30,8 +30,9 @@ int32_t sub_180001000(int64_t a0) {
 int32_t sub_180001020(int32_t a0) {
     _Alignas(16) uint8_t local_0[0x2000]; /* [sp-2000] */
 
-    *(uint8_t *)((uintptr_t)(local_0) + (a0 & 0x1fff)) = a0;
-    return (int8_t)a0;
+    uint16_t v2 = a0 & 0x1fff;
+    *(uint8_t *)((uintptr_t)(local_0) + v2) = a0;
+    return (int8_t)*(uint8_t *)((uintptr_t)(local_0) + v2);
 }
 
 == 0x180001050 -

@@ -1,0 +1,103 @@
+# i386/imports.O2.stripped.so: elf i386 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x13c0 61 report dynamic,unwind
+0x1400 58 - unwind
+0x1440 33 forward dynamic,unwind
+0x1468 8 chain dynamic,unwind
+0x1470 24 - unwind
+0x1490 66 copy dynamic,unwind
+0x14f0 16 puts plt
+0x1500 16 strlen plt
+0x1510 16 memcpy plt
+/* vlk prelude */
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+extern uint32_t sink; /* address: 0x35ac */
+
+int32_t sub_1400(const char *a0, uint32_t a1);
+int32_t sub_1470(uint32_t a0);
+/* end vlk prelude */
+
+== 0x13c0 report
+-- decompile
+/* vlk pseudo-C: report @ 0x13c0 */
+int32_t report(uint32_t a0) {
+    int32_t s = a0;
+    puts((const char *)(uintptr_t)(uint32_t)s);
+    uint32_t len = strlen((const char *)(uintptr_t)(uint32_t)s);
+    return (uint32_t)sub_1400((const char *)(uintptr_t)(uint32_t)s, 3) + len;
+}
+
+== 0x1400 -
+-- decompile
+/* vlk pseudo-C: sub_1400 @ 0x1400 */
+/* ref: 0x35ac .bss */
+int32_t sub_1400(const char *a0, uint32_t a1) {
+    int8_t v1 = *a0;
+    if (v1 == 0) {
+        return 0;
+    }
+    uintptr_t v2 = (uintptr_t)(a0 + 0x1);
+    int32_t v3 = 0;
+    while (v1 != 0) {
+        v3 += v1 * a1;
+        sink = v3;
+        v1 = *(uint8_t *)v2;
+        ++v2;
+    }
+    return v3;
+}
+-- references
+0x35ac .bss
+
+== 0x1440 forward
+-- decompile
+/* vlk pseudo-C: forward @ 0x1440 */
+int forward(const char *a0) {
+    return puts(a0);
+}
+
+== 0x1468 chain
+-- decompile
+/* vlk pseudo-C: chain @ 0x1468 */
+int32_t chain(uint32_t a0) {
+    return sub_1470(a0 * 2);
+}
+
+== 0x1470 -
+-- decompile
+/* vlk pseudo-C: sub_1470 @ 0x1470 */
+/* ref: 0x35ac .bss */
+int32_t sub_1470(uint32_t a0) {
+    sink = a0;
+    return a0 + 1;
+}
+-- references
+0x35ac .bss
+
+== 0x1490 copy
+-- decompile
+/* vlk pseudo-C: copy @ 0x1490 */
+int32_t copy(uint32_t a0, uint32_t a1) {
+    int32_t dst = a0;
+    int32_t s = a1;
+    uint32_t len = strlen((const char *)(uintptr_t)(uint32_t)s);
+    memcpy((void *)(uintptr_t)(uint32_t)dst, (const void *)(uintptr_t)(uint32_t)s, len + 1);
+    return sub_1400((const char *)(uintptr_t)(uint32_t)dst, 1);
+}
+
+== 0x14f0 puts
+-- decompile
+-- references
+0x35a0 .got.plt
+
+== 0x1500 strlen
+-- decompile
+-- references
+0x35a4 .got.plt
+
+== 0x1510 memcpy
+-- decompile
+-- references
+0x35a8 .got.plt

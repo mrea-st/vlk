@@ -1668,6 +1668,13 @@ impl Evidence {
     }
 
     fn binary(&mut self, op: &BinOp, left: Value, right: Value) -> Value {
+        // A carry is added from either side.
+        let (left, right) =
+            if *op == BinOp::Add && left.carry && !right.carry && right.constant.is_none() {
+                (right, left)
+            } else {
+                (left, right)
+            };
         let constant = match (left.constant, right.constant) {
             (Some(a), Some(b)) => match op {
                 BinOp::Add => Some(a.wrapping_add(b)),
@@ -2327,8 +2334,14 @@ fn made_result(
     };
     let convention = crate::lift::convention_of(program, address);
     let (low, high) = super::result_registers(image);
-    let precision =
-        super::stack_floats::result(image.isa, convention, blocks, [low, high], &returned)?;
+    let precision = super::stack_floats::result(
+        image.isa,
+        convention,
+        blocks,
+        [low, high],
+        super::high_first(image),
+        &returned,
+    )?;
     let float = super::vfp::float(precision);
     match precision {
         _ if as_bits(address, &float) => Some(float),

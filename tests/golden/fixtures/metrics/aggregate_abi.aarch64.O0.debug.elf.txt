@@ -12,12 +12,24 @@
 0x210628 212 abi_exhaust_seven_aligned symtab,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
+
+struct abi_hfa1 { double a; };
+struct abi_hfa2 { double a; double b; };
+struct abi_hfa3 { double a; double b; double c; };
+struct abi_hfa4 { double a; double b; double c; double d; };
+struct abi_mixed { double floating; unsigned long long integer; };
+struct abi_pair { unsigned long long low; unsigned long long high; };
+struct abi_pair_aligned { unsigned long long low; unsigned long long high; };
+struct abi_triple {
+    unsigned long long first;
+    unsigned long long second;
+    unsigned long long third;
+};
 /* end vlk prelude */
 
 == 0x210244 abi_pair_adjust
 -- decompile
 /* vlk pseudo-C: abi_pair_adjust @ 0x210244 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) {
     struct abi_pair result = {0};
 
@@ -33,7 +45,6 @@ struct abi_pair abi_pair_adjust(struct abi_pair value, unsigned long long tail) 
 == 0x210284 abi_mixed_adjust
 -- decompile
 /* vlk pseudo-C: abi_mixed_adjust @ 0x210284 */
-struct abi_mixed { __attribute__((aligned(8))) double floating; unsigned long long integer; };
 struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long delta, double bias) {
     struct abi_mixed result = {0};
     uint64_t value_bits = 0;
@@ -52,7 +63,6 @@ struct abi_mixed abi_mixed_adjust(struct abi_mixed value, unsigned long long del
 == 0x2102c8 abi_hfa1_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa1_adjust @ 0x2102c8 */
-struct abi_hfa1 { __attribute__((aligned(8))) double a; };
 struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
     struct abi_hfa1 result = {0};
     uint64_t value_bits = 0;
@@ -60,16 +70,13 @@ struct abi_hfa1 abi_hfa1_adjust(struct abi_hfa1 value, double bias) {
     uint64_t bias_bits = 0;
     __builtin_memcpy(&bias_bits, &bias, 8);
 
-    {
-        result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
-        return result;
-    }
+    result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
+    return result;
 }
 
 == 0x2102f8 abi_hfa2_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa2_adjust @ 0x2102f8 */
-struct abi_hfa2 { __attribute__((aligned(8))) double a; double b; };
 struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
     struct abi_hfa2 result = {0};
     uint64_t value_bits = 0;
@@ -79,17 +86,14 @@ struct abi_hfa2 abi_hfa2_adjust(struct abi_hfa2 value, double bias) {
     uint64_t bias_bits = 0;
     __builtin_memcpy(&bias_bits, &bias, 8);
 
-    {
-        result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
-        result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
-        return result;
-    }
+    result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
+    result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
+    return result;
 }
 
 == 0x210330 abi_hfa3_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa3_adjust @ 0x210330 */
-struct abi_hfa3 { __attribute__((aligned(8))) double a; double b; double c; };
 struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     struct abi_hfa3 result = {0};
     uint64_t value_bits = 0;
@@ -101,18 +105,15 @@ struct abi_hfa3 abi_hfa3_adjust(struct abi_hfa3 value, double bias) {
     uint64_t bias_bits = 0;
     __builtin_memcpy(&bias_bits, &bias, 8);
 
-    {
-        result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
-        result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value;
-        result.c = ((union { uint64_t bits; double value; }){ .bits = value_bits_3 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
-        return result;
-    }
+    result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
+    result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value;
+    result.c = ((union { uint64_t bits; double value; }){ .bits = value_bits_3 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
+    return result;
 }
 
 == 0x210378 abi_hfa4_adjust
 -- decompile
 /* vlk pseudo-C: abi_hfa4_adjust @ 0x210378 */
-struct abi_hfa4 { __attribute__((aligned(8))) double a; double b; double c; double d; };
 struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     struct abi_hfa4 result = {0};
     uint64_t value_bits = 0;
@@ -126,19 +127,16 @@ struct abi_hfa4 abi_hfa4_adjust(struct abi_hfa4 value, double bias) {
     uint64_t bias_bits = 0;
     __builtin_memcpy(&bias_bits, &bias, 8);
 
-    {
-        result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
-        result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value;
-        result.c = ((union { uint64_t bits; double value; }){ .bits = value_bits_3 }).value;
-        result.d = ((union { uint64_t bits; double value; }){ .bits = value_bits_4 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
-        return result;
-    }
+    result.a = ((union { uint64_t bits; double value; }){ .bits = value_bits }).value;
+    result.b = ((union { uint64_t bits; double value; }){ .bits = value_bits_2 }).value;
+    result.c = ((union { uint64_t bits; double value; }){ .bits = value_bits_3 }).value;
+    result.d = ((union { uint64_t bits; double value; }){ .bits = value_bits_4 }).value + ((union { uint64_t bits; double value; }){ .bits = bias_bits }).value;
+    return result;
 }
 
 == 0x2103c8 abi_exhaust_five
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five @ 0x2103c8 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 unsigned long long abi_exhaust_five(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair value, unsigned long long tail) {
     return a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * value.low + 17 * value.high + 19 * tail;
 }
@@ -146,7 +144,6 @@ unsigned long long abi_exhaust_five(unsigned long long a, unsigned long long b, 
 == 0x210468 abi_exhaust_seven
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven @ 0x210468 */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
 unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair value, unsigned long long tail) {
     return a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * f + 17 * g + 19 * value.low + 23 * value.high + 29 * tail;
 }
@@ -154,12 +151,6 @@ unsigned long long abi_exhaust_seven(unsigned long long a, unsigned long long b,
 == 0x21053c abi_indirect_make
 -- decompile
 /* vlk pseudo-C: abi_indirect_make @ 0x21053c */
-struct abi_pair { __attribute__((aligned(8))) unsigned long long low; unsigned long long high; };
-struct abi_triple {
-    __attribute__((aligned(8))) unsigned long long first;
-    unsigned long long second;
-    unsigned long long third;
-};
 struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long delta) {
     struct abi_triple result = {0};
 
@@ -172,10 +163,6 @@ struct abi_triple abi_indirect_make(struct abi_pair value, unsigned long long de
 == 0x210588 abi_exhaust_five_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_five_aligned @ 0x210588 */
-struct abi_pair_aligned {
-    __attribute__((aligned(8))) unsigned long long low;
-    unsigned long long high;
-};
 unsigned long long abi_exhaust_five_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, struct abi_pair_aligned value, unsigned long long tail) {
     return a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * value.low + 17 * value.high + 19 * tail;
 }
@@ -183,10 +170,6 @@ unsigned long long abi_exhaust_five_aligned(unsigned long long a, unsigned long 
 == 0x210628 abi_exhaust_seven_aligned
 -- decompile
 /* vlk pseudo-C: abi_exhaust_seven_aligned @ 0x210628 */
-struct abi_pair_aligned {
-    __attribute__((aligned(8))) unsigned long long low;
-    unsigned long long high;
-};
 unsigned long long abi_exhaust_seven_aligned(unsigned long long a, unsigned long long b, unsigned long long c, unsigned long long d, unsigned long long e, unsigned long long f, unsigned long long g, struct abi_pair_aligned value, unsigned long long tail) {
     return a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * f + 17 * g + 19 * value.low + 23 * value.high + 29 * tail;
 }

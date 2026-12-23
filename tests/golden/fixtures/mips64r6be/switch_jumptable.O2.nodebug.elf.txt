@@ -9,7 +9,6 @@ extern uint32_t g; /* address: 0x30570 */
 == 0x20260 d7
 -- decompile
 /* vlk pseudo-C: d7 @ 0x20260 */
-/* ref: 0x10208 .rodata */
 /* ref: 0x30570 .bss */
 int32_t d7(uint64_t a0) {
     uint32_t v2;
@@ -17,7 +16,7 @@ int32_t d7(uint64_t a0) {
     if (a0 >= 10) {
         v2 = 0xffffffff;
     } else {
-        switch ((uint32_t)a0) {
+        switch (a0 & 0xffffffff) {
         case 0:
             v2 = g;
             break;
@@ -27,25 +26,25 @@ int32_t d7(uint64_t a0) {
             break;
         case 2:
             g = g;
-            g += 1;
+            ++g;
             v2 = g + 2;
             break;
         case 3:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             v2 = g + 3;
             break;
         case 4:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             v2 = g + 4;
             break;
         case 5:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             g += 4;
@@ -53,7 +52,7 @@ int32_t d7(uint64_t a0) {
             break;
         case 6:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             g += 4;
@@ -62,7 +61,7 @@ int32_t d7(uint64_t a0) {
             break;
         case 7:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             g += 4;
@@ -72,7 +71,7 @@ int32_t d7(uint64_t a0) {
             break;
         case 8:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             g += 4;
@@ -83,7 +82,7 @@ int32_t d7(uint64_t a0) {
             break;
         case 9:
             g = g;
-            g += 1;
+            ++g;
             g += 2;
             g += 3;
             g += 4;
@@ -94,13 +93,11 @@ int32_t d7(uint64_t a0) {
             v2 = g + 9;
             break;
         default:
-            v2 = 0xffffffff;
-            break;
+            __builtin_unreachable();
         }
     }
     g = v2;
     return g;
 }
 -- references
-0x10208 .rodata
 0x30570 .bss

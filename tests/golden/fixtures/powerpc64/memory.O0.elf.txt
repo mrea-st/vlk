@@ -8,17 +8,16 @@
 0x100104b0 60 read_volatile symtab,dwarf,unwind
 0x100104f0 64 swap_ints symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
+
+extern int grid[]; /* address: 0x10030538 */
 /* end vlk prelude */
 
 == 0x10010290 copy_bytes
 -- decompile
 /* vlk pseudo-C: copy_bytes @ 0x10010290 */
-void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
-    uint64_t i; /* [sp-28] */
-
-    for (i = 0; i < n; i++) {
+void copy_bytes(unsigned char *dst, const unsigned char *src, unsigned long n) {
+    for (uint64_t i = 0; i < n; i++) {
         dst[i] = src[i];
     }
 }
@@ -27,9 +26,7 @@ void copy_bytes(unsigned char *dst, unsigned char *src, unsigned long n) {
 -- decompile
 /* vlk pseudo-C: fill_bytes @ 0x10010300 */
 void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
-    uint64_t i; /* [sp-28] */
-
-    for (i = 0; i < n; i++) {
+    for (uint64_t i = 0; i < n; i++) {
         dst[i] = value;
     }
 }
@@ -37,16 +34,12 @@ void fill_bytes(unsigned char *dst, unsigned char value, unsigned long n) {
 == 0x10010370 string_length
 -- decompile
 /* vlk pseudo-C: string_length @ 0x10010370 */
-unsigned long string_length(char *s) {
-    int64_t result; /* [sp-18] */
+unsigned long string_length(const char *s) {
+    int64_t i;
 
-    result = 0;
-    while (true) {
-        int32_t v2 = (int8_t)s[result];
-        if (v2 == 0) break;
-        result += 1;
+    for (i = 0; (int8_t)s[i] != 0; i += 1ULL) {
     }
-    return result;
+    return i;
 }
 
 == 0x100103c0 grid_get
@@ -54,7 +47,7 @@ unsigned long string_length(char *s) {
 /* vlk pseudo-C: grid_get @ 0x100103c0 */
 /* ref: 0x10030538 .bss */
 int grid_get(int row, int col) {
-    return *(int32_t *)(0x10030538 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c));
+    return *(int32_t *)((uintptr_t)grid + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c));
 }
 -- references
 0x10030538 .bss
@@ -64,7 +57,7 @@ int grid_get(int row, int col) {
 /* vlk pseudo-C: grid_set @ 0x10010420 */
 /* ref: 0x10030538 .bss */
 void grid_set(int row, int col, int value) {
-    *(uint32_t *)(0x10030538 + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c)) = value;
+    *(uint32_t *)((uintptr_t)grid + ((uint64_t)row << 5 & 0x60) + ((uint64_t)col << 2 & 0x1c)) = value;
 }
 -- references
 0x10030538 .bss
@@ -72,14 +65,14 @@ void grid_set(int row, int col, int value) {
 == 0x10010480 pointer_distance
 -- decompile
 /* vlk pseudo-C: pointer_distance @ 0x10010480 */
-long pointer_distance(int *begin, int *end) {
+long pointer_distance(const int *begin, const int *end) {
     return (int64_t)((uintptr_t)end - (uintptr_t)begin) >> 2;
 }
 
 == 0x100104b0 read_volatile
 -- decompile
 /* vlk pseudo-C: read_volatile @ 0x100104b0 */
-int read_volatile(int *p) {
+int read_volatile(volatile int *p) {
     return (uint32_t)*p + *p;
 }
 
@@ -87,9 +80,7 @@ int read_volatile(int *p) {
 -- decompile
 /* vlk pseudo-C: swap_ints @ 0x100104f0 */
 void swap_ints(int *a, int *b) {
-    uint32_t local_0; /* [sp-1c] */
-
-    local_0 = *a;
+    int32_t v1 = *a;
     *a = *b;
-    *b = local_0;
+    *b = v1;
 }

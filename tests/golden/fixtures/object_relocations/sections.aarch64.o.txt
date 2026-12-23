@@ -1,0 +1,101 @@
+# object_relocations/sections.aarch64.o: elf aarch64 no entry, 9 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x0 32 begins symtab
+0x20 24 calls symtab
+0x38 8 leaves symtab
+0x40 20 maybe symtab
+0x54 12 address symtab
+0x60 12 through symtab
+0x6c 12 stores symtab
+0x78 8 once symtab
+0x80 28 twice symtab
+/* vlk prelude */
+#include <stdint.h>
+
+extern uint32_t first; /* address: 0x9c */
+extern uint32_t second; /* address: 0xa0 */
+extern uint64_t handlers[]; /* address: 0xa8 */
+
+int32_t once(uint32_t a0);
+int32_t twice(uint32_t a0);
+/* end vlk prelude */
+
+== 0x0 begins
+-- decompile
+/* vlk pseudo-C: begins @ 0x0 */
+/* ref: 0x9c .bss */
+int32_t begins(int32_t a0) {
+    first = a0;
+    return (uint32_t)once(a0) + 7;
+}
+-- references
+0x9c .bss
+
+== 0x20 calls
+-- decompile
+/* vlk pseudo-C: calls @ 0x20 */
+int32_t calls(int64_t a0) {
+    return (uint32_t)twice(a0) + 1;
+}
+
+== 0x38 leaves
+-- decompile
+/* vlk pseudo-C: leaves @ 0x38 */
+int32_t leaves(uint32_t a0) {
+    return twice(a0 + 3);
+}
+
+== 0x40 maybe
+-- decompile
+/* vlk pseudo-C: maybe @ 0x40 */
+int32_t maybe(int32_t a0) {
+    if (a0 < 10) {
+        return 5;
+    }
+    return twice(a0);
+}
+
+== 0x54 address
+-- decompile
+/* vlk pseudo-C: address @ 0x54 */
+uint64_t address(void) {
+    return (uintptr_t)twice;
+}
+
+== 0x60 through
+-- decompile
+/* vlk pseudo-C: through @ 0x60 */
+/* ref: 0xb0 .data */
+int64_t through(int64_t a0) {
+    return ((uint64_t (*)())handlers[1])(a0); /* pointer at 0xb0, at first twice */
+}
+-- references
+0xb0 .data
+
+== 0x6c stores
+-- decompile
+/* vlk pseudo-C: stores @ 0x6c */
+/* ref: 0xa0 .bss */
+int32_t stores(int32_t a0) {
+    second = a0;
+    return a0;
+}
+-- references
+0xa0 .bss
+
+== 0x78 once
+-- decompile
+/* vlk pseudo-C: once @ 0x78 */
+int32_t once(uint32_t a0) {
+    return a0 + 1;
+}
+
+== 0x80 twice
+-- decompile
+/* vlk pseudo-C: twice @ 0x80 */
+/* ref: 0xa0 .bss */
+int32_t twice(uint32_t a0) {
+    second += a0;
+    return a0 << 1;
+}
+-- references
+0xa0 .bss

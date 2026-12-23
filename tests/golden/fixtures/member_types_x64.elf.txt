@@ -2,19 +2,20 @@
 0x201160 36 read_outer symtab,entry,dwarf,unwind
 /* vlk prelude */
 #include <stdint.h>
-/* end vlk prelude */
 
-== 0x201160 read_outer
--- decompile
-/* vlk pseudo-C: read_outer @ 0x201160 */
-struct inner { __attribute__((aligned(4))) unsigned int head; };
+struct inner { unsigned int head; };
 struct outer {
-    __attribute__((aligned(8))) struct inner first;
+    struct inner first;
     uint8_t gap_0x4[0x4];
     int *next;
     short count;
     uint8_t gap_0x12[0x6];
 };
+/* end vlk prelude */
+
+== 0x201160 read_outer
+-- decompile
+/* vlk pseudo-C: read_outer @ 0x201160 */
 int read_outer(struct outer *p) {
     return p->first.head + *p->next + p->count;
 }

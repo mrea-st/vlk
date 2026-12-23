@@ -478,6 +478,19 @@ pub(super) fn scalar_fusion(call: &Stmt, ctx: &Ctx<'_>) -> Option<vlk_ir::ir::Re
     Some(output.dest)
 }
 
+/// Whether anything the callee returns is read; the goroutine it leaves is no result.
+fn returns_used(call: &Stmt, ctx: &Ctx<'_>) -> bool {
+    let goroutine = |output: &CallOutput| {
+        let goroutine = ctx.goroutine.as_ref();
+        goroutine.is_some_and(|goroutine| goroutine.is(output.dest.index))
+    };
+    call.call_outputs().iter().any(|output| {
+        ctx.call_outputs.used(call, output)
+            && !identity_output(call, output, ctx)
+            && !goroutine(output)
+    })
+}
+
 fn identity_output(call: &Stmt, output: &CallOutput, ctx: &Ctx<'_>) -> bool {
     if output.dest.width != 64 {
         return false;

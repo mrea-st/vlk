@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-uint64_t add_bias();
+int32_t add_bias(uint32_t a0);
 /* end vlk prelude */
 
 == 0x12f0 add_bias
@@ -37,3 +37,5 @@ int32_t via_plt(uint32_t a0) {
 
 == 0x1380 abs
 -- decompile
+-- references
+0x3424 .got.plt

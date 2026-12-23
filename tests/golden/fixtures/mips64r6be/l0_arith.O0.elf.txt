@@ -26,9 +26,11 @@ int scale(int x) {
 /* vlk pseudo-C: pick @ 0x202a8 */
 int pick(int a, int b) {
     if (b >= a) {
-        return b;
+        int32_t v1 = b;
+        return v1;
     }
-    return a;
+    int32_t v2 = a;
+    return v2;
 }
 
 == 0x20310 negate

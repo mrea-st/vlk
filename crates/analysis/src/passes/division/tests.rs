@@ -83,7 +83,7 @@ pub(super) fn returned(mut stmts: Vec<Stmt>, value: Expr) -> FunctionIr {
 }
 
 pub(super) fn op(op: BinOp, a: Expr, b: Expr) -> Expr {
-    Expr::bin(op, a, b)
+    Expr::inferred(op, a, b)
 }
 
 pub(super) fn by(operation: BinOp, a: Expr, b: u64) -> Expr {

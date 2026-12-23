@@ -56,17 +56,17 @@ static inline uint64_t vlk_sum_lanes32(uint64_t a, uint64_t b) {
 == 0x2101d4 matrix_trace
 -- decompile
 /* vlk pseudo-C: matrix_trace @ 0x2101d4 */
-int matrix_trace(int *m, int n) {
+int matrix_trace(const int *m, int n) {
     if (n < 1) {
         return 0;
     }
     int32_t v2 = 0;
-    for (int64_t i = 0; i < (uint32_t)n; i++) {
-        uint32_t v4 = (uint64_t)i * n;
-        int *v5 = m + i;
-        for (int64_t j = 0; j < (uint32_t)n; j++) {
-            if (i == j) {
-                v2 = (uint32_t)v5[v4] + v2;
+    for (uint64_t v1 = 0; v1 != (uint32_t)n; v1++) {
+        uint32_t v4 = v1 * n;
+        const int *v5 = m + v1;
+        for (uint64_t j = 0; (uint32_t)n != j; j++) {
+            if (v1 == j) {
+                v2 += (uint32_t)v5[v4];
             }
         }
     }
@@ -77,12 +77,12 @@ int matrix_trace(int *m, int n) {
 -- decompile
 /* vlk pseudo-C: cleanup_on_error @ 0x210238 */
 int cleanup_on_error(int a, int b, int *out) {
-    int32_t v1 = a;
-    if (v1 < 0 || b == 0) {
-        return -1;
+    int32_t result = -1;
+    if (a >= 0 && b != 0) {
+        result = 0;
+        *out = (int64_t)a / b;
     }
-    *out = (int64_t)v1 / b;
-    return 0;
+    return result;
 }
 
 == 0x210258 fallthrough
@@ -93,7 +93,7 @@ int fallthrough(int x) {
     if ((uint32_t)x > 3) {
         return -1;
     }
-    return g_200120[x & 0xffffffff];
+    return g_200120[(uint32_t)x];
 }
 -- references
 0x200120 .rodata
@@ -102,58 +102,51 @@ int fallthrough(int x) {
 -- decompile
 /* vlk pseudo-C: sparse @ 0x210278 */
 int sparse(int x) {
-    if (x > 0x3e7) {
-        switch (x) {
-        case 1000:
-            return 30;
-        case 10000:
-            return 40;
-        default:
-            return 0;
-        }
-    } else {
-        switch (x) {
-        case 1:
-            return 10;
-        case 100:
-            return 20;
-        default:
-            return 0;
-        }
+    switch (x) {
+    case 1:
+        return 10;
+    case 100:
+        return 20;
+    case 1000:
+        return 30;
+    case 10000:
+        return 40;
+    default:
+        return 0;
     }
 }
 
 == 0x2102cc short_circuit
 -- decompile
 /* vlk pseudo-C: short_circuit @ 0x2102cc */
-int short_circuit(int *p, int n) {
+int short_circuit(const int *p, int n) {
     if (p == 0 || n < 1) {
         return 0;
     }
-    if (*p != 1) {
-        return p[(uint64_t)(uint32_t)n - 1] == 1;
+    if (*p == 1) {
+        return 1;
     }
-    return 1;
+    int32_t v3 = p[(uint64_t)(uint32_t)n - 1] == 1;
+    return v3;
 }
 
 == 0x210308 skip_negatives
 -- decompile
 /* vlk pseudo-C: skip_negatives @ 0x210308 */
-int skip_negatives(int *p, int n) {
+int skip_negatives(const int *p, int n) {
     uint64_t v2;
     int32_t v3;
 
     if (n < 1) {
         return 0;
     }
-    int64_t v1 = (uint32_t)n;
     if ((uint32_t)n >= 8) {
         uint64_t v4 = 0;
         uint64_t v5 = 0;
         uint64_t v6 = 0;
         uint64_t v7 = 0;
         uint64_t *v8 = (uint64_t *)(p + 0x4);
-        v2 = v1 & 0x7ffffff8;
+        v2 = n & 0x7ffffff8;
         uint64_t v9 = v2;
         do {
             struct vlk_vector vector = { .low.u64 = v8[-2], .high.u64 = v8[-1] };
@@ -166,20 +159,20 @@ int skip_negatives(int *p, int n) {
             v7 = vlk_add_lanes32(vlk_max_lanes32(vector_2.high.u64, 0), v7);
         } while (v9 != 0);
         v3 = vlk_sum_lanes32(vlk_add_lanes32(v6, v4), vlk_add_lanes32(v7, v5));
-        if (v2 == v1) {
+        if (v2 == (uint32_t)n) {
             return v3;
         }
     } else {
         v2 = 0;
         v3 = 0;
     }
-    int *v14 = p + v2;
-    uint64_t v15 = v1 - v2;
+    const int *v14 = p + v2;
+    uint64_t v15 = (uint32_t)n - v2;
     do {
         int32_t v17 = *v14;
         ++v14;
         --v15;
-        v3 = (uint32_t)(v17 & ~(v17 >> 31)) + v3;
+        v3 += (uint32_t)(v17 & ~(v17 >> 31));
     } while (v15 != 0);
     return v3;
 }
@@ -187,37 +180,38 @@ int skip_negatives(int *p, int n) {
 == 0x2103a4 find_pair
 -- decompile
 /* vlk pseudo-C: find_pair @ 0x2103a4 */
-int find_pair(int *p, int n, int target) {
+int find_pair(const int *p, int n, int target) {
     uint64_t v7;
 
-    if (n >= 1) {
-        uint64_t v1 = 0;
-        uint32_t v3 = (uint32_t)n + 1;
-        int64_t v4 = (uintptr_t)(p + 0x1);
-        int32_t v5 = 1;
-        uint64_t v6 = 1;
-        do {
-            v7 = v1 + 1;
-            if (v7 < (uint32_t)n) {
-                uint32_t v8 = p[v1];
-                uint64_t v9 = (uint32_t)n;
-                uint32_t *v10 = (uint32_t *)v4;
-                int32_t v11 = v5;
-                do {
-                    uint32_t v12 = *v10;
-                    ++v10;
-                    if (v12 + v8 == target) {
-                        return v11;
-                    }
-                    --v9;
-                    v11 = (uint32_t)v11 + 1;
-                } while (v6 != v9);
-            }
-            ++v6;
-            v5 += v3;
-            v4 = (uint64_t)v4 + 4;
-            v1 = v7;
-        } while (v7 != (uint32_t)n);
+    if (n < 1) {
+        return -1;
     }
+    uint64_t v1 = 0;
+    uint32_t v3 = (uint32_t)n + 1;
+    int64_t v4 = (uintptr_t)(p + 0x1);
+    int32_t v5 = 1;
+    uint64_t v6 = 1;
+    do {
+        v7 = v1 + 1;
+        if (v7 < (uint32_t)n) {
+            uint32_t v8 = p[v1];
+            uint64_t v9 = (uint32_t)n;
+            uint32_t *v10 = (uint32_t *)v4;
+            int32_t v11 = v5;
+            do {
+                uint32_t v12 = *v10;
+                ++v10;
+                if (v12 + v8 == target) {
+                    return v11;
+                }
+                --v9;
+                v11 += 1U;
+            } while (v6 != v9);
+        }
+        ++v6;
+        v5 += v3;
+        v4 += 4ULL;
+        v1 = v7;
+    } while (v7 != (uint32_t)n);
     return -1;
 }

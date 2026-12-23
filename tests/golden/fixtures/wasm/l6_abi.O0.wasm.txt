@@ -8,7 +8,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_target();
+int32_t tail_target(uint32_t a0);
 /* end vlk prelude */
 
 == 0x1000001f6 __wasm_call_ctors
@@ -27,15 +27,15 @@ int32_t tail_target(uint32_t a0) {
 == 0x100000226 tail_direct
 -- decompile
 /* vlk pseudo-C: tail_direct @ 0x100000226 */
-int32_t tail_direct(int32_t a0) {
-    return tail_target((uint32_t)a0 + 2);
+int32_t tail_direct(uint32_t a0) {
+    return tail_target(a0 + 2);
 }
 
 == 0x100000263 tail_indirect
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x100000263 */
-int32_t tail_indirect(int32_t a0, int32_t a1) {
-    return ((uint32_t (*)())(uintptr_t)(uint32_t)a0)((uint32_t)a1 + 1);
+int32_t tail_indirect(void *a0, uint32_t a1) {
+    return ((uint32_t (*)())a0)(a1 + 1);
 }
 
 == 0x1000002b5 six_args

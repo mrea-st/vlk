@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::go_entry::{GOROUTINE, goroutine_slot};
 use vlk_ir::ir::frame::{Address, Rules};
 use vlk_ir::ir::{
     BinOp, Block, Call, Expr, MachineAccess, MachineInstruction, RegRef, Stmt, StmtKind,
@@ -66,6 +67,8 @@ struct State {
     /// The highest offset an address no longer followed may point at
     /// or below, when one is only known to lie at or below some offset.
     exposed_below: Option<i64>,
+    /// What the thread's slot of the running goroutine holds, in Go code on x86-64.
+    goroutine: Option<Value>,
     lost: bool,
 }
 
@@ -95,6 +98,8 @@ impl State {
             slots: BTreeMap::new(),
             exposed: BTreeSet::new(),
             exposed_below: None,
+            goroutine: matches!(rules.convention, Convention::GoAmd64 | Convention::GoAbi0)
+                .then_some(Value::Entry(GOROUTINE)),
             lost: false,
         }
     }
@@ -332,6 +337,7 @@ impl State {
                         .get(&at)
                         .filter(|(saved_width, _)| *saved_width == *width)
                         .map_or(Value::Other, |(_, value)| *value),
+                    (8, _) if goroutine_slot(addr) => self.goroutine.unwrap_or(Value::Other),
                     _ => Value::Other,
                 };
                 return (value, false);
@@ -522,6 +528,10 @@ impl State {
                     changed |= self.expose_value(value);
                 }
             }
+        }
+        if self.goroutine != other.goroutine && self.goroutine != Some(Value::Other) {
+            self.goroutine = Some(Value::Other);
+            changed = true;
         }
         for at in &other.exposed {
             changed |= self.exposed.insert(*at);
@@ -793,6 +803,9 @@ impl State {
         for register in physical.iter() {
             self.set(register, Value::Other);
         }
+        if physical.contains(GOROUTINE) {
+            self.goroutine = self.goroutine.map(|_| Value::Other);
+        }
         for (destination, value) in values {
             self.set(destination, value);
         }
@@ -881,12 +894,6 @@ pub(crate) fn clobbers_knowing(
                     outputs,
                     ..
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
-                StmtKind::Assign { dest, value, .. }
-                    if convention == Convention::GoAmd64
-                        && super::go_entry::reloads_goroutine(dest, value) =>
-                {
-                    state.set(dest.index, State::entry_value(sp, usize::from(dest.index)));
-                }
                 StmtKind::Assign { dest, value, .. } => state.assign(*dest, value),
                 // Touching a page of the stack stores what it already holds.
                 StmtKind::Store {
@@ -914,6 +921,9 @@ pub(crate) fn clobbers_knowing(
                                 let value = state.value(value);
                                 state.slots.insert(at, (*width, value));
                             }
+                        }
+                        _ if state.goroutine.is_some() && goroutine_slot(addr) => {
+                            state.goroutine = Some(state.value(value));
                         }
                         _ => state.write_through(addr, *width, clobbered),
                     }
@@ -972,6 +982,13 @@ pub(crate) fn clobbers_knowing(
                 StmtKind::Ret { .. } => {
                     if state.register(sp) != Value::Frame(0) || (state.narrow != 0 && state.lost) {
                         return None;
+                    }
+                    // Code that calls a function of the stack convention loads the
+                    // register from the slot afterwards.
+                    if let Some(held) = state.goroutine
+                        && (convention == Convention::GoAbi0 || held != Value::Entry(GOROUTINE))
+                    {
+                        state.set(GOROUTINE, held);
                     }
                     let first = (0u16..).zip(state.machine.iter());
                     let others = state

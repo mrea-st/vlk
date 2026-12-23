@@ -8,28 +8,31 @@
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20210 */
 unsigned long long frame_bounds(unsigned long long seed) {
-    _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x200]; int64_t f_200; } local_0; /* [sp-218] */
+    uint64_t v1;
+    uint64_t v5;
+    unsigned long long seed_2; /* [sp-18] */
     int64_t local_1; /* [sp-220] */
-    int64_t local_2; /* [sp-230] */
-    int64_t result; /* [sp-228] */
-    int64_t local_4; /* [sp-238] */
+    _Alignas(16) volatile unsigned long long values[0x40]; /* [sp-218] */
+    int64_t local_3; /* [sp-230] */
+    unsigned long long result; /* [sp-228] */
+    int64_t local_5; /* [sp-238] */
 
-    local_0.f_200 = seed;
-    local_1 = (uintptr_t)(local_0.gap_0);
+    seed_2 = seed;
+    local_1 = (uintptr_t)((uint8_t *)&values);
     do {
-        *(uint64_t *)local_1 = local_0.f_200;
-        local_0.f_200 = (uint64_t)local_0.f_200 * 0x19660d + 0x3c6ef35f;
-        uint64_t v1 = local_1;
-        local_2 = v1;
+        *(uint64_t *)local_1 = seed_2;
+        seed_2 = seed_2 * 0x19660d + 0x3c6ef35f;
+        v1 = local_1;
+        local_3 = v1;
         local_1 = v1 + 8;
-    } while (local_1 != (uintptr_t)(&local_0.f_200));
+    } while (v1 + 8 != (uintptr_t)(values + 0x40));
     result = 0;
-    local_1 = (uintptr_t)(local_0.gap_0);
+    local_1 = (uintptr_t)((uint8_t *)&values);
     do {
         result ^= *(uint64_t *)local_1;
-        uint64_t v3 = local_1;
-        local_4 = v3;
-        local_1 = v3 + 8;
-    } while (local_1 != (uintptr_t)(&local_0.f_200));
+        v5 = local_1;
+        local_5 = v5;
+        local_1 = v5 + 8;
+    } while (v5 + 8 != (uintptr_t)(values + 0x40));
     return result;
 }

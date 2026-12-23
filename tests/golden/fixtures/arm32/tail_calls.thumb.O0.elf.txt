@@ -5,14 +5,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_one();
+int tail_one(int x);
 /* end vlk prelude */
 
 == 0x200f4 tail_one
 -- decompile
 /* vlk pseudo-C: tail_one @ 0x200f4 */
 int tail_one(int x) {
-    return (uint32_t)x * 3 + 1;
+    volatile uint32_t y; /* [sp-8] */
+
+    y = (uint32_t)x * 3;
+    return y + 1;
 }
 
 == 0x20108 tail_two
@@ -26,5 +29,8 @@ int tail_two(int x) {
 -- decompile
 /* vlk pseudo-C: tail_three @ 0x2011c */
 int tail_three(int x) {
-    return (uint32_t)x - 7;
+    volatile uint32_t z; /* [sp-8] */
+
+    z = (uint32_t)x - 7;
+    return z;
 }

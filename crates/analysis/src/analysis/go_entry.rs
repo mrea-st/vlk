@@ -5,21 +5,25 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-/// Whether Go code on x86-64 loads the running goroutine from thread-local storage into
-/// r14, where it was as the function began.
-pub(super) fn reloads_goroutine(dest: &RegRef, value: &Expr) -> bool {
-    let goroutine = |addr: &Expr| {
-        matches!(addr, Expr::Bin { op: BinOp::Add, lhs, rhs, .. }
-            if matches!(lhs.as_ref(), Expr::Reg { index: FS_BASE, .. })
-                && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_ffff_fff8, _)))
-    };
+/// The register Go code on x86-64 holds the running goroutine in.
+pub(super) const GOROUTINE: u16 = 14;
+
+/// Whether `addr` is where Go code on x86-64 keeps the running goroutine of the thread.
+pub(super) fn goroutine_slot(addr: &Expr) -> bool {
+    matches!(addr, Expr::Bin { op: BinOp::Add, lhs, rhs, .. }
+        if matches!(lhs.as_ref(), Expr::Reg { index: FS_BASE, .. })
+            && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_ffff_fff8, _)))
+}
+
+/// Whether Go code on x86-64 loads the running goroutine from its slot again.
+fn reloads_goroutine(dest: &RegRef, value: &Expr) -> bool {
     matches!(
         dest,
         RegRef {
-            index: 14,
+            index: GOROUTINE,
             width: 64
         }
-    ) && matches!(value, Expr::Load { addr, width: 8, .. } if goroutine(addr))
+    ) && matches!(value, Expr::Load { addr, width: 8, .. } if goroutine_slot(addr))
 }
 
 /// Drops the loads of [`reloads_goroutine`]: what a call left in r14 is read again after it.

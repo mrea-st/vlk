@@ -9,9 +9,9 @@ extern uint32_t kName; /* address: 0x30128 */
 == 0x20118 pick
 -- decompile
 /* vlk pseudo-C: pick @ 0x20118 */
-/* ref: 0x30128 .data */
+/* ref: 0x30128 -> 0x10104 "test-aarch64-string" */
 int pick(void) {
     return *(uint8_t *)(uintptr_t)(kName + 2);
 }
 -- references
-0x30128 .data
+0x30128 -> 0x10104 "test-aarch64-string"

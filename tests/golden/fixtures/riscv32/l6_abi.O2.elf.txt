@@ -7,15 +7,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-uint64_t tail_target();
-uint64_t vlk_jump_target(uint64_t);
+int tail_target(int x);
 /* end vlk prelude */
 
 == 0x11154 tail_target
 -- decompile
 /* vlk pseudo-C: tail_target @ 0x11154 */
 int tail_target(int x) {
-    return (uint32_t)x * 3 + 1;
+    volatile uint32_t y; /* [sp-4] */
+
+    y = (uint32_t)x * 3;
+    return y + 1;
 }
 
 == 0x11166 tail_direct
@@ -29,10 +31,7 @@ int tail_direct(int x) {
 -- decompile
 /* vlk pseudo-C: tail_indirect @ 0x1116a */
 int tail_indirect(int (*f)(int), int x) {
-    x = (uint32_t)x + 1;
-    uint32_t v1 = (uintptr_t)f;
-    f = (int (*)(int))(uintptr_t)(uint32_t)x;
-    return vlk_jump_target(v1);
+    return f((uint32_t)x + 1);
 }
 
 == 0x11172 six_args

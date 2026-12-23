@@ -260,7 +260,8 @@ fn replace_pairs(blocks: &mut [Block], observed: u16, bits: u32) {
                 let loaded = Expr::reg(reservation.loaded, width * 8);
                 let mut inputs = inputs.to_vec();
                 inputs.push(loaded.clone());
-                let failed = Expr::truth(Cond::Ne, Expr::reg(observed, width * 8), loaded);
+                let failed =
+                    Expr::holds(Cond::Ne, width * 8, Expr::reg(observed, width * 8), loaded);
                 let order = ordering((reservation.acquire, release));
                 replaced.insert(
                     at,

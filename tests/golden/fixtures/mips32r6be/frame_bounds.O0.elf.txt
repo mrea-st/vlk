@@ -10,40 +10,47 @@ struct S1 { uint32_t f_0; uint32_t f_4; };
 -- decompile
 /* vlk pseudo-C: frame_bounds @ 0x20150 */
 unsigned long long frame_bounds(unsigned long long seed) {
-    uint64_t v4;
-    _Alignas(16) struct __attribute__((packed)) { uint32_t f_0; uint32_t f_4; uint32_t f_8; uint32_t f_c; uint8_t gap_10[0x4]; uint32_t f_14; uint8_t gap_18[0x200]; uint32_t f_218; uint32_t f_21c; uint32_t f_220; uint8_t gap_224[0x14]; } local_0; /* [sp-228] */
+    uintptr_t v18;
+    uintptr_t v20;
+    uint32_t local_0; /* [sp-c] */
+    uint32_t local_1; /* [sp-10] */
+    uint8_t *local_2; /* [sp-214] */
+    _Alignas(16) volatile unsigned long long values[0x40]; /* [sp-210] */
+    uint8_t *local_4; /* [sp-224] */
+    uint32_t local_5; /* [sp-21c] */
+    uint32_t local_6; /* [sp-220] */
+    uint8_t *local_7; /* [sp-228] */
 
-    local_0.f_220 = v4;
-    local_0.f_21c = seed;
-    local_0.f_218 = seed >> 32;
-    local_0.f_14 = (uintptr_t)(local_0.gap_18);
+    local_0 = seed;
+    local_1 = seed >> 32;
+    local_2 = (uint8_t *)&values;
     do {
-        int32_t v1 = local_0.f_218;
-        struct S1 *v2 = (struct S1 *)(uintptr_t)local_0.f_14;
-        v2->f_4 = local_0.f_21c;
+        int32_t v1 = local_1;
+        struct S1 *v2 = (struct S1 *)local_2;
+        v2->f_4 = local_0;
         v2->f_0 = v1;
-        uint32_t v3 = local_0.f_21c;
-        uint32_t v13 = ((uint64_t)v3 * 0x19660d >> 32) + local_0.f_218 * 0x19660d;
+        uint32_t v3 = local_0;
+        uint32_t v16 = ((uint64_t)v3 * 0x19660d >> 32) + local_1 * 0x19660d;
         uint32_t v5 = v3 * 0x19660d;
-        uint32_t v14 = v5 + 0x3c6ef35f;
-        local_0.f_21c = v14;
-        local_0.f_218 = v13 + (v14 < v5);
-        uint32_t v15 = local_0.f_14;
-        local_0.f_4 = v15;
-        local_0.f_14 = v15 + 8;
-    } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
-    local_0.f_c = 0;
-    local_0.f_8 = 0;
-    local_0.f_14 = (uintptr_t)(local_0.gap_18);
+        uint32_t v17 = v5 + 0x3c6ef35f;
+        local_0 = v17;
+        local_1 = v16 + (v17 < v5);
+        v18 = (uintptr_t)local_2;
+        local_4 = (uint8_t *)v18;
+        local_2 = (uint8_t *)(v18 + 8);
+    } while ((uint32_t)(v18 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+    local_5 = 0;
+    local_6 = 0;
+    local_2 = (uint8_t *)&values;
     do {
-        struct S1 *v9 = (struct S1 *)(uintptr_t)local_0.f_14;
-        int32_t v16 = v9->f_4;
-        int32_t v11 = v9->f_0;
-        local_0.f_c ^= v16;
-        local_0.f_8 ^= v11;
-        uint32_t v17 = local_0.f_14;
-        local_0.f_0 = v17;
-        local_0.f_14 = v17 + 8;
-    } while (local_0.f_14 != (uintptr_t)(&local_0.f_218));
-    return local_0.f_c | (uint64_t)local_0.f_8 << 32;
+        struct S1 *v10 = (struct S1 *)local_2;
+        int32_t v19 = v10->f_4;
+        int32_t v12 = v10->f_0;
+        local_5 ^= v19;
+        local_6 ^= v12;
+        v20 = (uintptr_t)local_2;
+        local_7 = (uint8_t *)v20;
+        local_2 = (uint8_t *)(v20 + 8);
+    } while ((uint32_t)(v20 + 8) != (uint32_t)(uintptr_t)(values + 0x40));
+    return local_5 | (uint64_t)local_6 << 32;
 }

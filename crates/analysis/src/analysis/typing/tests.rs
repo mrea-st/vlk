@@ -926,7 +926,11 @@ fn inferred_pointer_returns_keep_local_pointer_types_in_generated_c() {
 fn parameter_through(op: BinOp) -> CType {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
-        vec![Stmt::ret(Expr::bin(op, Expr::reg(7, 32), Expr::number(3)))],
+        vec![Stmt::ret(Expr::inferred(
+            op,
+            Expr::reg(7, 32),
+            Expr::number(3),
+        ))],
     );
     ir.params = vec![vlk_types::types::Param {
         index: 7,
@@ -1432,7 +1436,11 @@ fn wrapping_parameters_are_signed_only_with_signed_evidence() {
             "a 64-bit sum beside a signed division",
             Isa::X86_64,
             64,
-            Some(Expr::bin(BinOp::DivS, Expr::reg(7, 64), Expr::number(2))),
+            Some(Expr::inferred(
+                BinOp::DivS,
+                Expr::reg(7, 64),
+                Expr::number(2),
+            )),
             false,
             CType::I64,
         ),
@@ -2240,7 +2248,7 @@ fn a_masked_right_shift_reads_the_high_half() {
         (BinOp::ModU, 64),
     ] {
         assert_eq!(
-            parameter(Expr::bin(op, whole(), Expr::number(40))),
+            parameter(Expr::inferred(op, whole(), Expr::number(40))),
             bits,
             "{op:?}"
         );
@@ -2439,7 +2447,7 @@ fn a_named_value_tells_the_sign_of_what_it_is_computed_from() {
             vec![
                 assign(offset()),
                 choice(Cond::Hi, 3),
-                Stmt::ret(Expr::bin(BinOp::DivS, word(7), Expr::number(3))),
+                Stmt::ret(Expr::inferred(BinOp::DivS, word(7), Expr::number(3))),
             ],
             CType::I32,
         ),

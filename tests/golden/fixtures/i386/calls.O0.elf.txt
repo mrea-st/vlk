@@ -1,0 +1,122 @@
+# i386/calls.O0.elf: elf i386 no entry, 11 functions, 0 lift failures, 0 unsupported, 0 gotos
+0x4012a0 13 twice symtab,dwarf,unwind
+0x4012b0 15 square symtab,dwarf,unwind
+0x4012c0 41 pick_op symtab,dwarf,unwind
+0x4012f0 56 apply_table symtab,dwarf,unwind
+0x401330 43 apply_pointer symtab,dwarf,unwind
+0x401360 84 factorial symtab,dwarf,unwind
+0x4013c0 67 is_odd symtab,dwarf,unwind
+0x401410 70 is_even symtab,dwarf,unwind
+0x401460 59 sum9 symtab,dwarf,unwind
+0x4014a0 103 call_sum9 symtab,dwarf,unwind
+0x401510 75 sum_varargs symtab,dwarf,unwind
+/* vlk prelude */
+#include <stdarg.h>
+#include <stdint.h>
+
+extern int (*table[])(int); /* address: 0x40255c */
+
+int is_even(int n);
+int is_odd(int n);
+int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i);
+/* end vlk prelude */
+
+== 0x4012a0 twice
+-- decompile
+/* vlk pseudo-C: twice @ 0x4012a0 */
+int twice(int x) {
+    return (uint64_t)x << 1;
+}
+
+== 0x4012b0 square
+-- decompile
+/* vlk pseudo-C: square @ 0x4012b0 */
+int square(int x) {
+    return (uint32_t)x * x;
+}
+
+== 0x4012c0 pick_op
+-- decompile
+/* vlk pseudo-C: pick_op @ 0x4012c0 */
+int (*pick_op(int which))(int) {
+    return (int (*)(int))(uintptr_t)(which != 0 ? 0x4012b0 : 0x4012a0);
+}
+
+== 0x4012f0 apply_table
+-- decompile
+/* vlk pseudo-C: apply_table @ 0x4012f0 */
+/* ref: 0x40255c .data.rel.ro */
+int apply_table(unsigned int index, int x) {
+    return ((uint32_t (*)())((uintptr_t)*(uint32_t *)((uintptr_t)table + index % 3 * 0x4)))(x);
+}
+-- references
+0x40255c .data.rel.ro
+
+== 0x401330 apply_pointer
+-- decompile
+/* vlk pseudo-C: apply_pointer @ 0x401330 */
+int apply_pointer(int (*f)(int), int x) {
+    return (uint32_t)f(x) + 1;
+}
+
+== 0x401360 factorial
+-- decompile
+/* vlk pseudo-C: factorial @ 0x401360 */
+int factorial(int n) {
+    if (n <= 1) {
+        return 1;
+    }
+    uint32_t v1 = factorial((uint32_t)n - 1);
+    return n * v1;
+}
+
+== 0x4013c0 is_odd
+-- decompile
+/* vlk pseudo-C: is_odd @ 0x4013c0 */
+int is_odd(int n) {
+    if (n != 0) {
+        return is_even((uint32_t)n - 1);
+    }
+    return 0;
+}
+
+== 0x401410 is_even
+-- decompile
+/* vlk pseudo-C: is_even @ 0x401410 */
+int is_even(int n) {
+    if (n != 0) {
+        return is_odd((uint32_t)n - 1);
+    }
+    return 1;
+}
+
+== 0x401460 sum9
+-- decompile
+/* vlk pseudo-C: sum9 @ 0x401460 */
+int32_t sum9(int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, int32_t g, int32_t h, int32_t i) {
+    return (uint32_t)a + b + c + d + e + f + g + h + i;
+}
+
+== 0x4014a0 call_sum9
+-- decompile
+/* vlk pseudo-C: call_sum9 @ 0x4014a0 */
+int32_t call_sum9(int32_t x) {
+    return sum9(x, 1, 2, 3, 4, 5, 6, 7, 8);
+}
+
+== 0x401510 sum_varargs
+-- decompile
+/* vlk pseudo-C: sum_varargs @ 0x401510 */
+int sum_varargs(int count, ...) {
+    va_list varargs;
+    va_start(varargs, count);
+    uint32_t total; /* [sp-c] */
+    int i; /* [sp-10] */
+
+    total = 0;
+    for (i = 0; i < count; i += 1U) {
+        total += (int32_t)va_arg(varargs, int);
+    }
+    va_end(varargs);
+    return total;
+}

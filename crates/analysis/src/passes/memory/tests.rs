@@ -935,7 +935,7 @@ fn a_store_reads_a_forwarded_slot_before_it_writes() {
 /// A signed shift of a forwarded word keeps the word's sign bit.
 #[test]
 fn a_signed_shift_of_a_stored_word_keeps_its_width() {
-    let shifted = Expr::bin(BinOp::Sar, load(-4, 4), Expr::number(1));
+    let shifted = Expr::inferred(BinOp::Sar, load(-4, 4), Expr::number(1));
     let mut ir = FunctionIr::single_block(
         Isa::AArch64,
         vec![

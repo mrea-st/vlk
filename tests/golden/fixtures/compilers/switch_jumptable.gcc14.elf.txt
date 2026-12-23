@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g; /* address: 0x2023d0 */
+extern volatile int g; /* address: 0x2023d0 */
 /* end vlk prelude */
 
 == 0x2011e0 d7
@@ -11,81 +11,78 @@ extern uint32_t g; /* address: 0x2023d0 */
 /* vlk pseudo-C: d7 @ 0x2011e0 */
 /* ref: 0x2023d0 .bss */
 int d7(int x) {
-    if ((uint32_t)x > 9) {
-        g = 0xffffffff;
-        return g;
-    }
-    switch (x) {
+    switch (x & 0xffffffff) {
     case 0:
         g = g;
-        return g;
+        break;
     case 1:
         g = g;
-        g += 1;
-        return g;
+        g += 1U;
+        break;
     case 2:
         g = g;
-        g += 1;
-        g += 2;
-        return g;
+        g += 1U;
+        g += 2U;
+        break;
     case 3:;
-        uint32_t v2 = 0;
-        do {
-            uint32_t v3 = g + v2;
-            ++v2;
-            g = v3;
-        } while (v2 != 4);
-        return g;
+        uint32_t v1 = 0;
+        while (v1 != 4) {
+            uint32_t v2 = g + v1;
+            ++v1;
+            g = v2;
+        }
+        break;
     case 4:;
-        uint32_t v16 = 0;
-        do {
-            uint32_t v17 = g + v16;
-            ++v16;
-            g = v17;
-        } while (v16 != 5);
-        return g;
+        uint32_t v15 = 0;
+        while (v15 != 5) {
+            uint32_t v16 = g + v15;
+            ++v15;
+            g = v16;
+        }
+        break;
     case 5:;
-        uint32_t v18 = 0;
-        do {
-            uint32_t v19 = g + v18;
-            ++v18;
-            g = v19;
-        } while (v18 != 6);
-        return g;
+        uint32_t v17 = 0;
+        while (v17 != 6) {
+            uint32_t v18 = g + v17;
+            ++v17;
+            g = v18;
+        }
+        break;
     case 6:;
-        uint32_t v20 = 0;
-        do {
-            uint32_t v21 = g + v20;
-            ++v20;
-            g = v21;
-        } while (v20 != 7);
-        return g;
+        uint32_t v19 = 0;
+        while (v19 != 7) {
+            uint32_t v20 = g + v19;
+            ++v19;
+            g = v20;
+        }
+        break;
     case 7:;
-        uint32_t v22 = 0;
-        do {
-            uint32_t v23 = g + v22;
-            ++v22;
-            g = v23;
-        } while (v22 != 8);
-        return g;
+        uint32_t v21 = 0;
+        while (v21 != 8) {
+            uint32_t v22 = g + v21;
+            ++v21;
+            g = v22;
+        }
+        break;
     case 8:;
-        uint32_t v24 = 0;
-        do {
-            uint32_t v25 = g + v24;
-            ++v24;
-            g = v25;
-        } while (v24 != 9);
-        return g;
+        uint32_t v23 = 0;
+        while (v23 != 9) {
+            uint32_t v24 = g + v23;
+            ++v23;
+            g = v24;
+        }
+        break;
     case 9:;
-        uint32_t v26 = 0;
-        do {
-            uint32_t v27 = g + v26;
-            ++v26;
-            g = v27;
-        } while (v26 != 10);
-        return g;
+        uint32_t v25 = 0;
+        while (v25 != 10) {
+            uint32_t v26 = g + v25;
+            ++v25;
+            g = v26;
+        }
+        break;
     default:
-        __builtin_unreachable();
+        g = 0xffffffff;
+        break;
     }
     return g;
 }

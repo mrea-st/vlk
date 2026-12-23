@@ -44,22 +44,20 @@ _Bool in_range(int x, int lo, int hi) {
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x20190 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    return x >> (-k & 0x1f) | x << (32 - -k & 0x1f);
+    uint32_t t1 = -k & 0x1f;
+    return x >> t1 | x << (32 - t1 & 0x1f);
 }
 
 == 0x2019c popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x2019c */
 int popcount(unsigned int x) {
-    int32_t v1 = 0;
-    if (x == 0) {
-        return 0;
+    int32_t result = 0;
+    while (x != 0) {
+        x &= x - 1;
+        result += 1U;
     }
-    do {
-        x = x - 1 & x;
-        v1 = (uint32_t)v1 + 1;
-    } while (x != 0);
-    return v1;
+    return result;
 }
 
 == 0x201b8 byte_swap
@@ -76,8 +74,8 @@ unsigned int byte_swap(unsigned int x) {
 int min3(int a, int b, int c) {
     int32_t v1 = a < b;
     v1 = (v1 != 0 ? a : 0) | (v1 == 0 ? b : 0);
-    int32_t v5 = v1 < c;
-    return (v5 != 0 ? v1 : 0) | (v5 == 0 ? c : 0);
+    int32_t v3 = v1 < c;
+    return (v3 != 0 ? v1 : 0) | (v3 == 0 ? c : 0);
 }
 
 == 0x201e8 labs_value

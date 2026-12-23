@@ -22,34 +22,26 @@ static inline int32_t vlk_int32_from_double_sat_nan_min(double x) {
 == 0x100101e0 average
 -- decompile
 /* vlk pseudo-C: average @ 0x100101e0 */
-double average(double *values, int n) {
+double average(const double *values, int n) {
     double v3;
     uint64_t v4;
 
     if (n <= 0) {
         return 0.0;
     }
-    uint32_t v1 = n;
-    uint64_t v2 = v1 & 0x7;
+    uint64_t v2 = n & 0x7;
     if ((uint32_t)n >= 8) {
-        double *v6 = values - 0x8;
+        const double *v5 = values - 0x8;
         v3 = 0.0;
-        uint64_t v9 = (((uint64_t)(v1 & 0x7ffffff8) - 0x8) >> 3) + 1;
+        uint64_t v6 = ((uint64_t)((int64_t)(n & 0x7ffffff8) - 0x8) >> 3) + 1;
         v4 = 0;
-        do {
-            double v10 = v6[8];
-            v6 += 0x8;
+        while (v6 != 0) {
+            double v7 = v5[8];
+            v5 += 0x8;
             v4 += 8;
-            v3 = v3 + v10;
-            v3 = v3 + v6[1];
-            v3 = v3 + v6[2];
-            v3 = v3 + v6[3];
-            v3 = v3 + v6[4];
-            v3 = v3 + v6[5];
-            v3 = v3 + v6[6];
-            v3 = v3 + v6[7];
-            --v9;
-        } while (v9 != 0);
+            v3 = v3 + v7 + v5[1] + v5[2] + v5[3] + v5[4] + v5[5] + v5[6] + v5[7];
+            --v6;
+        }
         if (v2 == 0) {
             return v3 / (uint64_t)(uint32_t)n;
         }
@@ -57,11 +49,11 @@ double average(double *values, int n) {
         v3 = 0.0;
         v4 = 0;
     }
-    double *v20 = values + (v4 - 0x1);
+    const double *v9 = values + (v4 - 0x1);
     do {
-        double v22 = v20[1];
-        ++v20;
-        v3 = v3 + v22;
+        double v11 = v9[1];
+        ++v9;
+        v3 = v3 + v11;
         --v2;
     } while (v2 != 0);
     return v3 / (uint64_t)(uint32_t)n;
@@ -70,8 +62,8 @@ double average(double *values, int n) {
 == 0x100102c0 lerp
 -- decompile
 /* vlk pseudo-C: lerp @ 0x100102c0 */
-double lerp(double a, double b, double t) {
-    return fmaf((float)b - (float)a, (float)t, (float)a);
+float lerp(float a, float b, float t) {
+    return fmaf(b - a, t, a);
 }
 
 == 0x100102e0 truncate_to_int
@@ -84,8 +76,8 @@ int truncate_to_int(double x) {
 == 0x10010300 widen
 -- decompile
 /* vlk pseudo-C: widen @ 0x10010300 */
-double widen(double x) {
-    return x + x;
+double widen(float x) {
+    return (double)x + (double)x;
 }
 
 == 0x10010320 compare_doubles

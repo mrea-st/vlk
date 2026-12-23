@@ -94,7 +94,7 @@ fn call_outputs_are_as_wide_as_the_registers_of_the_instruction_set() {
 
 #[test]
 fn constant_folding_wraps_like_the_hardware() {
-    let fold = |op, a: u64, b: u64| Expr::bin(op, Expr::number(a), Expr::number(b));
+    let fold = |op, a: u64, b: u64| Expr::op(op, 64, Expr::number(a), Expr::number(b));
     let min = i64::MIN as u64;
     assert_eq!(fold(BinOp::DivS, min, u64::MAX), Expr::number(min));
     assert_eq!(fold(BinOp::ModS, min, u64::MAX), Expr::number(0));

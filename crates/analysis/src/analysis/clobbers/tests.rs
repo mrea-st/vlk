@@ -993,3 +993,33 @@ fn go_code_that_reloads_the_goroutine_keeps_it() {
     let changed = clobbers(&blocks, Convention::GoAmd64, 4).unwrap();
     assert!(!changed.contains(14));
 }
+
+#[test]
+fn a_function_that_puts_another_goroutine_in_the_slot_changes_the_register() {
+    use vlk_arch::arch::x86::FS_BASE;
+    let slot = || Expr::bin(BinOp::Add, reg(FS_BASE), Expr::number((-8i64) as u64));
+    let changes = |convention, stmts| {
+        clobbers(&[block(0x1000, stmts)], convention, 4)
+            .unwrap()
+            .contains(14)
+    };
+    let set = vec![Stmt::store(slot(), reg(0), 8), ret()];
+    assert!(changes(Convention::GoAbi0, set));
+    let put_back = vec![
+        assign(3, Expr::load(slot(), 8)),
+        Stmt::store(slot(), reg(0), 8),
+        Stmt::store(slot(), reg(3), 8),
+        ret(),
+    ];
+    assert!(!changes(Convention::GoAbi0, put_back));
+    let scratch = vec![assign(14, Expr::number(0)), ret()];
+    assert!(!changes(Convention::GoAbi0, scratch));
+
+    let caller = [block(
+        0x1000,
+        vec![call(), assign(14, Expr::load(slot(), 8)), ret()],
+    )];
+    let callee = |_| Some(Some([14].into_iter().collect()));
+    let changed = clobbers_knowing(&caller, Convention::GoAmd64, 4, &callee).unwrap();
+    assert!(changed.contains(14));
+}

@@ -35,27 +35,17 @@
 0x1760 88 elapsed_microseconds symtab,unwind
 0x17b8 13 _fini symtab
 /* vlk prelude */
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 struct S1 { uint64_t f_0; uint64_t f_8; };
-struct tm {
-    __attribute__((aligned(8))) int tm_sec;
-    int tm_min;
-    int tm_hour;
-    int tm_mday;
-    int tm_mon;
-    int tm_year;
-    int tm_wday;
-    int tm_yday;
-    int tm_isdst;
-    uint8_t gap_0x24[0x4];
-    long tm_gmtoff;
-    const char *tm_zone;
-};
 
 extern char *program_invocation_name; /* address: 0x4020 */
 extern uint64_t __cxa_finalize_3ff8; /* address: 0x3ff8 */
@@ -65,36 +55,28 @@ extern uint8_t completed_0; /* address: 0x4048 */
 
 int (__fprintf_chk)(FILE *, int, const char *, ...);
 int (__libc_start_main)(int (*)(int, char **, char **), int, char **, void (*)(void), void (*)(void), void (*)(void), void *);
-int (execle)(const char *, const char *, ...);
-int (pthread_cond_init)(pthread_cond_t *, const pthread_condattr_t *);
-int (pthread_cond_wait)(pthread_cond_t *, pthread_mutex_t *);
-int (pthread_condattr_init)(pthread_condattr_t *);
-int block_all();
-int main(int, char **, char **);
-int report();
-int restart_on();
-int wait_readable();
-int32_t current_year();
-int32_t deregister_tm_clones();
-int32_t register_tm_clones();
-int32_t same_file();
-int64_t file_size();
-long (time)(long *);
-struct stat; int (fstat)(int, struct stat *);
-struct stat; int (stat)(const char *, struct stat *);
-struct timeval; int (gettimeofday)(struct timeval *, void *);
-struct tm; struct tm *(localtime_r)(const long *, struct tm *);
+int block_all(sigset_t *oldmask);
+int main(int argc, char **argv);
+int restart_on(int sig, int64_t a1);
+int wait_readable(int32_t a0, int64_t a1);
+int32_t current_year(void);
+int32_t same_file(int fd, const char *file);
+int64_t deregister_tm_clones(void);
+int64_t elapsed_microseconds(struct S1 *a0);
+int64_t file_size(const char *file);
+int64_t register_tm_clones(void);
 uint64_t __fdelt_chk();
 uint64_t __gmon_start__();
-uint64_t elapsed_microseconds();
 uint64_t vlk_entry_stack_pointer(void); /* target entry stack pointer */
 void (__cxa_finalize)(void *);
-void (__stack_chk_fail)(void);
+_Noreturn void (__stack_chk_fail)(void);
+void report(const char *a0);
 /* end vlk prelude */
 
 == 0x1000 _init
 -- decompile
 /* vlk pseudo-C: _init @ 0x1000 */
+/* ref: 0x3fe8 .got */
 int64_t _init(void) {
     int64_t v1 = __gmon_start___3fe8;
     if (v1 != 0) {
@@ -102,111 +84,155 @@ int64_t _init(void) {
     }
     return v1;
 }
+-- references
+0x3fe8 .got
 
 == 0x1130 __cxa_finalize
 -- decompile
+-- references
+0x3ff8 .got
 
 == 0x1140 localtime_r
 -- decompile
+-- references
+0x3f58 .got
 
 == 0x1150 sigaction
 -- decompile
+-- references
+0x3f60 .got
 
 == 0x1160 pthread_cond_wait
 -- decompile
+-- references
+0x3f68 .got
 
 == 0x1170 __stack_chk_fail
 -- decompile
+-- references
+0x3f70 .got
 
 == 0x1180 __fdelt_chk
 -- decompile
+-- references
+0x3f78 .got
 
 == 0x1190 gettimeofday
 -- decompile
+-- references
+0x3f80 .got
 
 == 0x11a0 stat
 -- decompile
+-- references
+0x3f88 .got
 
 == 0x11b0 sigfillset
 -- decompile
+-- references
+0x3f90 .got
 
 == 0x11c0 time
 -- decompile
+-- references
+0x3f98 .got
 
 == 0x11d0 select
 -- decompile
+-- references
+0x3fa0 .got
 
 == 0x11e0 pthread_cond_init
 -- decompile
+-- references
+0x3fa8 .got
 
 == 0x11f0 pthread_sigmask
 -- decompile
+-- references
+0x3fb0 .got
 
 == 0x1200 pthread_condattr_init
 -- decompile
+-- references
+0x3fb8 .got
 
 == 0x1210 execle
 -- decompile
+-- references
+0x3fc0 .got
 
 == 0x1220 __fprintf_chk
 -- decompile
+-- references
+0x3fc8 .got
 
 == 0x1230 fstat
 -- decompile
+-- references
+0x3fd0 .got
 
 == 0x1240 main
 -- decompile
 /* vlk pseudo-C: main @ 0x1240 */
+/* ref: 0x200c "start" */
 int main(int argc, char **argv) {
     _Alignas(16) uint8_t local_0[0x20]; /* [sp-38] */
 
-    gettimeofday((struct timeval *)(local_0), 0x0);
-    int64_t v3 = 0x200c;
+    gettimeofday((struct timeval *)(local_0), 0);
+    int64_t v3 = (uintptr_t)"start";
     if (argc > 1) {
         v3 = (uintptr_t)argv[1];
     }
-    report(v3);
-    uint32_t v5 = file_size(*argv);
-    uint32_t v8 = same_file(0, *argv);
-    uint32_t v11 = v8 + v5 + ((uint32_t)(restart_on(2, 1)));
-    v11 += ((uint32_t)(wait_readable(0, 0)));
-    v11 += ((uint32_t)(block_all(0)));
-    v11 += ((uint32_t)(current_year()));
-    return ((uint32_t)(elapsed_microseconds(local_0))) + v11;
+    report((const char *)v3);
+    uint32_t v4 = file_size(*argv);
+    uint32_t v6 = same_file(0, *argv);
+    uint32_t v9 = v6 + v4 + (uint32_t)restart_on(2, 1);
+    v9 += (uint32_t)wait_readable(0, 0);
+    v9 += (uint32_t)block_all(0);
+    v9 += (uint32_t)current_year();
+    return (uint32_t)elapsed_microseconds(local_0) + v9;
 }
+-- references
+0x200c "start"
 
 == 0x1300 _start
 -- decompile
 /* vlk pseudo-C: _start @ 0x1300 */
-int32_t _start(int64_t a0, int64_t a1, void (*a2)(void)) {
+/* ref: 0x3fd8 .got */
+void _start(int64_t a0, int64_t a1, void (*a2)(void)) {
     uint64_t rsp = vlk_entry_stack_pointer();
-    uint64_t v1;
-    int64_t local_0; /* [sp-8] */
-    int64_t *local_1; /* [sp-10] */
+    uint64_t v2; /* rax on entry */
+    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; } local_0; /* [sp-8] */
 
-    int64_t v2 = *(uint64_t *)rsp;
-    local_0 = v1;
-    local_1 = &local_0;
-    /* unresolved call signature */ ((int (*)())__libc_start_main)((int (*)(int, char **, char **))main, v2, (char **)(rsp + 8), 0x0, 0x0, a2);
+    int64_t v1 = *(uint64_t *)rsp;
+    local_0.f_0 = v2;
+    __libc_start_main((int (*)(int, char **, char **))main, v1, (char **)(rsp + 8), 0, 0, a2, &local_0.f_0);
+    __builtin_trap();
 }
+-- references
+0x3fd8 .got
 
 == 0x1330 deregister_tm_clones
 -- decompile
 /* vlk pseudo-C: deregister_tm_clones @ 0x1330 */
-int32_t deregister_tm_clones(void) {
+int64_t deregister_tm_clones(void) {
     return 16400;
 }
 
 == 0x1360 register_tm_clones
 -- decompile
 /* vlk pseudo-C: register_tm_clones @ 0x1360 */
-int32_t register_tm_clones(void) {
+int64_t register_tm_clones(void) {
     return 0;
 }
 
 == 0x13a0 __do_global_dtors_aux
 -- decompile
 /* vlk pseudo-C: __do_global_dtors_aux @ 0x13a0 */
+/* ref: 0x3ff8 .got */
+/* ref: 0x4008 .data */
+/* ref: 0x4048 .bss */
 void __do_global_dtors_aux(void) {
     if (completed_0 != 0) {
         return;
@@ -217,11 +243,15 @@ void __do_global_dtors_aux(void) {
     deregister_tm_clones();
     completed_0 = 1;
 }
+-- references
+0x3ff8 .got
+0x4008 .data
+0x4048 .bss
 
 == 0x13e0 frame_dummy
 -- decompile
 /* vlk pseudo-C: frame_dummy @ 0x13e0 */
-int32_t frame_dummy(void) {
+int64_t frame_dummy(void) {
     return register_tm_clones();
 }
 
@@ -244,11 +274,12 @@ int32_t same_file(int fd, const char *file) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x80]; } local_0; /* [sp-138] */
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x90]; } local_1; /* [sp-a8] */
 
-    if (fstat(fd, (struct stat *)(&local_0.f_0)) == 0) {
-        int32_t v6 = stat(file, (struct stat *)(&local_1.f_0));
-        if (v6 == 0 && local_0.f_0 == local_1.f_0) {
-            return local_0.f_8 == local_1.f_8;
-        }
+    if (fstat(fd, (struct stat *)(&local_0.f_0)) != 0) {
+        return 0;
+    }
+    int32_t v7 = stat(file, (struct stat *)(&local_1.f_0));
+    if (v7 == 0 && local_0.f_0 == local_1.f_0) {
+        return local_0.f_8 == local_1.f_8;
     }
     return 0;
 }
@@ -260,38 +291,35 @@ int restart_on(int sig, int64_t a1) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; uint8_t gap_8[0x80]; uint32_t f_88; uint8_t gap_8c[0x1c]; } local_0; /* [sp-a8] */
 
     uint64_t v2 = 18;
-    uint64_t *v4 = (uint64_t *)((uint8_t *)&local_0 + 0x8);
+    uint64_t *v3 = (uint64_t *)((uint8_t *)&local_0 + 0x8);
     local_0.f_0 = a1;
-    void *v5 = (uint8_t *)&local_0;
-    do {
-        *v4 = 0;
-        ++v4;
+    while (v2 != 0) {
+        *v3 = 0;
+        ++v3;
         --v2;
-    } while (v2 != 0);
+    }
     local_0.f_88 = 0x10000000;
-    return sigaction(sig, (const struct sigaction *)((uint8_t *)&local_0), 0x0);
+    return sigaction(sig, (const struct sigaction *)((uint8_t *)&local_0), 0);
 }
 
 == 0x1550 wait_readable
 -- decompile
 /* vlk pseudo-C: wait_readable @ 0x1550 */
 int wait_readable(int32_t a0, int64_t a1) {
-    _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0xa8]; } local_0; /* [sp-b8] */
+    _Alignas(16) uint8_t local_0[0xb8]; /* [sp-b8] */
 
     uint64_t v1 = 16;
-    int32_t v2 = a0;
-    local_0.f_0 = a1;
-    local_0.f_8 = 0;
-    uint64_t *v4 = (uint64_t *)((uint8_t *)&local_0 + 0x10);
-    do {
-        *v4 = 0;
-        ++v4;
+    *(uint64_t *)(local_0) = a1;
+    *(uint64_t *)(local_0 + 0x8) = 0;
+    uint64_t *v3 = (uint64_t *)(local_0 + 0x10);
+    while (v1 != 0) {
+        *v3 = 0;
+        ++v3;
         --v1;
-    } while (v1 != 0);
-    int64_t v5 = /* unknown call arguments */ __fdelt_chk((int64_t)v2, a1);
-    uint64_t *t1 = (uint64_t *)((uintptr_t)((uint8_t *)&local_0 + 0x10) + (int64_t)((uint64_t)v5 * 0x8));
-    *t1 |= 0x1ULL << (v2 & 0x3f);
-    return select((uint32_t)v2 + 1, (fd_set *)((uint8_t *)&local_0 + 0x10), 0x0, 0x0, (struct timeval *)((uint8_t *)&local_0));
+    }
+    int64_t v4 = /* unknown call arguments */ __fdelt_chk((int64_t)a0, a1);
+    *(uint64_t *)((uintptr_t)(local_0 + 0x10) + (int64_t)((uint64_t)v4 * 0x8)) |= 0x1ULL << (a0 & 0x3f);
+    return select((uint32_t)a0 + 1, (fd_set *)(local_0 + 0x10), 0, 0, (struct timeval *)(local_0));
 }
 
 == 0x15e0 block_all
@@ -326,11 +354,15 @@ int run_clean(const char *path, int64_t a1) {
 -- decompile
 /* vlk pseudo-C: report @ 0x16d0 */
 /* ref: 0x2004 "%s: %s\n" */
-int report(const char *a0) {
-    return __fprintf_chk(stderr, 2, "%s: %s\n", program_invocation_name, a0);
+/* ref: 0x4020 .bss */
+/* ref: 0x4040 .bss */
+void report(const char *a0) {
+    __fprintf_chk(stderr, 2, "%s: %s\n", program_invocation_name, a0);
 }
 -- references
 0x2004 "%s: %s\n"
+0x4020 .bss
+0x4040 .bss
 
 == 0x1700 current_year
 -- decompile
@@ -339,7 +371,7 @@ int32_t current_year(void) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; } local_0; /* [sp-50] */
     _Alignas(16) struct __attribute__((packed)) { uint8_t gap_0[0x14]; uint32_t f_14; uint8_t gap_18[0x30]; } local_1; /* [sp-48] */
 
-    local_0.f_0 = time(0x0);
+    local_0.f_0 = time(0);
     localtime_r((const long *)(&local_0.f_0), (struct tm *)(local_1.gap_0));
     return local_1.f_14 + 1900;
 }
@@ -350,7 +382,7 @@ int32_t current_year(void) {
 int64_t elapsed_microseconds(struct S1 *a0) {
     _Alignas(16) struct __attribute__((packed)) { int64_t f_0; int64_t f_8; uint8_t gap_10[0x10]; } local_0; /* [sp-28] */
 
-    gettimeofday((struct timeval *)(&local_0.f_0), 0x0);
+    gettimeofday((struct timeval *)(&local_0.f_0), 0);
     return (local_0.f_0 - a0->f_0) * 1000000 + local_0.f_8 - a0->f_8;
 }
 

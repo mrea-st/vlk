@@ -5,40 +5,38 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct cell;
-struct item;
-struct S1 { uint8_t gap_0x0[0x8]; int32_t f_8; int16_t f_c; };
-struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
+struct cell { int x; int y; int z; };
+struct item { long key; int count; short kind; uint8_t gap_0xe[0x2]; };
 /* end vlk prelude */
 
 == 0x20210 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x20210 */
 int item_weight(struct item *items, int i) {
-    struct S1 *v1 = (struct S1 *)((uint8_t *)items + ((uint64_t)i << 4));
-    return (uint32_t)v1->f_8 * v1->f_c;
+    struct item *v1 = items + i;
+    return (uint32_t)v1->count * v1->kind;
 }
 
 == 0x20228 cell_set
 -- decompile
 /* vlk pseudo-C: cell_set @ 0x20228 */
 void cell_set(struct cell *cells, long i, int v) {
-    struct S2 *v1 = (struct S2 *)((uint8_t *)cells + (int64_t)((uint64_t)i * 12));
-    v1->f_8 = (uint32_t)v + 1;
-    v1->f_0 = v;
+    struct cell *v1 = cells + i;
+    v1->z = (uint32_t)v + 1;
+    v1->x = v;
 }
 
 == 0x20248 item_last_key
 -- decompile
 /* vlk pseudo-C: item_last_key @ 0x20248 */
 long item_last_key(struct item *items, int n) {
+    int64_t v3 = 0;
     if (n <= 0) {
         return 0;
     }
-    int64_t v3 = 0;
-    for (int64_t i = 0; i < n; i++) {
-        if (*(int32_t *)((uint8_t *)items + ((uint64_t)i << 4) + 0x8) > 0) {
-            v3 = *(uint64_t *)((uint8_t *)items + ((uint64_t)i << 4));
+    for (uint64_t i = 0; i != n; i++) {
+        if (items[i].count > 0) {
+            v3 = items[i].key;
         }
     }
     return v3;

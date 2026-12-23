@@ -129,7 +129,7 @@ int64_t lmod10x(int64_t a0) {
 == 0x1000003e7 umod10x
 -- decompile
 /* vlk pseudo-C: umod10x @ 0x1000003e7 */
-uint64_t umod10x(uint64_t a0) {
+uint32_t umod10x(uint64_t a0) {
     return a0 % 10;
 }
 

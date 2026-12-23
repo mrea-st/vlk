@@ -285,7 +285,12 @@ fn expression_is_sound(op: BinOp) {
     let (a, b) = (any_fact().truncate(bits), any_fact().truncate(bits));
     let (x, y) = (member(a), member(b));
     let width = bits as u8;
-    let expr = Expr::bin(op, Expr::reg(0, width), Expr::reg(1, width));
+    let expr = Expr::op(
+        op,
+        if op.reads_sign() { width } else { 64 },
+        Expr::reg(0, width),
+        Expr::reg(1, width),
+    );
     let facts = |index: u16, _: u32| Some(if index == 0 { a } else { b });
     // What `evaluate` computes for this expression: the reads are already
     // within their width, so it is `scalar` at the operand width.

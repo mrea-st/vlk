@@ -3,7 +3,7 @@
 /* vlk prelude */
 #include <stdint.h>
 
-extern uint32_t g; /* address: 0x20231c */
+extern volatile int g; /* address: 0x20231c */
 /* end vlk prelude */
 
 == 0x2011e0 d7
@@ -11,76 +11,57 @@ extern uint32_t g; /* address: 0x20231c */
 /* vlk pseudo-C: d7 @ 0x2011e0 */
 /* ref: 0x20231c .bss */
 int d7(int x) {
-    if ((uint32_t)x > 9) {
-        g = 0xffffffff;
-        return g;
-    }
-    switch (x) {
+    switch (x & 0xffffffff) {
     case 0:
         g = g;
-        return g;
+        break;
     case 1:
         g = g;
-        g += 1;
-        return g;
-    case 2:;
-        uint32_t i = 0;
-        do {
+        g += 1U;
+        break;
+    case 2:
+        for (uint32_t i = 0; i != 3; i++) {
             g += i;
-            ++i;
-        } while (i != 3);
-        return g;
-    case 3:;
-        uint32_t i_2 = 0;
-        do {
+        }
+        break;
+    case 3:
+        for (uint32_t i_2 = 0; i_2 != 4; i_2++) {
             g += i_2;
-            ++i_2;
-        } while (i_2 != 4);
-        return g;
-    case 4:;
-        uint32_t i_3 = 0;
-        do {
+        }
+        break;
+    case 4:
+        for (uint32_t i_3 = 0; i_3 != 5; i_3++) {
             g += i_3;
-            ++i_3;
-        } while (i_3 != 5);
-        return g;
-    case 5:;
-        uint32_t i_4 = 0;
-        do {
+        }
+        break;
+    case 5:
+        for (uint32_t i_4 = 0; i_4 != 6; i_4++) {
             g += i_4;
-            ++i_4;
-        } while (i_4 != 6);
-        return g;
-    case 6:;
-        uint32_t i_5 = 0;
-        do {
+        }
+        break;
+    case 6:
+        for (uint32_t i_5 = 0; i_5 != 7; i_5++) {
             g += i_5;
-            ++i_5;
-        } while (i_5 != 7);
-        return g;
-    case 7:;
-        uint32_t i_6 = 0;
-        do {
+        }
+        break;
+    case 7:
+        for (uint32_t i_6 = 0; i_6 != 8; i_6++) {
             g += i_6;
-            ++i_6;
-        } while (i_6 != 8);
-        return g;
-    case 8:;
-        uint32_t i_7 = 0;
-        do {
+        }
+        break;
+    case 8:
+        for (uint32_t i_7 = 0; i_7 != 9; i_7++) {
             g += i_7;
-            ++i_7;
-        } while (i_7 != 9);
-        return g;
-    case 9:;
-        uint32_t i_8 = 0;
-        do {
+        }
+        break;
+    case 9:
+        for (uint32_t i_8 = 0; i_8 != 10; i_8++) {
             g += i_8;
-            ++i_8;
-        } while (i_8 != 10);
-        return g;
+        }
+        break;
     default:
-        __builtin_unreachable();
+        g = 0xffffffff;
+        break;
     }
     return g;
 }

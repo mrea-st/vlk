@@ -38,30 +38,28 @@ long long mixed_sign(int a, unsigned int b) {
 -- decompile
 /* vlk pseudo-C: in_range @ 0x100102f0 */
 _Bool in_range(int x, int lo, int hi) {
-    int32_t v6 = 0;
+    int32_t v4 = 0;
     if (x >= lo) {
-        v6 = (uint64_t)((x > hi) ^ 0x1) << 31;
+        v4 = (uint64_t)((x > hi) ^ 0x1) << 31;
     }
-    return v6 != 0;
+    return (uint32_t)v4 != 0;
 }
 
 == 0x10010370 rotate_left
 -- decompile
 /* vlk pseudo-C: rotate_left @ 0x10010370 */
 unsigned int rotate_left(unsigned int x, unsigned int k) {
-    uint8_t v3 = k;
-    return x << (v3 & 0x1f) | x >> (32 - v3 & 0x1f);
+    return x << (k & 0x1f) | x >> (32 - k & 0x1f);
 }
 
 == 0x100103c0 popcount
 -- decompile
 /* vlk pseudo-C: popcount @ 0x100103c0 */
 int popcount(unsigned int x) {
-    int32_t v1 = x;
     int32_t result = 0;
-    while (v1 != 0) {
-        v1 &= (uint32_t)v1 - 1;
-        result = (uint32_t)result + 1;
+    while ((int32_t)x != 0) {
+        x &= x - 1;
+        result += 1U;
     }
     return result;
 }
@@ -77,17 +75,17 @@ unsigned int byte_swap(unsigned int x) {
 -- decompile
 /* vlk pseudo-C: min3 @ 0x10010480 */
 int min3(int a, int b, int c) {
-    int32_t v2;
+    int32_t result;
 
     if (a >= b) {
-        v2 = b;
+        result = b;
     } else {
-        v2 = a;
+        result = a;
     }
-    if (v2 >= c) {
-        return c;
+    if (result >= c) {
+        result = c;
     }
-    return v2;
+    return result;
 }
 
 == 0x10010500 labs_value

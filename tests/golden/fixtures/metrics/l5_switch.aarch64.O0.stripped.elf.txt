@@ -22,22 +22,22 @@
 
 extern uint32_t g_2205e8; /* address: 0x2205e8 */
 
-void sub_210418();
-void sub_21042c();
-void sub_210444();
-void sub_210458();
-void sub_21046c();
-void sub_210480();
-void sub_210498();
-void sub_2104ac();
-void sub_2104c0();
-void sub_2104d4();
-void sub_2104ec();
-void sub_210500();
-void sub_210518();
-void sub_21052c();
-void sub_210544();
-void sub_210558();
+void sub_210418(void);
+void sub_21042c(void);
+void sub_210444(void);
+void sub_210458(void);
+void sub_21046c(void);
+void sub_210480(void);
+void sub_210498(void);
+void sub_2104ac(void);
+void sub_2104c0(void);
+void sub_2104d4(void);
+void sub_2104ec(void);
+void sub_210500(void);
+void sub_210518(void);
+void sub_21052c(void);
+void sub_210544(void);
+void sub_210558(void);
 /* end vlk prelude */
 
 == 0x210334 -
@@ -45,62 +45,59 @@ void sub_210558();
 /* vlk pseudo-C: sub_210334 @ 0x210334 */
 /* ref: 0x2205e8 .bss */
 int32_t sub_210334(int32_t a0) {
-    uint32_t v1 = (uint32_t)a0 - 10;
-    if (v1 <= 15) {
-        switch (v1 + 10) {
-        case 10:
-            sub_210418();
-            return g_2205e8;
-        case 11:
-            sub_21042c();
-            return g_2205e8;
-        case 12:
-            sub_210444();
-            return g_2205e8;
-        case 13:
-            sub_210458();
-            return g_2205e8;
-        case 14:
-            sub_21046c();
-            return g_2205e8;
-        case 15:
-            sub_210480();
-            return g_2205e8;
-        case 16:
-            sub_210498();
-            return g_2205e8;
-        case 17:
-            sub_2104ac();
-            return g_2205e8;
-        case 18:
-            sub_2104c0();
-            return g_2205e8;
-        case 19:
-            sub_2104d4();
-            return g_2205e8;
-        case 20:
-            sub_2104ec();
-            return g_2205e8;
-        case 21:
-            sub_210500();
-            return g_2205e8;
-        case 22:
-            sub_210518();
-            return g_2205e8;
-        case 23:
-            sub_21052c();
-            return g_2205e8;
-        case 24:
-            sub_210544();
-            return g_2205e8;
-        case 25:
-            sub_210558();
-            return g_2205e8;
-        default:
-            break;
-        }
+    switch (a0) {
+    case 10:
+        sub_210418();
+        break;
+    case 11:
+        sub_21042c();
+        break;
+    case 12:
+        sub_210444();
+        break;
+    case 13:
+        sub_210458();
+        break;
+    case 14:
+        sub_21046c();
+        break;
+    case 15:
+        sub_210480();
+        break;
+    case 16:
+        sub_210498();
+        break;
+    case 17:
+        sub_2104ac();
+        break;
+    case 18:
+        sub_2104c0();
+        break;
+    case 19:
+        sub_2104d4();
+        break;
+    case 20:
+        sub_2104ec();
+        break;
+    case 21:
+        sub_210500();
+        break;
+    case 22:
+        sub_210518();
+        break;
+    case 23:
+        sub_21052c();
+        break;
+    case 24:
+        sub_210544();
+        break;
+    case 25:
+        sub_210558();
+        break;
+    default:
+        g_2205e8 = 0;
+        break;
     }
-    g_2205e8 = 0;
     return g_2205e8;
 }
 -- references
@@ -121,7 +118,7 @@ void sub_210418(void) {
 /* vlk pseudo-C: sub_21042c @ 0x21042c */
 /* ref: 0x2205e8 .bss */
 void sub_21042c(void) {
-    g_2205e8 ^= 18;
+    g_2205e8 ^= 0x12;
 }
 -- references
 0x2205e8 .bss
@@ -141,7 +138,7 @@ void sub_210444(void) {
 /* vlk pseudo-C: sub_210458 @ 0x210458 */
 /* ref: 0x2205e8 .bss */
 void sub_210458(void) {
-    g_2205e8 |= 32;
+    g_2205e8 |= 0x20;
 }
 -- references
 0x2205e8 .bss
@@ -161,7 +158,7 @@ void sub_21046c(void) {
 /* vlk pseudo-C: sub_210480 @ 0x210480 */
 /* ref: 0x2205e8 .bss */
 void sub_210480(void) {
-    g_2205e8 ^= 46;
+    g_2205e8 ^= 0x2e;
 }
 -- references
 0x2205e8 .bss
@@ -181,7 +178,7 @@ void sub_210498(void) {
 /* vlk pseudo-C: sub_2104ac @ 0x2104ac */
 /* ref: 0x2205e8 .bss */
 void sub_2104ac(void) {
-    g_2205e8 |= 60;
+    g_2205e8 |= 0x3c;
 }
 -- references
 0x2205e8 .bss
@@ -201,7 +198,7 @@ void sub_2104c0(void) {
 /* vlk pseudo-C: sub_2104d4 @ 0x2104d4 */
 /* ref: 0x2205e8 .bss */
 void sub_2104d4(void) {
-    g_2205e8 ^= 74;
+    g_2205e8 ^= 0x4a;
 }
 -- references
 0x2205e8 .bss
@@ -221,7 +218,7 @@ void sub_2104ec(void) {
 /* vlk pseudo-C: sub_210500 @ 0x210500 */
 /* ref: 0x2205e8 .bss */
 void sub_210500(void) {
-    g_2205e8 |= 88;
+    g_2205e8 |= 0x58;
 }
 -- references
 0x2205e8 .bss
@@ -241,7 +238,7 @@ void sub_210518(void) {
 /* vlk pseudo-C: sub_21052c @ 0x21052c */
 /* ref: 0x2205e8 .bss */
 void sub_21052c(void) {
-    g_2205e8 ^= 102;
+    g_2205e8 ^= 0x66;
 }
 -- references
 0x2205e8 .bss
@@ -261,7 +258,7 @@ void sub_210544(void) {
 /* vlk pseudo-C: sub_210558 @ 0x210558 */
 /* ref: 0x2205e8 .bss */
 void sub_210558(void) {
-    g_2205e8 |= 116;
+    g_2205e8 |= 0x74;
 }
 -- references
 0x2205e8 .bss
@@ -270,13 +267,13 @@ void sub_210558(void) {
 -- decompile
 /* vlk pseudo-C: sub_210570 @ 0x210570 */
 int32_t sub_210570(int32_t a0) {
-    if ((uint32_t)a0 - 1 == 0) {
+    if (a0 == 1) {
         return 100;
     }
-    if ((uint32_t)a0 - 50 == 0) {
+    if (a0 == 50) {
         return 7;
     }
-    if ((uint32_t)a0 - 300 == 0) {
+    if (a0 == 300) {
         return 300;
     }
     return -1;

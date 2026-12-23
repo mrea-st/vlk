@@ -5,18 +5,17 @@
 /* vlk prelude */
 #include <stdint.h>
 
-struct S1 { uint8_t gap_0x0[0x8]; uint32_t f_8; int16_t f_c; uint8_t gap_0xe[0x2]; };
+struct S1 { uint8_t gap_0x0[0x8]; int32_t f_8; int16_t f_c; uint8_t gap_0xe[0x2]; };
 struct S2 { uint32_t f_0; uint8_t gap_0x4[0x4]; uint32_t f_8; };
-struct S3 { uint64_t f_0; uint32_t f_8; uint8_t gap_0xc[0x4]; };
+struct S3 { uint64_t f_0; int32_t f_8; uint8_t gap_0xc[0x4]; };
 /* end vlk prelude */
 
 == 0x100101c0 item_weight
 -- decompile
 /* vlk pseudo-C: item_weight @ 0x100101c0 */
-int32_t item_weight(struct S1 *a0, uint64_t a1) {
+int32_t item_weight(struct S1 *a0, int64_t a1) {
     struct S1 *v1 = a0 + a1;
-    int32_t v2 = v1->f_c;
-    return (uint32_t)(int32_t)v1->f_8 * v2;
+    return (uint32_t)v1->f_8 * v1->f_c;
 }
 
 == 0x100101f0 cell_set
@@ -36,57 +35,56 @@ int64_t item_last_key(struct S3 *a0, int32_t a1) {
     if (a1 <= 0) {
         return 0;
     }
-    uint32_t v2 = a1;
     uint64_t v3 = 0;
     int64_t v4 = 0;
-    uint64_t v5 = v2 & 0x7;
+    uint64_t v5 = a1 & 0x7;
     if ((uint32_t)a1 >= 8) {
         struct S3 *v7 = a0 - 0x8;
         struct S3 *v8 = a0 - 0x8;
-        uint64_t v11 = (((uint64_t)(v2 & 0x7ffffff8) - 0x8) >> 3) + 1;
+        uint64_t v9 = ((uint64_t)((int64_t)(a1 & 0x7ffffff8) - 0x8) >> 3) + 1;
         v4 = 0;
-        do {
-            int32_t v12 = v7[8].f_8;
+        while (v9 != 0) {
+            int32_t v10 = v7[8].f_8;
             v7 += 0x8;
-            struct S3 *v13 = v8 + 0x8;
-            if (v12 >= 1) {
+            struct S3 *v11 = v8 + 0x8;
+            if (v10 >= 1) {
                 v4 = v8[8].f_0;
             }
-            if ((int32_t)v7[1].f_8 >= 1) {
+            if (v7[1].f_8 >= 1) {
                 v4 = v8[9].f_0;
             }
-            if ((int32_t)v7[2].f_8 >= 1) {
+            if (v7[2].f_8 >= 1) {
                 v4 = v8[10].f_0;
             }
-            if ((int32_t)v7[3].f_8 >= 1) {
+            if (v7[3].f_8 >= 1) {
                 v4 = v8[11].f_0;
             }
-            if ((int32_t)v7[4].f_8 >= 1) {
+            if (v7[4].f_8 >= 1) {
                 v4 = v8[12].f_0;
             }
-            if ((int32_t)v7[5].f_8 >= 1) {
+            if (v7[5].f_8 >= 1) {
                 v4 = v8[13].f_0;
             }
-            if ((int32_t)v7[6].f_8 >= 1) {
+            if (v7[6].f_8 >= 1) {
                 v4 = v8[14].f_0;
             }
-            if ((int32_t)v7[7].f_8 >= 1) {
+            if (v7[7].f_8 >= 1) {
                 v4 = v8[15].f_0;
             }
             v3 += 8;
-            v8 = v13;
-            --v11;
-        } while (v11 != 0);
+            v8 = v11;
+            --v9;
+        }
         if (v5 == 0) {
             return v4;
         }
     }
-    struct S3 *v16 = a0 + (v3 - 0x1);
+    struct S3 *v13 = a0 + (v3 - 0x1);
     do {
-        int32_t v17 = v16[1].f_8;
-        ++v16;
-        if (v17 >= 1) {
-            v4 = v16->f_0;
+        int32_t v14 = v13[1].f_8;
+        ++v13;
+        if (v14 >= 1) {
+            v4 = v13->f_0;
         }
         --v5;
     } while (v5 != 0);

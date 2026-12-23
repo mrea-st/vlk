@@ -4,16 +4,16 @@
 0x180001070 108 - unwind,prologue
 0x1800010e0 51 - unwind,prologue
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
+struct S1_e20 { uint16_t f_0; uint8_t gap_0x2[0x2]; };
 struct S1 {
-    struct S2 *f_0;
+    void *f_0;
     uint8_t *f_8;
     uint32_t f_10;
     uint32_t f_14;
     union { uint64_t as_u64; uint32_t as_u32[2]; } f_18;
-    uint8_t gap_0x20[0x40];
+    struct S1_e20 f_20[16];
     union { uint32_t as_u32; uint16_t as_u16; } f_60;
     uint32_t f_64;
     int32_t f_68;
@@ -35,42 +35,43 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
     return out;
 }
 #endif
-int32_t sub_180001010();
-int32_t sub_180001070();
-void sub_180001000();
+int32_t sub_180001010(struct S1 *a0, int32_t a1);
+int32_t sub_180001070(struct S1 *a0, int64_t a1);
+void sub_180001000(struct S1 *a0, int32_t a1);
 /* end vlk prelude */
 
 == 0x180001000 -
 -- decompile
 /* vlk pseudo-C: sub_180001000 @ 0x180001000 */
 void sub_180001000(struct S1 *a0, int32_t a1) {
-    uint16_t *t1 = (uint16_t *)((uint8_t *)a0 + (a1 & 0xf) * 0x4 + 0x20);
-    *t1 += 1;
-    a0->f_10 += 1;
+    uint8_t v1 = a1 & 0xf;
+    ++a0->f_20[v1].f_0;
+    ++a0->f_10;
 }
 
 == 0x180001010 -
 -- decompile
 /* vlk pseudo-C: sub_180001010 @ 0x180001010 */
 int32_t sub_180001010(struct S1 *a0, int32_t a1) {
+    uint32_t v5;
+
     if (a0->f_18.as_u32[0] > 3) {
         return 0;
     }
-    while (true) {
+    do {
         struct S2 *v1 = a0->f_0;
-        if (v1->f_8 == 0) break;
+        if (v1->f_8 == 0) {
+            return a1;
+        }
         uint8_t *v2 = v1->f_0;
         v1->f_0 = v2 + 0x1;
         a0->f_8[a0->f_18.as_u32[0] + a0->f_18.as_u32[1]] = *v2;
-        uint32_t *t1 = (uint32_t *)((uint8_t *)a0->f_0 + 0x8);
-        *t1 -= 1;
-        uint32_t v3 = a0->f_18.as_u32[0] + 1;
-        a0->f_18.as_u32[0] = v3;
-        if (v3 >= 4) {
-            return 0;
-        }
-    }
-    return a1;
+        uint32_t *v4 = a0->f_0;
+        --v4[2];
+        v5 = a0->f_18.as_u32[0] + 1;
+        a0->f_18.as_u32[0] = v5;
+    } while (v5 < 4);
+    return 0;
 }
 
 == 0x180001070 -
@@ -81,13 +82,12 @@ int32_t sub_180001070(struct S1 *a0, int64_t a1) {
     if (v2 != 0 || a0->f_18.as_u32[0] == 0) {
         return -1;
     }
-    uint8_t v5 = a0->f_8[a0->f_18.as_u32[1]];
-    sub_180001000(a0, v5);
-    uint64_t v7 = vlk_add_lanes32(a0->f_18.as_u64, 0x1ffffffff);
-    a0->f_18.as_u64 = v7;
+    sub_180001000(a0, a0->f_8[a0->f_18.as_u32[1]]);
+    uint64_t v5 = vlk_add_lanes32(a0->f_18.as_u64, 0x1ffffffff);
+    a0->f_18.as_u64 = v5;
     a0->f_60.as_u16 = (a0->f_14 & 0x1) + a0->f_60.as_u32 * 2;
     if (a0->f_68 < 0) {
-        a0->f_68 = v7 >> 32;
+        a0->f_68 = v5 >> 32;
     }
     return a0->f_64;
 }
@@ -97,10 +97,10 @@ int32_t sub_180001070(struct S1 *a0, int64_t a1) {
 /* vlk pseudo-C: sub_1800010e0 @ 0x1800010e0 */
 int32_t sub_1800010e0(struct S3 *a0, int64_t a1) {
     struct S1 *v1 = a0->f_10;
-    if (v1 != 0 && v1->f_0 == a0) {
-        int32_t v2 = sub_180001070(v1, a1);
-        a0->f_18 += v1->f_10;
-        return v2;
+    if (v1 == 0 || v1->f_0 != a0) {
+        return -2;
     }
-    return -2;
+    int32_t v2 = sub_180001070(v1, a1);
+    a0->f_18 += v1->f_10;
+    return v2;
 }

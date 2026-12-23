@@ -1,6 +1,5 @@
 use super::*;
 use vlk_ir::ir::{BinOp, Cond, LaneOp, RegRef};
-use vlk_smt::smt::raw_bin;
 use vlk_types::types::Convention;
 
 const SP: u16 = 4;
@@ -14,7 +13,7 @@ fn assign(index: u16, value: Expr) -> Stmt {
 }
 
 fn frame(offset: u64) -> Expr {
-    raw_bin(BinOp::Add, r(SP), Expr::number(offset))
+    Expr::unfolded(BinOp::Add, r(SP), Expr::number(offset))
 }
 
 fn store(addr: Expr, value: Expr) -> Stmt {
@@ -79,7 +78,7 @@ fn frame_addresses_used_only_as_addresses_keep_the_frame_private() {
 #[test]
 fn a_frame_address_handed_on_escapes() {
     let select = Expr::choice(Cond::Eq, r(2), Expr::number(0), frame(8), Expr::number(0));
-    let masked = raw_bin(BinOp::And, frame(8), Expr::number(0xffff_ffff));
+    let masked = Expr::unfolded(BinOp::And, frame(8), Expr::number(0xffff_ffff));
     for blocks in [
         one(vec![assign(1, frame(8)), store(r(2), r(1)), ret()]),
         one(vec![assign(1, select), store(r(2), r(1)), ret()]),
@@ -121,7 +120,7 @@ fn a_frame_address_on_one_way_into_a_block_escapes_there() {
 fn scratch_a_call_passes_by_is_found_from_the_convention() {
     // SysV's al holds a value the block computes with before the call.
     let blocks = one(vec![
-        assign(0, raw_bin(BinOp::Add, r(7), Expr::number(1))),
+        assign(0, Expr::unfolded(BinOp::Add, r(7), Expr::number(1))),
         store(frame(8), r(0)),
         call(None),
         ret(),

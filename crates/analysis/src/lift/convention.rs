@@ -74,12 +74,12 @@ pub fn language_convention(image: &Image, addr: u64) -> vlk_types::types::Conven
 pub fn pointer_convention(image: &Image, addr: u64) -> vlk_types::types::Convention {
     const ROUND_STACK: [u8; 4] = [0x48, 0x83, 0xe4, 0xf0]; // and rsp, -16
     let go = image.go_code(addr);
+    let code = || {
+        let function = image.functions.get(&addr)?;
+        image.read_vaddr(addr, function.size?)
+    };
     let rounds = || {
-        let bytes = image
-            .functions
-            .get(&addr)
-            .and_then(|function| image.read_vaddr(addr, function.size?))
-            .filter(|bytes| bytes.windows(4).any(|window| window == ROUND_STACK));
+        let bytes = code().filter(|bytes| bytes.windows(4).any(|window| window == ROUND_STACK));
         bytes.is_some_and(|bytes| {
             iced_x86::Decoder::with_ip(64, bytes, addr, iced_x86::DecoderOptions::NONE)
                 .into_iter()
@@ -89,8 +89,28 @@ pub fn pointer_convention(image: &Image, addr: u64) -> vlk_types::types::Convent
                 })
         })
     };
-    let go = go && !(image.isa == Isa::X86_64 && rounds());
+    let go = go
+        && !match image.isa {
+            Isa::X86_64 => rounds(),
+            Isa::AArch64 => code().is_some_and(rounds_stack_arm64),
+            _ => false,
+        };
     vlk_types::types::Convention::of(image.isa, image.format, go)
+}
+
+/// Whether `code` moves a value rounded down to 16 bytes to the stack pointer.
+fn rounds_stack_arm64(code: &[u8]) -> bool {
+    let words: Vec<u32> = code
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect();
+    let rounded = |word: u32| (word & 0xffff_fc00 == 0x927c_ec00).then_some(word & 31); // and xd, xn, -16
+    words.iter().any(|word| rounded(*word) == Some(31))
+        || words.windows(2).any(|pair| {
+            rounded(pair[0]).is_some_and(|register| pair[1] == 0x9100_001f | register << 5) // mov sp, xd
+        })
 }
 
 pub fn callee_cleanup(program: &Program, addr: u64) -> Option<u16> {

@@ -4,9 +4,9 @@
 0x201bc 36 bump symtab,dwarf,unwind
 0x201e0 20 banner_first symtab,dwarf,unwind
 /* vlk prelude */
-#include <stdbool.h>
 #include <stdint.h>
 
+struct point { int x; int y; };
 struct vlk_vector { union { uint64_t u64; int64_t s64; uint32_t u32; int32_t s32; uint16_t u16; int16_t s16; uint8_t u8; int8_t s8; float f32; double f64; } low, high; };
 
 extern int g_counter; /* address: 0x301f8 */
@@ -31,7 +31,6 @@ static inline uint64_t vlk_add_lanes32(uint64_t a, uint64_t b) {
 == 0x20128 point_dot
 -- decompile
 /* vlk pseudo-C: point_dot @ 0x20128 */
-struct point { __attribute__((aligned(4))) int x; int y; };
 int point_dot(struct point *a, struct point *b) {
     return (uint32_t)b->x * a->x + (uint32_t)b->y * a->y;
 }
@@ -39,46 +38,39 @@ int point_dot(struct point *a, struct point *b) {
 == 0x20140 array_sum
 -- decompile
 /* vlk pseudo-C: array_sum @ 0x20140 */
-int array_sum(int *a, int n) {
-    uintptr_t t1;
-    uintptr_t v5;
-    uintptr_t v9;
-
-    if (n >= 1) {
-        uint32_t v1 = 0;
-        int32_t v2 = 0;
-        if ((uint32_t)n >= 4) {
-            struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
-            v5 = (uintptr_t)a;
-            v1 = n & 0x7ffffffc;
-            uint32_t v6 = v1;
-            while (true) {
-                uint64_t v7 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32;
-                t1 = (v5 + 8) & 0xffffffff;
-                v5 = (v5 + 16) & 0xffffffff;
-                v6 -= 4;
-                vector.low.u64 = vlk_add_lanes32(v7, vector.low.u64);
-                vector.high.u64 = vlk_add_lanes32(*(uint64_t *)t1 << 32 | *(uint64_t *)t1 >> 32, vector.high.u64);
-                if (v6 == 0) break;
-            }
-            uint64_t v12 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
-            v2 = v12 + (v12 >> 32);
-            if (n == v1) {
-                return v2;
-            }
-        }
-        v9 = (uintptr_t)(a + v1) & 0xffffffff;
-        uint32_t v10 = n - v1;
-        while (true) {
-            uint32_t v13 = *(uint32_t *)v9;
-            v9 = (v9 + 4) & 0xffffffff;
-            --v10;
-            v2 = v13 + v2;
-            if (v10 == 0) break;
-        }
-        return v2;
+int array_sum(const int *a, int n) {
+    if (n < 1) {
+        return 0;
     }
-    return 0;
+    uint32_t v1 = 0;
+    int32_t v2 = 0;
+    if ((uint32_t)n >= 4) {
+        struct vlk_vector vector = { .low.u64 = 0, .high.u64 = 0 };
+        uintptr_t v5 = (uintptr_t)a;
+        v1 = n & 0x7ffffffc;
+        uint32_t v6 = v1;
+        do {
+            struct vlk_vector vector_2 = { .low.u64 = *(uint64_t *)v5 << 32 | *(uint64_t *)v5 >> 32, .high.u64 = *(uint64_t *)(v5 + 0x8) << 32 | *(uint64_t *)(v5 + 0x8) >> 32 };
+            v5 += 16;
+            v6 -= 4;
+            vector.low.u64 = vlk_add_lanes32(vector_2.low.u64, vector.low.u64);
+            vector.high.u64 = vlk_add_lanes32(vector_2.high.u64, vector.high.u64);
+        } while (v6 != 0);
+        uint64_t v13 = vlk_add_lanes32(vector.low.u64, vector.high.u64);
+        v2 = v13 + (v13 >> 32);
+        if (n == v1) {
+            return v2;
+        }
+    }
+    uintptr_t v10 = (uintptr_t)(a + (int32_t)v1);
+    uint32_t v11 = n - v1;
+    do {
+        uint32_t v14 = *(uint32_t *)v10;
+        v10 += 4;
+        --v11;
+        v2 += v14;
+    } while (v11 != 0);
+    return v2;
 }
 
 == 0x201bc bump
@@ -86,7 +78,7 @@ int array_sum(int *a, int n) {
 /* vlk pseudo-C: bump @ 0x201bc */
 /* ref: 0x301f8 .bss */
 void bump(void) {
-    g_counter += 1;
+    g_counter += 1U;
 }
 -- references
 0x301f8 .bss
