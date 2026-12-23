@@ -356,7 +356,7 @@ fn cache(slide: Slide, locals: bool) -> Cache {
 
 fn rebuilt(slide: Slide, locals: bool) -> Rebuilt {
     let cache = cache(slide, locals);
-    match rebuild(cache.bytes.as_slice(), &[], Some(PATH)) {
+    match rebuild(cache.bytes.as_slice(), &[], Some(PATH), &|_| None) {
         Ok(rebuilt) => rebuilt,
         Err(error) => panic!("{error}"),
     }
@@ -463,7 +463,7 @@ fn local_symbols_kept_apart_replace_the_placeholders() {
 #[test]
 fn a_cache_names_its_images_when_none_or_another_is_picked() {
     let cache = cache(Slide::V5, false);
-    let error = rebuild(cache.bytes.as_slice(), &[], None)
+    let error = rebuild(cache.bytes.as_slice(), &[], None, &|_| None)
         .err()
         .unwrap()
         .to_string();
@@ -471,10 +471,15 @@ fn a_cache_names_its_images_when_none_or_another_is_picked() {
         error.contains("--member") && error.contains(PATH),
         "{error}"
     );
-    let error = rebuild(cache.bytes.as_slice(), &[], Some("/usr/lib/libnone.dylib"))
-        .err()
-        .unwrap()
-        .to_string();
+    let error = rebuild(
+        cache.bytes.as_slice(),
+        &[],
+        Some("/usr/lib/libnone.dylib"),
+        &|_| None,
+    )
+    .err()
+    .unwrap()
+    .to_string();
     assert!(
         error.contains("no image") && error.contains(PATH),
         "{error}"
@@ -488,14 +493,14 @@ fn the_digest_follows_the_cache_and_the_image() {
     assert_eq!(first.digest, rebuilt(Slide::V3, false).digest);
     let mut other = cache(Slide::V5, false);
     put(&mut other.bytes, offset_of!(Header, uuid), &[8; 16]);
-    let other = rebuild(other.bytes.as_slice(), &[], Some(PATH))
+    let other = rebuild(other.bytes.as_slice(), &[], Some(PATH), &|_| None)
         .ok()
         .unwrap();
     assert_ne!(first.digest, other.digest);
     let mut changed = cache(Slide::V5, false);
     let at = (TEXT - BASE) as usize;
     changed.bytes[at + 0x40] ^= 1;
-    let changed = rebuild(changed.bytes.as_slice(), &[], Some(PATH))
+    let changed = rebuild(changed.bytes.as_slice(), &[], Some(PATH), &|_| None)
         .ok()
         .unwrap();
     assert_ne!(first.digest, changed.digest);
@@ -576,7 +581,7 @@ const FIRST_SECTION: usize = 0x4020 + size_of::<macho::SegmentCommand64<LE>>();
 fn damaged(slide: Slide, locals: bool, at: usize, value: &[u8]) -> Result<Rebuilt> {
     let mut cache = cache(slide, locals);
     put(&mut cache.bytes, at, value);
-    rebuild(cache.bytes.as_slice(), &[], Some(PATH))
+    rebuild(cache.bytes.as_slice(), &[], Some(PATH), &|_| None)
 }
 
 #[test]

@@ -959,6 +959,32 @@ fn cases_return_their_values_where_the_default_is_shared_with_the_range_check() 
 }
 
 #[test]
+fn a_way_returns_its_own_value_though_others_do_not() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let set = |value| assign(result, Expr::number(value));
+    let low = Expr::bin(BinOp::And, Expr::reg(result, 64), Expr::number(0xff));
+    for (name, value) in [("whole", Expr::reg(result, 64)), ("low bits", low)] {
+        let nodes = read(
+            name,
+            vec![
+                (0x00, vec![assign(result, Expr::reg(2, 64)), bit(0, 0x20)]),
+                (0x08, vec![mark(1), bit(1, 0x30)]),
+                (0x10, vec![mark(2), bit(2, 0x30)]),
+                (0x18, vec![mark(3), Stmt::branch(0x20)]),
+                (0x20, vec![mark(4), set(7), Stmt::branch(0x40)]),
+                (0x30, vec![mark(5)]),
+                (0x40, vec![Stmt::ret(value)]),
+            ],
+        );
+        let sets = |node: &Node| {
+            matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, .. }, .. })
+                if dest.index == result)
+        };
+        assert_eq!(count(&nodes, &sets), 1, "{name}: {nodes:#?}");
+    }
+}
+
+#[test]
 fn a_variable_a_loop_computes_is_returned_once_behind_it() {
     let result = vlk_ir::ir::VARIABLE_BASE;
     let more = Expr::bin(BinOp::Add, Expr::reg(result, 64), Expr::reg(2, 64));
@@ -1142,4 +1168,163 @@ fn a_test_copied_to_the_end_of_a_loop_is_made_once() {
             if [lhs, rhs].iter().any(|side| **side == Expr::reg(6, 64)))
     };
     assert_eq!(count(&nodes, &test), 1, "{nodes:#?}");
+}
+
+#[test]
+fn a_first_test_that_ends_shortly_does_not_wait_for_the_last() {
+    let value = vlk_ir::ir::VARIABLE_BASE;
+    let zero = |target| Stmt::brif(Cond::Eq, Expr::reg(value, 64), Expr::number(0), target);
+    let end = |from: u64| [mark(from), Stmt::trap()].to_vec();
+    let nodes = read(
+        "first and last test",
+        vec![
+            (0x00, vec![assign(value, Expr::reg(1, 64)), zero(0x40)]),
+            (0x10, (10..20).map(mark).chain([bit(3, 0x30)]).collect()),
+            (0x20, vec![mark(20), ret()]),
+            (0x30, vec![assign(value, Expr::reg(2, 64)), bit(4, 0x50)]),
+            (0x38, vec![zero(0x40)]),
+            (0x3c, end(30)),
+            (0x40, end(40)),
+            (0x50, vec![mark(50), ret()]),
+        ],
+    );
+    // The body does not stand in the arm of the first test.
+    assert!(
+        nodes.iter().any(|node| *node == Node::Stmt(mark(10))),
+        "{nodes:#?}"
+    );
+}
+
+#[test]
+fn arms_that_meet_before_shared_lines_have_them_once() {
+    let result = vlk_ir::ir::VARIABLE_BASE;
+    let set = |value| assign(result, Expr::number(value));
+    let arm = |start: u64, line: u64, first: u64| {
+        (0..3u64).map(move |way| {
+            let at = start + way * 8;
+            let code = vec![
+                mark(line + way),
+                bit(first + way, if way == 0 { 0x80 } else { 0x70 }),
+            ];
+            (at, code)
+        })
+    };
+    let mut blocks = vec![(0x00, vec![set(1), bit(0, 0x40)])];
+    blocks.extend(arm(0x08, 1, 1));
+    blocks.push((0x20, vec![mark(4), Stmt::branch(0x70)]));
+    blocks.extend(arm(0x40, 5, 4));
+    blocks.push((0x58, vec![mark(8)]));
+    blocks.push((0x70, vec![mark(9), mark(10), set(0)]));
+    blocks.push((0x80, vec![mark(11), Stmt::ret(Expr::reg(result, 64))]));
+    let nodes = read("lines shared by arms", blocks);
+    let shared = |node: &Node| *node == Node::Stmt(mark(9));
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+    assert_eq!(count(&nodes, &shared), 2, "{nodes:#?}");
+}
+
+#[test]
+fn the_arm_of_an_equality_stands_first() {
+    let nodes = read(
+        "equalities",
+        vec![
+            (
+                0x00,
+                vec![Stmt::brif(
+                    Cond::Ne,
+                    Expr::reg(1, 32),
+                    Expr::number(0),
+                    0x10,
+                )],
+            ),
+            (0x08, vec![mark(1), mark(2), Stmt::branch(0x30)]),
+            (
+                0x10,
+                vec![Stmt::brif(
+                    Cond::Ne,
+                    Expr::reg(2, 32),
+                    Expr::number(1),
+                    0x20,
+                )],
+            ),
+            (0x18, vec![mark(3), mark(4), Stmt::branch(0x30)]),
+            (0x20, vec![mark(5)]),
+            (0x30, vec![mark(6), ret()]),
+        ],
+    );
+    let unequal =
+        |node: &Node| matches!(node, Node::If { cond: Cond::Ne, els, .. } if !els.is_empty());
+    assert_eq!(count(&nodes, &unequal), 0, "{nodes:#?}");
+}
+
+#[test]
+fn two_cases_are_a_switch_where_one_runs_on_into_the_other() {
+    let state = |cond, k, target| Stmt::brif(cond, Expr::reg(1, 32), Expr::number(k), target);
+    let nodes = read(
+        "case that runs on",
+        vec![
+            (0x00, vec![state(Cond::Eq, 1, 0x20)]),
+            (0x08, vec![state(Cond::Ne, 0, 0x40)]),
+            (0x10, vec![mark(1), mark(2)]),
+            (0x20, (3..13).map(mark).chain([bit(2, 0x40)]).collect()),
+            (0x28, vec![mark(13), Stmt::branch(0x50)]),
+            (0x40, vec![mark(14)]),
+            (0x50, (15..25).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    let switch = |node: &Node| matches!(node, Node::Switch { .. });
+    assert_eq!(count(&nodes, &switch), 1, "{nodes:#?}");
+}
+
+/// Goes on by the low bits of `r1`.
+fn cases(cases: Vec<(i64, u64)>, default: u64) -> Stmt {
+    Stmt::from(StmtKind::Switch {
+        width: 64,
+        index: Expr::bin(BinOp::And, Expr::reg(1, 64), Expr::number(3)),
+        cases,
+        default: Some(default),
+        open: false,
+    })
+}
+
+#[test]
+fn a_short_end_is_made_again_rather_than_the_lines_more_cases_share_before_it() {
+    let nodes = read(
+        "short end after shared lines",
+        vec![
+            (
+                0x00,
+                vec![cases(vec![(0, 0x10), (1, 0x20), (2, 0x30)], 0x40)],
+            ),
+            (0x10, vec![mark(1), bit(2, 0x60)]),
+            (0x18, vec![ret()]),
+            (0x20, vec![mark(2), bit(3, 0x60)]),
+            (0x28, vec![ret()]),
+            (0x30, vec![mark(3), bit(4, 0x60)]),
+            (0x38, vec![ret()]),
+            (0x40, vec![mark(4), mark(5), Stmt::branch(0x70)]),
+            (0x60, vec![mark(6), mark(7), Stmt::branch(0x70)]),
+            (0x70, vec![mark(8), ret()]),
+        ],
+    );
+    let shared = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == mark(6));
+    assert_eq!(count(&nodes, &shared), 1, "{nodes:#?}");
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
+}
+
+#[test]
+fn a_case_falls_through_to_the_one_it_goes_on_to() {
+    let nodes = read(
+        "case after case",
+        vec![
+            (0x00, vec![cases(vec![(0, 0x20), (1, 0x10)], 0x40)]),
+            (0x10, vec![mark(1), bit(2, 0x20)]),
+            (0x18, vec![Stmt::branch(0x50)]),
+            (0x20, vec![mark(2), mark(3), Stmt::branch(0x50)]),
+            (0x40, vec![mark(4)]),
+            (0x50, (5..25).map(mark).chain([ret()]).collect()),
+        ],
+    );
+    let shared = |node: &Node| matches!(node, Node::Stmt(stmt) if *stmt == mark(2));
+    assert_eq!(count(&nodes, &shared), 1, "{nodes:#?}");
+    assert_eq!(gotos(&nodes), 0, "{nodes:#?}");
 }

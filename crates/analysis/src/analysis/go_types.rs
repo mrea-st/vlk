@@ -9,9 +9,7 @@ pub(super) fn apply(ir: &mut FunctionIr, image: &Image) {
     if !image.go_code(ir.addr) {
         return;
     }
-    let types = image
-        .go_types
-        .get_or_init(|| vlk_loader::loader::go::types::read(image));
+    let types = image.go_types();
     // Only a variable with exactly one definition can keep an allocation's type
     // throughout the function, including across branches and loops.
     let mut writes = FxHashMap::<u16, usize>::default();

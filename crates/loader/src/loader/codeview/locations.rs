@@ -1,10 +1,6 @@
 //! Where the stack pointer and the frame register are once the prologue of a function has
-//! run: for x64 and ARM64 code as the unwind information of its file tells, for 32-bit x86
-//! code, which has none, as its first instructions do.
+//! run, as the unwind information of x64 and ARM64 code tells.
 
-use iced_x86::{
-    Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
-};
 use object::{Object, ObjectSection, ObjectSymbol, SectionIndex};
 use rustc_hash::FxHashMap;
 
@@ -15,8 +11,8 @@ use crate::loader::seh::{self, UnwindInfo};
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Frame {
     pub(super) sp: i64,
-    /// The frame register, where the unwind information tells of one.
-    bp: Option<i64>,
+    /// The frame register, where the unwind information tells of one or the code sets it.
+    pub(super) bp: Option<i64>,
     /// The bytes of code in the prologue.
     pub(super) prologue: u8,
     /// Where the stack pointer is from each of these offsets into the code on.
@@ -102,75 +98,22 @@ impl Frame {
         Some(frame)
     }
 
-    /// RBP after the prologue of `code`. It can point into the frame without being the
-    /// frame register, whose distance from the stack pointer has to be a multiple of 16
-    /// up to 240; the instruction that sets it then tells where.
-    pub(super) fn base_pointer(&self, code: &[u8]) -> Option<i64> {
-        if self.bp.is_some() {
-            return self.bp;
-        }
-        let code = code.get(..usize::from(self.prologue))?;
-        let mut decoder = Decoder::new(64, code, DecoderOptions::NONE);
-        let mut factory = InstructionInfoFactory::new();
-        let mut bp = None;
-        while decoder.can_decode() {
-            let instruction = decoder.decode();
-            let step = self
-                .steps
-                .iter()
-                .rfind(|(at, _)| u64::from(*at) <= instruction.ip());
-            let sp = step.map_or(0, |(_, sp)| *sp);
-            let sets = instruction.op0_kind() == OpKind::Register
-                && instruction.op0_register() == Register::RBP;
-            match instruction.mnemonic() {
-                Mnemonic::Mov if sets && instruction.op1_register() == Register::RSP => {
-                    bp = Some(sp);
-                }
-                Mnemonic::Lea
-                    if sets
-                        && instruction.memory_base() == Register::RSP
-                        && instruction.memory_index() == Register::None =>
-                {
-                    bp = sp.checked_add(instruction.memory_displacement64() as i64);
-                }
-                _ => {
-                    let written = factory
-                        .info(&instruction)
-                        .used_registers()
-                        .iter()
-                        .any(|used| {
-                            used.register().full_register() == Register::RBP
-                                && !matches!(used.access(), OpAccess::Read | OpAccess::CondRead)
-                        });
-                    if written {
-                        bp = None;
-                    }
-                }
-            }
-        }
-        bp
+    /// Whether the unwind information leaves open where the frame register points. RBP can
+    /// point into the frame without being the frame register, whose distance from the stack
+    /// pointer has to be a multiple of 16 up to 240.
+    pub(super) fn lacks_register(&self) -> bool {
+        self.bp.is_none() && self.prologue != 0
     }
-}
 
-/// EBP in the body of a 32-bit function that starts with `code`, counted from the stack
-/// pointer on entry.
-pub(super) fn ebp(code: &[u8]) -> Option<i64> {
-    let mut sp = 0;
-    for instruction in Decoder::new(32, code, DecoderOptions::NONE) {
-        match instruction.mnemonic() {
-            Mnemonic::Push if instruction.op0_kind() == OpKind::Register => sp -= 4,
-            Mnemonic::Mov if instruction.op1_kind() == OpKind::Register => {
-                match (instruction.op0_register(), instruction.op1_register()) {
-                    (Register::EBP, Register::ESP) => return Some(sp),
-                    // Room for a jump that replaces the function.
-                    (Register::EDI, Register::EDI) => {}
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        }
+    /// The instruction `at` bytes into the prologue sets the frame register to `above` bytes
+    /// above the stack pointer.
+    pub(super) fn set_register(&mut self, at: u64, above: i64) {
+        let step = self
+            .steps
+            .iter()
+            .rfind(|(after, _)| u64::from(*after) <= at);
+        self.bp = step.map_or(0, |(_, sp)| *sp).checked_add(above);
     }
-    None
 }
 
 /// What an operation in the prologue of ARM64 code does to the frame.

@@ -375,6 +375,17 @@ impl walk::Walk for Walk<'_> {
         Ok(known.joined(other))
     }
 
+    /// A jump through a table goes to an entry of it: the default the lift gives it is where
+    /// the branch before it goes past the table. WebAssembly's own takes its default.
+    fn takes(&self, stmt: &Stmt, target: u64) -> bool {
+        match &stmt.kind {
+            StmtKind::Switch { cases, .. } if self.ir.convention != Convention::Wasm => {
+                cases.iter().any(|(_, case)| *case == target)
+            }
+            _ => true,
+        }
+    }
+
     fn unwind(&self, before: &State, _: &State, call: &Stmt) -> State {
         let mut thrown = before.clone();
         for register in call

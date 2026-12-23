@@ -143,6 +143,9 @@ pub struct DwarfFunction {
 #[derive(Debug, Clone)]
 pub struct FunctionTypes {
     pub locals: Vec<vlk_types::types::DebugLocal>,
+    /// Variables whose slot counts from the stack pointer as it is at the address, where
+    /// only the code tells how far it has moved.
+    pub locals_from_body: Vec<(u64, vlk_types::types::DebugLocal)>,
     pub registers: Vec<(u16, String)>,
     /// Parameter names and types; either may be absent from the debug info.
     pub params: Vec<(Option<String>, Option<CType>)>,
@@ -530,7 +533,7 @@ pub fn function_types(image: &Image, addr: u64) -> Option<Arc<FunctionTypes>> {
     known.unwrap_or_else(|| {
         let types = image
             .codeview
-            .function_types(image, addr)
+            .function_types(addr)
             .or_else(|| read_function_types(image, addr, TypeDetails::Complete))
             .map(Arc::new);
         functions().insert(addr, types.clone());
@@ -565,7 +568,7 @@ pub fn unit_types(image: &Image, types: &FunctionTypes) -> Arc<UnitTypes> {
 pub fn has_promoted_parameters(image: &Image, addr: u64) -> bool {
     let types = image
         .codeview
-        .function_types(image, addr)
+        .function_types(addr)
         .or_else(|| read_function_types(image, addr, TypeDetails::Parameters));
     types.is_some_and(|types| {
         types.params.iter().any(|(_, ty)| {
@@ -720,6 +723,7 @@ impl FunctionTypes {
     ) -> Self {
         let mut types = Self {
             locals: Vec::new(),
+            locals_from_body: Vec::new(),
             registers: Vec::new(),
             params: Vec::new(),
             param_function_results: Vec::new(),
@@ -814,10 +818,10 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         // A subprogram without a type returns nothing.
         let ret = (ty.is_some() || ret_unknown).then(|| value(ty.and_then(referred)));
         let mut registers = Vec::new();
-        let locals = if details == TypeDetails::Complete {
+        let (locals, locals_from_body) = if details == TypeDetails::Complete {
             locals::read(image, &dwarf, &unit, entry, &mut registers)
         } else {
-            Vec::new()
+            Default::default()
         };
         let Some(function) = source_id(&unit, entry.offset()) else {
             continue;
@@ -885,6 +889,7 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
         }
         return Some(FunctionTypes {
             locals,
+            locals_from_body,
             registers,
             param_function_results: function_results,
             ..types

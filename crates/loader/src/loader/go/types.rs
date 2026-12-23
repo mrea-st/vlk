@@ -381,16 +381,15 @@ impl Reader<'_> {
         Some((ty, size, align))
     }
 
-    /// The type of the elements of an array of integers, floats or pointers, and how
-    /// many it has.
-    fn array(&self, addr: u64) -> Option<(CType, u64)> {
+    /// The type of the elements of an array, and how many it has.
+    fn array(&self, addr: u64) -> Option<(u64, u64)> {
         let (size, _, 17) = self.header(addr)? else {
             return None;
         };
-        let (element, width, _) = self.scalar(self.word(addr + 48)?)?;
+        let element = self.word(addr + 48)?;
+        let (width, ..) = self.header(element)?;
         let count = self.word(addr + 64)?;
-        (count > 0 && width <= 8 && count.checked_mul(width) == Some(size))
-            .then_some((element, count))
+        (count > 0 && count.checked_mul(width) == Some(size)).then_some((element, count))
     }
 
     fn structure(&self, addr: u64) -> Option<Layout> {
@@ -441,18 +440,18 @@ impl Reader<'_> {
             max_align = max_align.max(field_align);
             // A field without a model, or with a name C cannot give it, leaves a gap of
             // its bytes.
-            let scalar = self.scalar(word(8)).map(|(ty, ..)| (ty, None));
-            let array = || self.array(word(8)).map(|(ty, count)| (ty, Some(count)));
+            let (element, count) = match self.array(word(8)) {
+                Some((element, count)) => (element, Some(count)),
+                None => (word(8), None),
+            };
             let inner = (depth < 8)
-                .then(|| self.nested(word(8), depth + 1, left))
+                .then(|| self.nested(element, depth + 1, left))
                 .flatten()
                 .filter(|inner| !inner.members.is_empty());
-            let structure = || {
-                let inner = inner.as_ref()?;
-                Some((CType::Named(inner.definition.name.clone()), None))
-            };
-            let Some((ty, count)) = scalar.or_else(array).or_else(structure) else {
-                continue;
+            let ty = match (self.scalar(element), &inner) {
+                (Some((ty, ..)), _) => ty,
+                (None, Some(inner)) => CType::Named(inner.definition.name.clone()),
+                (None, None) => continue,
             };
             if field_name.is_empty()
                 || field_name.starts_with(|c: char| c.is_ascii_digit())
@@ -473,29 +472,46 @@ impl Reader<'_> {
                 CType::Named(name) if name.starts_with("struct ") => Some(name),
                 _ => None,
             };
-            if let Some(inner) = inner {
+            // The parts of a structure, by name, type, place and width.
+            let parts: Vec<_> = if let Some(inner) = inner {
                 contains.insert(inner.definition.name.clone());
-                members.extend(inner.members.into_iter().map(|member| Member {
-                    structure: name.clone(),
-                    offset: offset as i64 + member.offset,
-                    name: format!("{field_name}.{}", member.name),
-                    ..member
-                }));
                 for definition in inner.held.into_iter().chain([inner.definition]) {
                     if held.iter().all(|known| known.name != definition.name) {
                         held.push(definition);
                     }
                 }
+                let parts = inner.members.into_iter();
+                parts
+                    .map(|part| (part.name, part.ty, part.offset, part.width))
+                    .collect()
             } else if let Some(shape) = shape {
                 contains.insert(shape.clone());
-                for (part, part_ty, part_offset) in shape_fields(shape) {
-                    members.push(Member {
-                        structure: name.clone(),
-                        offset: (offset + part_offset) as i64,
-                        name: format!("{field_name}.{part}"),
-                        ty: part_ty,
-                        width: 8,
-                    });
+                let parts = shape_fields(shape).into_iter();
+                parts
+                    .map(|(part, ty, at)| (part.to_owned(), ty, at as i64, 8))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !parts.is_empty() {
+                // A longer array is declared, and its elements have no names of their own.
+                const MOST: u64 = 256;
+                let elements = count.unwrap_or(1);
+                if elements.saturating_mul(parts.len() as u64) <= MOST || count.is_none() {
+                    let stride = width / elements;
+                    for element in 0..elements {
+                        let holder = match count {
+                            Some(_) => format!("{field_name}[{element}]"),
+                            None => field_name.clone(),
+                        };
+                        members.extend(parts.iter().map(|(part, ty, at, width)| Member {
+                            structure: name.clone(),
+                            offset: (offset + element * stride) as i64 + at,
+                            name: format!("{holder}.{part}"),
+                            ty: ty.clone(),
+                            width: *width,
+                        }));
+                    }
                 }
             } else {
                 members.push(Member {

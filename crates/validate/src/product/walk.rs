@@ -55,6 +55,11 @@ pub(crate) trait Walk {
         after.clone()
     }
 
+    /// Whether control may go from `stmt` to `target`, one of those it names.
+    fn takes(&self, _stmt: &Stmt, _target: u64) -> bool {
+        true
+    }
+
     fn outside(&self, _: Outside) -> Result<(), Self::Stop> {
         Ok(())
     }
@@ -113,7 +118,7 @@ pub(crate) fn walk<W: Walk>(
                     }
                 }
             }
-            for target in stmt.targets() {
+            for target in stmt.targets().filter(|&&target| walk.takes(stmt, target)) {
                 match graph.index.get(target) {
                     Some(&target) => ways.push((target, state.clone())),
                     None => walk.outside(Outside::Branch)?,

@@ -16,9 +16,10 @@ use object::{Endian as _, Endianness, ReadRef, macho};
 use rustc_hash::FxHashMap;
 use sha2::Digest as _;
 
-use super::Section;
 use super::container::Container;
+use super::{Scan, Section};
 use vlk_base::error::{Error, Result};
+use vlk_base::target::Isa;
 
 const MAGIC: &[u8] = b"dyld_v1 ";
 const PAGE: u64 = 0x4000;
@@ -47,7 +48,11 @@ pub(super) fn is_cache(path: &Path) -> bool {
 
 /// Rebuilds the image `member` names from the cache whose main file is at
 /// `path`. The files are read by range, never whole.
-pub(super) fn open(path: &Path, member: Option<&str>) -> Result<Rebuilt> {
+pub(super) fn open(
+    path: &Path,
+    member: Option<&str>,
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
+) -> Result<Rebuilt> {
     let open = |path: &Path| match std::fs::File::open(path) {
         Ok(file) => Ok(object::ReadCache::new(file)),
         Err(source) => Err(Error::Io {
@@ -64,7 +69,7 @@ pub(super) fn open(path: &Path, member: Option<&str>) -> Result<Rebuilt> {
         subcaches.push(open(Path::new(&name))?);
     }
     let subcaches: Vec<_> = subcaches.iter().collect();
-    rebuild(&main, &subcaches, member)
+    rebuild(&main, &subcaches, member, scan)
 }
 
 fn invalid(error: object::Error) -> Error {
@@ -81,6 +86,7 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
     main: R,
     subcaches: &[R],
     member: Option<&str>,
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Rebuilt> {
     let cache = DyldCache::<Endianness, R>::parse(main, subcaches).map_err(invalid)?;
     let endian = cache.endianness();
@@ -113,7 +119,7 @@ pub(super) fn rebuild<'data, R: ReadRef<'data>>(
     let space = Space::new(main, subcaches, endian)?;
     let locals = LocalSymbols::find(header, main, subcaches, endian)?;
     let mut image = rebuild_image(&space, locals.as_ref(), address)?;
-    let mut outside = outside::names(&space, &images, &image);
+    let mut outside = outside::names(&space, &images, &image, scan);
     let selector_base = selector_base(&space, header, main)?;
     for (address, bytes) in outside::strings(&space, &image, selector_base) {
         image.bytes.resize(image.bytes.len().next_multiple_of(8), 0);

@@ -373,3 +373,40 @@ fn an_address_a_pointer_is_compared_with_ends_the_object_the_pointer_is_in() {
         assert_eq!(ir.blocks[2].stmts[0], call(slot(-16)));
     }
 }
+
+/// `p = a + 4 * i` with `a` declared at `sp - 40` and `p` kept at `sp - 48`: an index from
+/// where an array is declared leaves what lies beside the array alone.
+#[test]
+fn an_index_from_a_declared_array_stays_in_it() {
+    let scaled = Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(2));
+    let sum = Expr::bin(BinOp::Add, Expr::reg(0, 64), scaled);
+    let assign = |value| {
+        Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: 0,
+                width: 64,
+            },
+            value,
+        )
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::AArch64,
+        vec![
+            assign(slot(-40)),
+            assign(sum),
+            Stmt::store(slot(-48), Expr::reg(0, 64), 8),
+            Stmt::ret(Expr::load(slot(-48), 8)),
+        ],
+    );
+    let merged = layout(&ir, displacements(&ir), &|_| None);
+    assert!(merged.frame_pointer_indexed);
+    ir.debug_locals.push(vlk_types::types::DebugLocal {
+        name: "a".into(),
+        ty: vlk_types::types::CType::Array(Box::new(vlk_types::types::CType::int(4, true))),
+        slot: -40,
+        size: 32,
+    });
+    let divided = layout(&ir, displacements(&ir), &|_| None);
+    assert!(!divided.frame_pointer_indexed);
+    assert_eq!(divided.placement().objects, vec![(-48, 8), (-40, 32)]);
+}

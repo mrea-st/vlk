@@ -26,9 +26,7 @@ pub(super) fn type_names(image: &vlk_loader::loader::Image) -> Vec<(u64, String)
     if !image.go {
         return Vec::new();
     }
-    let types = image
-        .go_types
-        .get_or_init(|| vlk_loader::loader::go::types::read(image));
+    let types = image.go_types();
     let mut taken = rustc_hash::FxHashSet::default();
     let described = types
         .names

@@ -48,9 +48,7 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 callee.float_return = float_return(program, called);
             }
             if args.is_some() && asked.insert(called) {
-                callee.float_bits = Some(called)
-                    .filter(|called| image.functions.contains_key(called))
-                    .and_then(|called| soft_float::bits(program, called))
+                callee.float_bits = soft_float::bits(program, called)
                     .or_else(|| import_arguments::floats(program, called, ir));
             }
         }

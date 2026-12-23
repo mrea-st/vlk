@@ -133,7 +133,7 @@ pub(super) fn entry_place<'a>(
                 end,
             )
         });
-        copied = slot.is_none_or(|slot| slot < 0);
+        copied = slot.is_none_or(|slot| slot.at.is_some() || slot.offset < 0);
         expression
     } else {
         let mut list = dwarf.attr_locations(unit, value).ok()??;
@@ -176,14 +176,27 @@ pub(super) fn entry_place<'a>(
     found
 }
 
+/// A place on the stack, by how far it is from the stack pointer.
+#[derive(Clone, Copy)]
+struct Slot {
+    /// Where the stack pointer has the value meant; none for its value on entry.
+    at: Option<u64>,
+    offset: i64,
+}
+
+impl Slot {
+    fn on_entry(offset: i64) -> Self {
+        Self { at: None, offset }
+    }
+}
+
 fn stack_offset(
     image: &Image,
     unit: &Unit<Reader<'_>>,
     location: Location,
     start: u64,
     end: u64,
-    frame_base: bool,
-) -> Option<i64> {
+) -> Option<Slot> {
     let Some(crate::loader::unwind::Architecture {
         stack: sp,
         entry_offset,
@@ -195,7 +208,9 @@ fn stack_offset(
     let at_entry = image.stack_at_entry(start);
     match location {
         // The ABI says where it is on entry, also without an unwind table.
-        Location::Cfa(offset) if at_entry != Some(false) => entry_offset.checked_add(offset),
+        Location::Cfa(offset) if at_entry != Some(false) => {
+            entry_offset.checked_add(offset).map(Slot::on_entry)
+        }
         _ if at_entry != Some(true) => None,
         Location::Cfa(_) | Location::Frame(_) | Location::ValueRegister(_) => None,
         Location::Register(register, offset) => {
@@ -204,27 +219,36 @@ fn stack_offset(
                 .get_or_init(|| crate::loader::unwind::stack_rows(image));
             let rows = &rows[rows.partition_point(|row| row.end <= start)..];
             let rows = &rows[..rows.partition_point(|row| row.start < end)];
-            // A frame counted from the stack pointer is counted from where the function
+            // What is counted from the stack pointer is counted from where the function
             // moves it to, if it does.
-            let moved = frame_base && register == sp && rows.iter().any(|row| !row.at_entry);
+            let moved = register == sp && rows.iter().any(|row| !row.at_entry);
             let mut heights = rows
                 .iter()
                 .filter(|row| row.cfa.0 == register && !(moved && row.at_entry))
                 .map(|row| row.cfa.1);
-            let mut height = heights.next()?;
-            // The compiler counts from the frame as the prologue leaves it: not while
-            // registers are pushed, nor where arguments are pushed for a call.
-            if heights.any(|other| other != height) {
-                let body = image.function_types.prologue_end(unit, start, end)?;
-                let row = rows
-                    .iter()
-                    .find(|row| (row.start..row.end).contains(&body))?;
-                if row.cfa.0 != register {
-                    return None;
+            // Once the table counts from another register, it no longer says where the stack
+            // pointer is.
+            let lost = register == sp && rows.iter().any(|row| row.cfa.0 != sp);
+            let height = match heights.next() {
+                Some(height) if !lost && heights.all(|other| other == height) => height,
+                // The compiler counts from the frame as the prologue leaves it: not while
+                // registers are pushed, nor where arguments are pushed for a call.
+                _ => {
+                    let body = image.function_types.prologue_end(unit, start, end)?;
+                    let row = rows
+                        .iter()
+                        .find(|row| (row.start..row.end).contains(&body))?;
+                    if row.cfa.0 != register {
+                        return (register == sp).then_some(Slot {
+                            at: Some(body),
+                            offset,
+                        });
+                    }
+                    row.cfa.1
                 }
-                height = row.cfa.1;
-            }
-            entry_offset.checked_sub(height)?.checked_add(offset)
+            };
+            let offset = entry_offset.checked_sub(height)?.checked_add(offset)?;
+            Some(Slot::on_entry(offset))
         }
     }
 }
@@ -240,7 +264,7 @@ fn code_range<'a>(
     (range.begin == start && range.end > start).then_some((start, range.end))
 }
 
-/// The offset of the function's frame base from the stack pointer on entry.
+/// The place the function's frame base is the address of.
 fn frame_base<'a>(
     image: &Image,
     dwarf: &Dwarf<Reader<'a>>,
@@ -248,42 +272,48 @@ fn frame_base<'a>(
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
     start: u64,
     end: u64,
-) -> Option<i64> {
+) -> Option<Slot> {
     let base = attribute(function, gimli::DW_AT_frame_base)?;
     let base = location(dwarf, unit, base, start, end, true)?;
-    stack_offset(image, unit, base, start, end, true)
+    stack_offset(image, unit, base, start, end)
 }
 
-/// The offset of `location` from the stack pointer on entry.
 fn slot(
     image: &Image,
     unit: &Unit<Reader<'_>>,
     location: Location,
-    frame: Option<i64>,
+    frame: Option<Slot>,
     start: u64,
     end: u64,
-) -> Option<i64> {
+) -> Option<Slot> {
     match location {
-        Location::Frame(offset) => frame?.checked_add(offset),
-        other => stack_offset(image, unit, other, start, end, false),
+        Location::Frame(offset) => {
+            let frame = frame?;
+            let offset = frame.offset.checked_add(offset)?;
+            Some(Slot { offset, ..frame })
+        }
+        other => stack_offset(image, unit, other, start, end),
     }
 }
 
+/// The variables that lie on the stack: those whose place on entry is known, and those that
+/// count from the stack pointer as it is at an address, with that address.
 pub fn read<'a>(
     image: &Image,
     dwarf: &Dwarf<Reader<'a>>,
     unit: &Types<'a>,
     function: &gimli::DebuggingInformationEntry<Reader<'a>>,
     registers: &mut Vec<(u16, String)>,
-) -> Vec<DebugLocal> {
+) -> (Vec<DebugLocal>, Vec<(u64, DebugLocal)>) {
     let Some((start, end)) = code_range(dwarf, unit, function) else {
-        return Vec::new();
+        return Default::default();
     };
     let frame = frame_base(image, dwarf, unit, function, start, end);
     let Ok(mut entries) = unit.entries_at_offset(function.offset()) else {
-        return Vec::new();
+        return Default::default();
     };
     let mut locals = Vec::new();
+    let mut from_body = Vec::new();
     let mut nested = None;
     while let Ok(Some(entry)) = entries.next_dfs() {
         if entry.offset() == function.offset() {
@@ -356,17 +386,21 @@ pub fn read<'a>(
         };
         if i64::try_from(size)
             .ok()
-            .and_then(|size| slot.checked_add(size))
+            .and_then(|size| slot.offset.checked_add(size))
             .is_none()
         {
             continue;
         }
-        locals.push(DebugLocal {
+        let local = DebugLocal {
             name,
             ty,
-            slot,
+            slot: slot.offset,
             size,
-        });
+        };
+        match slot.at {
+            None => locals.push(local),
+            Some(body) => from_body.push((body, local)),
+        }
     }
-    locals
+    (locals, from_body)
 }

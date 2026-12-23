@@ -274,8 +274,8 @@ jobs:
       # symbolizer of the runner's clang. One thread keeps the memory the
       # sanitizer holds for freed blocks to what one input uses. It keeps few of them
       # and returns their pages, or the corpus adds up to the limit meant for one input.
-      # Decompiling the corpus alone takes about four minutes, so it starts first
-      # and the other targets share the runner's three remaining cores.
+      # The time of a target includes the run over its corpus, which takes 15 minutes for
+      # `decompile` and three for `functions`.
       - env:
           ASAN_OPTIONS: quarantine_size_mb=16:malloc_context_size=8:allocator_release_to_os_interval_ms=0
           LSAN_OPTIONS: suppressions=${{ github.workspace }}/fuzz/lsan.supp
@@ -284,9 +284,9 @@ jobs:
           PATH="$(dirname "$(readlink -f "$(command -v clang)")"):$PATH"
           cargo +nightly fuzz build --target-dir target/fuzz
           failed=0
-          printf '%s\n' decompile functions open script_request mcp_request |
-            xargs -P 4 -I '{}' sh -c 'cargo +nightly fuzz run --target-dir target/fuzz {} -- \
-              -max_total_time=60 -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-{}.log" 2>&1' || failed=1
+          printf '%s\n' decompile 1200 functions 600 open 300 script_request 60 mcp_request 60 |
+            xargs -P 4 -n 2 sh -c 'cargo +nightly fuzz run --target-dir target/fuzz "$0" -- \
+              -max_total_time="$1" -max_len=65536 -timeout=10 -rss_limit_mb=2048 > "$RUNNER_TEMP/fuzz-$0.log" 2>&1' || failed=1
           tail -n +1 "$RUNNER_TEMP"/fuzz-*.log
           exit "$failed"
       - if: failure()

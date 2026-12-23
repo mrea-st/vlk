@@ -45,13 +45,16 @@ pub(super) fn float_result_of(
                 })
             },
         )?;
-        // What a call leaves in the integer register may be nobody's result; a float the
-        // function itself puts in the register for nothing else is one.
+        // What a call or an instruction made for another value leaves in the integer
+        // register may be nobody's result; a float the function itself puts in the register
+        // for nothing else is one.
         let integer = vlk_arch::arch::RETURN;
         Some(match made[..] {
             [_, Made::Nothing] => false,
             [Made::Nothing, _] => true,
-            [Made::Call, Made::Own] => left_alone_by_callers(program, addr, integer, slot),
+            [Made::Beside | Made::Call, Made::Own] => {
+                left_alone_by_callers(program, addr, integer, slot)
+            }
             _ => false,
         })
     };
@@ -134,6 +137,9 @@ pub(super) enum CallResults {
 pub(super) enum Made {
     /// There is no such value.
     Nothing,
+    /// An instruction leaves it that makes a value the function uses as well, as a division
+    /// leaves the quotient beside the remainder.
+    Beside,
     /// A call leaves it.
     Call,
     /// The function's own code does.
@@ -167,6 +173,7 @@ pub(super) fn made_to_return(
     let joined: FxHashSet<u16> = sources.keys().copied().collect();
     // The values the function makes, but the ones that free the stack.
     let mut made: FxHashMap<u16, Made> = FxHashMap::default();
+    let mut together: FxHashMap<u64, Vec<u16>> = FxHashMap::default();
     let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
@@ -199,6 +206,9 @@ pub(super) fn made_to_return(
                         } if dest.index == vlk_arch::arch::RETURN && at_stack(addr));
                     if !frees {
                         made.insert(dest.index, Made::Own);
+                    }
+                    if let Some(at) = stmt.at {
+                        together.entry(at).or_default().push(dest.index);
                     }
                 }
                 stmt => {
@@ -249,6 +259,19 @@ pub(super) fn made_to_return(
         found
     };
     let used = made_of(pending);
+    for values in together.values() {
+        let serves =
+            |value: &u16| ssa.register_of(*value) < vlk_ir::ir::TEMP_BASE && used.contains(value);
+        if values.iter().any(serves) {
+            let mut results = values.iter();
+            if let Some(result) =
+                results.find(|value| ssa.register_of(**value) == vlk_arch::arch::RETURN)
+                && let Some(by) = made.get_mut(result)
+            {
+                *by = Made::Beside;
+            }
+        }
+    }
     let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
     let maker = |(register, mut pending): (usize, Vec<u16>)| {
         let serves_another = |value: u16| {
@@ -537,7 +560,7 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
         Expr::Load { width: 4, .. } => Some(Precision::Single),
         Expr::Load { width: 8, .. } => Some(Precision::Double),
         Expr::Bin {
-            op: BinOp::And | BinOp::Or,
+            op: op @ (BinOp::And | BinOp::Or),
             lhs,
             rhs,
             ..
@@ -550,11 +573,18 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
                 }
                 _ => false,
             };
-            match (kept(lhs), kept(rhs)) {
+            let found = match (kept(lhs), kept(rhs)) {
                 (true, false) => written_precision(rhs, slot),
                 (false, true) => written_precision(lhs, slot),
                 _ => None,
-            }
+            };
+            // Bits above a single are zero or, on RISC-V, all ones.
+            let single = matches!(
+                (op, rhs.as_ref()),
+                (BinOp::And, Expr::Const(0xffff_ffff, _))
+                    | (BinOp::Or, Expr::Const(0xffff_ffff_0000_0000, _))
+            );
+            found.or(single.then_some(Precision::Single))
         }
         _ => None,
     }
@@ -564,6 +594,49 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
 mod tests {
     use super::*;
     use crate::lift;
+
+    /// `sub(a, b)`, which returns the difference of two singles, and `pass(a, b)`, which jumps
+    /// to it. Neither writes x0, which their return names too.
+    #[test]
+    fn a_function_returning_a_float_takes_no_integer_for_it() {
+        // fsub s0, s0, s1; ret; b sub
+        let words = [0x1e21_3800_u32, 0xd65f_03c0, 0x17ff_fffe];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut image = Image::from_code(Isa::AArch64, 0, code);
+        for (addr, size) in [(0, 8), (8, 4)] {
+            let function = vlk_loader::loader::Function {
+                addr,
+                size: Some(size),
+                size_estimated: false,
+                name: None,
+                aliases: Vec::new(),
+                library: None,
+                sources: Vec::new(),
+            };
+            image.functions.insert(addr, function);
+        }
+        let program = Program::new(image);
+        for addr in [0, 8] {
+            let summary = super::super::summary::summary(&program, addr);
+            let arguments = summary.arguments.expect("known arguments");
+            assert_eq!(
+                arguments.registers().collect::<Vec<_>>(),
+                [32, 34],
+                "{addr}"
+            );
+            assert_eq!(arguments.singles().collect::<Vec<_>>(), [32, 34], "{addr}");
+        }
+    }
+
+    #[test]
+    fn a_float_alone_in_its_register_is_a_single() {
+        use vlk_ir::ir::BinOp;
+        let low = Expr::reg(50, 64).low(32);
+        assert_eq!(written_precision(&low, 32), Some(Precision::Single));
+        let boxed = Expr::bin(BinOp::Or, low, Expr::number(0xffff_ffff_0000_0000));
+        assert_eq!(written_precision(&boxed, 32), Some(Precision::Single));
+        assert_eq!(written_precision(&Expr::reg(50, 64), 32), None);
+    }
 
     /// `runtime.modf` clears bits of its argument in the integer return register and moves
     /// them back, and returns a zero as it got it. `runtime.floor` returns what it does.
@@ -583,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn a_float_made_after_a_call_is_the_result_though_the_callers_ignore_it() {
+    fn a_float_made_only_to_return_is_the_result_though_the_callers_ignore_it() {
         let words = [
             // str x30, [sp, #-16]!; blr x0; fmov s0, #1.0; ldr x30, [sp], #16; ret
             0xf81f_0ffe_u32,
@@ -598,22 +671,49 @@ mod tests {
             0xf841_07fe,
             0xd65f_03c0,
         ];
-        let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let mut image = Image::from_code(Isa::AArch64, 0, code);
-        for addr in [0, 0x14] {
-            let function = vlk_loader::loader::Function {
-                addr,
-                size: Some(0x14),
-                size_estimated: false,
-                name: None,
-                aliases: Vec::new(),
-                library: None,
-                sources: Vec::new(),
-            };
-            image.functions.insert(addr, function);
+        let aarch64 = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let x86_64 = vec![
+            // push rax; call rdi; movss xmm0, [rip + 0x25]; add rsp, 8; ret
+            0x50, 0xff, 0xd7, 0xf3, 0x0f, 0x10, 0x05, 0x25, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3,
+            // Its caller, which then calls a third: push rax; call; call; mov eax, 1;
+            // add rsp, 8; ret; nop; nop; nop
+            0x50, 0xe8, 0xea, 0xff, 0xff, 0xff, 0xe8, 0x0d, 0, 0, 0, 0xb8, 1, 0, 0, 0, 0x48, 0x83,
+            0xc4, 0x08, 0xc3, 0x90, 0x90, 0x90, // mov eax, 2; ret; nop; nop; 1.0f
+            0xb8, 2, 0, 0, 0, 0xc3, 0x90, 0x90, 0, 0, 0x80, 0x3f,
+        ];
+        let divided = vec![
+            // mov rax, rdi; cqo; idiv rsi; mov [rcx], rdx; cvtss2sd xmm0, xmm0; ret
+            0x48, 0x89, 0xf8, 0x48, 0x99, 0x48, 0xf7, 0xfe, 0x48, 0x89, 0x11, 0xf3, 0x0f, 0x5a,
+            0xc0, 0xc3, // Its caller: push rax; call; mov eax, 1; add rsp, 8; ret
+            0x50, 0xe8, 0xea, 0xff, 0xff, 0xff, 0xb8, 1, 0, 0, 0, 0x48, 0x83, 0xc4, 0x08, 0xc3,
+        ];
+        let programs = [
+            (Isa::AArch64, aarch64, vec![(0, 0x14), (0x14, 0x14)], 4),
+            (
+                Isa::X86_64,
+                x86_64,
+                vec![(0, 0x10), (0x10, 0x15), (0x28, 6)],
+                4,
+            ),
+            (Isa::X86_64, divided, vec![(0, 0x10), (0x10, 0x10)], 8),
+        ];
+        for (isa, code, functions, bytes) in programs {
+            let mut image = Image::from_code(isa, 0, code);
+            for (addr, size) in functions {
+                let function = vlk_loader::loader::Function {
+                    addr,
+                    size: Some(size),
+                    size_estimated: false,
+                    name: None,
+                    aliases: Vec::new(),
+                    library: None,
+                    sources: Vec::new(),
+                };
+                image.functions.insert(addr, function);
+            }
+            let program = Program::new(image);
+            let summary = super::super::summary::summary(&program, 0);
+            assert_eq!(summary.float_return, bytes, "{isa:?}");
         }
-        let program = Program::new(image);
-        let summary = super::super::summary::summary(&program, 0);
-        assert_eq!(summary.float_return, 4);
     }
 }

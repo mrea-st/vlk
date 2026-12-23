@@ -1,5 +1,6 @@
+use vlk_arch::arch::aarch64::{added, branch_target, page};
 use vlk_loader::loader::Image;
-use vlk_loader::loader::discover::read_word;
+use vlk_loader::loader::discover::{Reference, read_word};
 
 /// Function starts in a stripped `AArch64` image: the first non-padding
 /// instruction after a return, trap or tail call, unless a branch targets it
@@ -97,6 +98,60 @@ fn branch_targets(bytes: &[u8], base: u64) -> rustc_hash::FxHashSet<u64> {
         offset += 4;
     }
     targets
+}
+
+/// The targets of `b` and `bl`, and the addresses formed from the page of an `adrp`.
+pub(super) fn references(code: &[u8], start: u64, found: &mut dyn FnMut(Reference)) {
+    let mut pages = [None; 32];
+    for (word, pc) in code.as_chunks::<4>().0.iter().zip((start..).step_by(4)) {
+        let word = u32::from_le_bytes(*word);
+        if let Some(address) = addressed(word, pc, &mut pages) {
+            found(Reference::Data(address));
+        }
+        if let Some(target) = branch_target(word, pc) {
+            // A call may change the registers; code after a jump may be
+            // reached from elsewhere.
+            pages = [None; 32];
+            found(Reference::Branch(target));
+        }
+    }
+}
+
+/// The address the instruction `word` at `pc` forms from a page an
+/// `adrp` put in its base register: `add` with an immediate, or a load or
+/// store at an unsigned offset. `pages` holds the page each register holds
+/// from an `adrp`, and forgets one another instruction may write.
+pub(super) fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
+    let rd = (word & 31) as usize;
+    let rn = ((word >> 5) & 31) as usize;
+    if let Some(page) = page(word, pc) {
+        pages[rd] = Some(page);
+        return None;
+    }
+    let address = if let Some(immediate) = added(word) {
+        pages[rn].map(|page| page.wrapping_add(immediate))
+    } else if word & 0x3b00_0000 == 0x3900_0000 {
+        // ldr, str and their narrower and float forms, unsigned offset
+        let scale = (word >> 30)
+            | if word & 0x0480_0000 == 0x0480_0000 {
+                4
+            } else {
+                0
+            };
+        pages[rn].map(|page| page.wrapping_add(u64::from((word >> 10) & 0xfff) << scale.min(4)))
+    } else {
+        None
+    };
+    pages[rd] = None;
+    let pair = word & 0x3a00_0000 == 0x2800_0000;
+    if pair {
+        pages[((word >> 10) & 31) as usize] = None;
+    }
+    if pair && word & 0x0080_0000 != 0 || word & 0x3b20_0400 == 0x3800_0400 {
+        // The base register is written back.
+        pages[rn] = None;
+    }
+    address
 }
 
 /// `nop`, and the zero words between functions.

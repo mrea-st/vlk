@@ -2119,6 +2119,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     } else {
         (1u64 << words_read) - 1
     };
+    let passed_pairs = caller_evidence.pairs & 0x7fff;
     caller_evidence.pairs &= candidates & 0x7fff;
     evidence.pairs |= caller_evidence.pairs;
     evidence.parameter_pairs |= caller_evidence.pairs;
@@ -2221,18 +2222,15 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         // A call of a function nothing declares takes what the calls of it show.
         if partial {
             use crate::analysis::{import_arguments, summary};
-            blocks = crate::lift::lift_unpaired(
-                program,
-                address,
-                size,
-                &FxHashSet::default(),
-                &|target| {
-                    let named = summary::by_name(image, target);
-                    import_arguments::shown(program, target, named)
-                },
-            )
-            .ok()?;
-            import_arguments::hand_on(program, Vec::new(), &mut blocks);
+            let shown = |target| {
+                let named = summary::by_name(image, target);
+                import_arguments::shown(program, target, named)
+            };
+            blocks =
+                crate::lift::lift_unpaired(program, address, size, &FxHashSet::default(), &shown)
+                    .ok()?;
+            let unseen = import_arguments::handed_unseen(program, &shown, &blocks);
+            import_arguments::hand_on(program, unseen, &mut blocks);
         }
         let signature = crate::analysis::signature::recover_with(
             &blocks,
@@ -2258,6 +2256,11 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
             return None;
         }
         evidence.used |= if count == 0 { 0 } else { (1 << count) - 1 };
+        // The callers show the pairs among the words it only hands on.
+        let pairs = evidence.pairs | passed_pairs & (evidence.used >> 1);
+        if partial && pairs & (pairs << 1) == 0 {
+            evidence.pairs = pairs;
+        }
         evidence.used |= evidence.reads;
     }
     let mut words = 64 - evidence.used.leading_zeros();

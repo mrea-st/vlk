@@ -15,7 +15,6 @@ cpp_demangle.workspace = true
 ferrosys-lzfse.workspace = true
 flate2.workspace = true
 gimli.workspace = true
-iced-x86.workspace = true
 libc.workspace = true
 lzma-rs.workspace = true
 memchr.workspace = true

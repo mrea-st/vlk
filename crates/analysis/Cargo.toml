@@ -11,6 +11,7 @@ validate = []
 
 [dependencies]
 iced-x86.workspace = true
+memchr.workspace = true
 object.workspace = true
 rayon.workspace = true
 rustc-hash.workspace = true

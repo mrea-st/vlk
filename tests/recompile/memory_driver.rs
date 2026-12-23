@@ -20,6 +20,65 @@ fn arm32_struct_array_memory_comparisons() {
     std::fs::remove_dir_all(scratch).unwrap();
 }
 
+/// `v1 = i * 3; *(p + (v1 << 2)) = 0`: the offset of `i` is twelve times it. A register set
+/// twice is not followed.
+#[test]
+fn an_index_is_followed_through_a_register_set_once() {
+    use vlk::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt};
+    use vlk::types::{CType, Param};
+    let assign = |index, value| Stmt::assign(RegRef { index, width: 32 }, value);
+    let by = |op, value, number| Expr::bin(op, value, Expr::number(number));
+    let (pointer, index, variable) = (0, 1, vlk::ir::VARIABLE_BASE);
+    let tripled = || assign(variable, by(BinOp::Mul, Expr::reg(index, 32), 3));
+    let shifted = by(BinOp::Shl, Expr::reg(variable, 32), 2);
+    let address = Expr::bin(BinOp::Add, Expr::reg(pointer, 32), shifted);
+    let stored = || {
+        Stmt::store(
+            by(BinOp::And, address.clone(), 0xffff_ffff),
+            Expr::number(0),
+            4,
+        )
+    };
+    let scale = |stmts| {
+        let mut ir = FunctionIr::single_block(vlk::target::Isa::Arm32, stmts);
+        let int = CType::int(4, true);
+        ir.params = vec![
+            Param::new(pointer, "p", CType::pointer_to(int.clone())),
+            Param::new(index, "i", int),
+        ];
+        index_scales(&ir).get(&index).copied()
+    };
+    assert_eq!(scale(vec![tripled(), stored()]), Some(12));
+    let again = assign(variable, Expr::number(1));
+    assert_eq!(scale(vec![tripled(), again, stored()]), None);
+
+    // Twelve times the first of these is no signed word; the others stay as drawn.
+    let near = index_input(0x1c97_56ce, 12);
+    assert!(near < 0x1_0000 / 12, "{near:#x}");
+    for fitting in [5, 0x0aaa_aaaa, 0xffff_fffb] {
+        assert_eq!(index_input(fitting, 12), fitting);
+    }
+}
+
+/// The drawn indices tell an element of another size from the right one.
+#[test]
+fn a_wrong_scale_in_the_printed_code_is_found() {
+    let scratch = scratch_dir("arm32-wrong-scale");
+    let mut fixture = prepare(Path::new("arm32/struct_arrays.arm.O2.elf"), Mode::Memory);
+    fixture
+        .candidates
+        .retain(|candidate| candidate.ir.name.as_deref() == Some("cell_set"));
+    let [candidate] = fixture.candidates.as_mut_slice() else {
+        panic!("one cell_set");
+    };
+    let wrong = candidate.code.replace("<< 2", "<< 3");
+    assert_ne!(wrong, candidate.code);
+    candidate.code = wrong;
+    let result = check_fixture(&fixture, &scratch, Mode::Memory, &[]);
+    assert!(!result.lines.is_empty());
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
 #[test]
 fn memory_execution_budget_excludes_fault_handling_and_waiting() {
     let scratch = scratch_dir("memory-execution-budget");

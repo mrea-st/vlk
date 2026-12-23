@@ -71,7 +71,11 @@ impl ResultRegister {
     /// The register as the function returns it.
     #[must_use]
     pub fn value(&self) -> super::Expr {
-        let bits = self.ty.precision().map_or(64, |precision| precision.bits());
+        let bits = match (self.ty.precision(), self.ty.integer()) {
+            (Some(precision), _) => precision.bits(),
+            (None, Some((bits, _))) => bits as u8,
+            (None, None) => 64,
+        };
         super::Expr::reg(self.register, bits)
     }
 }

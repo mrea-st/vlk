@@ -311,8 +311,12 @@ fn a_float_is_a_member() {
     assert!(!layout.definition.contains.contains(&"double".to_owned()));
 }
 
+fn put_word(image: &mut Image, at: usize, value: u64) {
+    image.bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+}
+
 #[test]
-fn an_array_of_numbers_is_a_member() {
+fn an_array_is_a_member() {
     let mut image = sample();
     let mut put =
         |at: usize, bytes: &[u8]| image.bytes[at..at + bytes.len()].copy_from_slice(bytes);
@@ -339,10 +343,30 @@ fn an_array_of_numbers_is_a_member() {
     let array = array.unwrap();
     assert_eq!(array.ty, CType::Array(Box::new(CType::I32)));
     assert_eq!((array.offset, array.width), (40, 16));
+    // Of two strings.
+    put_word(&mut image, 0x480, 32);
+    put_word(&mut image, 0x480 + 48, 0x1300);
+    put_word(&mut image, 0x480 + 64, 2);
+    put_word(&mut image, 0, 80);
+    put_word(&mut image, 344, 72);
+    let layout = structure(&image);
+    assert_eq!(layout.definition.members[2], "struct go_string Value[2];");
+    let parts = layout.members.iter();
+    let parts: Vec<_> = parts
+        .filter(|member| member.name.starts_with("Value"))
+        .map(|member| (member.name.as_str(), member.offset, member.width))
+        .collect();
+    let expected = [
+        ("Value[0].ptr", 40, 8),
+        ("Value[0].len", 48, 8),
+        ("Value[1].ptr", 56, 8),
+        ("Value[1].len", 64, 8),
+    ];
+    assert_eq!(parts, expected);
     // Its size is not that of its elements.
     image.bytes[0x480 + 64] = 5;
     let gap = &structure(&image).definition.members[2];
-    assert_eq!(gap, "uint8_t go_padding_28[16];");
+    assert_eq!(gap, "uint8_t go_padding_28[32];");
 }
 
 #[test]

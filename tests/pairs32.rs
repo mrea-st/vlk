@@ -618,7 +618,8 @@ int main(void) {
 ";
     for (target, emulation) in [
         ("i386-linux-gnu", "elf_i386"),
-        ("armv7a-linux-gnueabihf", "armelf_linux_eabi"),
+        // Without a divide instruction, clang calls a library to subtract pointers.
+        ("armv7ve-linux-gnueabihf", "armelf_linux_eabi"),
         ("mipsel-linux-gnu", "elf32ltsmip"),
         ("powerpc-linux-gnu", "elf32ppc"),
         ("riscv32-linux-gnu", "elf32lriscv"),

@@ -49,6 +49,9 @@ pub enum Assumption {
     /// A return goes back to the function's own caller, so that the stack pointer is there
     /// where it was on entry, also where the function took it from memory.
     OwnReturn,
+    /// A caller reads what a function leaves in Go's frame pointer only to save it, for walks
+    /// up the stack.
+    UnreadFramePointer,
     /// A callee of unknown arguments takes no saved register as a stack argument.
     UnpassedSaves,
     /// The same of the frame pointer Go saves.
@@ -75,7 +78,7 @@ pub enum Assumption {
 }
 
 impl Assumption {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::UnreadResult,
         Self::UnseenCallers,
         Self::AlignedStack,
@@ -96,6 +99,7 @@ impl Assumption {
         Self::UnaddressedSaves,
         Self::UnaddressedArguments,
         Self::OwnReturn,
+        Self::UnreadFramePointer,
         Self::UnpassedSaves,
         Self::UnpassedFramePointer,
         Self::UnpassedReturnAddress,
@@ -151,6 +155,9 @@ impl Assumption {
                 "no address computed from the frame or handed out reaches a call's stack arguments"
             }
             Self::OwnReturn => "a return goes back to the function's own caller",
+            Self::UnreadFramePointer => {
+                "a caller reads what a function leaves in Go's frame pointer only to save it"
+            }
             Self::UnpassedSaves => {
                 "a callee of unknown arguments takes no saved register as a stack argument"
             }

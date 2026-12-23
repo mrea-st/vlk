@@ -8,6 +8,7 @@ pub(super) struct TruthLayout {
     fields: Vec<TruthField>,
 }
 
+/// A member, or one of a structure nested in it, at its offset in the whole.
 struct TruthField {
     offset: u64,
     kind: Kind,
@@ -69,31 +70,8 @@ pub(super) fn pointer_layout(
                     .attr_value(gimli::DW_AT_byte_size)
                     .and_then(|value| value.udata_value())
                     .expect("structure size");
-                let mut tree = unit.entries_tree(Some(offset)).expect("structure tree");
-                let root = tree.root().expect("structure root");
-                let mut children = root.children();
                 let mut fields = Vec::new();
-                while let Some(child) = children.next().expect("structure member") {
-                    let entry = child.entry();
-                    if entry.tag() != gimli::DW_TAG_member {
-                        continue;
-                    }
-                    // Bit fields and expression locations need separate layout rules.
-                    if entry.attr_value(gimli::DW_AT_bit_size).is_some() {
-                        continue;
-                    }
-                    let Some(offset) = entry
-                        .attr_value(gimli::DW_AT_data_member_location)
-                        .and_then(|value| value.udata_value())
-                    else {
-                        continue;
-                    };
-                    fields.push(TruthField {
-                        offset,
-                        kind: type_kind(unit, entry.attr_value(gimli::DW_AT_type)),
-                        size: type_size(unit, entry.attr_value(gimli::DW_AT_type)),
-                    });
-                }
+                members(unit, offset, 0, &mut fields);
                 return Some(TruthLayout { size, fields });
             }
             _ => return None,
@@ -104,6 +82,88 @@ pub(super) fn pointer_layout(
         offset = next;
     }
     None
+}
+
+/// Adds the members of the structure `offset` describes, which lies at `base`. In place of
+/// a nested structure, or of an array of them, stand its own members.
+fn members(
+    unit: &gimli::Unit<Slice<'_>>,
+    offset: gimli::UnitOffset,
+    base: u64,
+    fields: &mut Vec<TruthField>,
+) {
+    let mut tree = unit.entries_tree(Some(offset)).expect("structure tree");
+    let mut children = tree.root().expect("structure root").children();
+    while let Some(child) = children.next().expect("structure member") {
+        let entry = child.entry();
+        // Bit fields and expression locations need separate layout rules.
+        if entry.tag() != gimli::DW_TAG_member || entry.attr_value(gimli::DW_AT_bit_size).is_some()
+        {
+            continue;
+        }
+        let Some(at) = entry
+            .attr_value(gimli::DW_AT_data_member_location)
+            .and_then(|value| value.udata_value())
+        else {
+            continue;
+        };
+        let ty = entry.attr_value(gimli::DW_AT_type);
+        if let Some((nested, size, count)) = nested_structures(unit, ty) {
+            for index in 0..count {
+                members(unit, nested, base + at + index * size, fields);
+            }
+        } else {
+            fields.push(TruthField {
+                offset: base + at,
+                kind: type_kind(unit, ty),
+                size: type_size(unit, ty),
+            });
+        }
+    }
+}
+
+/// The structure that a member of type `value` is or is an array of, with its size and how
+/// many of them there are.
+fn nested_structures(
+    unit: &gimli::Unit<Slice<'_>>,
+    value: Option<AttributeValue<Slice<'_>>>,
+) -> Option<(gimli::UnitOffset, u64, u64)> {
+    let mut value = value;
+    let mut count = 1;
+    while let Some(AttributeValue::UnitRef(offset)) = value {
+        let entry = unit.entry(offset).expect("DWARF member type");
+        match entry.tag() {
+            gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {}
+            gimli::DW_TAG_array_type => count *= array_length(unit, offset)?,
+            gimli::DW_TAG_structure_type => {
+                let size = entry
+                    .attr_value(gimli::DW_AT_byte_size)
+                    .and_then(|value| value.udata_value())?;
+                return Some((offset, size, count));
+            }
+            _ => return None,
+        }
+        value = entry.attr_value(gimli::DW_AT_type);
+    }
+    None
+}
+
+/// How many elements all dimensions of an array have together, where the type tells.
+fn array_length(unit: &gimli::Unit<Slice<'_>>, offset: gimli::UnitOffset) -> Option<u64> {
+    let mut tree = unit.entries_tree(Some(offset)).expect("array tree");
+    let mut dimensions = tree.root().expect("array root").children();
+    let mut length = 1;
+    while let Some(dimension) = dimensions.next().expect("array dimension") {
+        let number = |name| {
+            dimension
+                .entry()
+                .attr_value(name)
+                .and_then(|value| value.udata_value())
+        };
+        length *= number(gimli::DW_AT_count)
+            .or_else(|| number(gimli::DW_AT_upper_bound).map(|last| last + 1))?;
+    }
+    Some(length)
 }
 
 #[derive(Default)]
@@ -160,7 +220,7 @@ fn differences(expected: &TruthLayout, got: &Structure) -> Vec<String> {
     }
     for (offset, ty) in &got.fields {
         let Some(field) = expected.fields.iter().find(|field| field.offset == *offset) else {
-            differences.push(format!("access at {offset:#x} has no direct source member"));
+            differences.push(format!("access at {offset:#x} has no source member"));
             continue;
         };
         let width = CType::pointer_to(ty.clone()).pointee_size(8).map(u64::from);
@@ -192,7 +252,7 @@ fn stripped_structure_layouts_match_debug_information() {
     cases.sort();
     assert!(!cases.is_empty());
     let mut output = String::from(
-        "# fixture | metric | correct | wrong | missed\n# Access views compared with direct non-bit-field source members; aggregates are not flattened.\n# Access types and strides need not be declared source types and sizes.\n",
+        "# fixture | metric | correct | wrong | missed\n# Access views compared with the non-bit-field source members. Nested structures, and those in arrays, are flattened:\n# an access is right where one of their own members lies at its offset with its width and type. Unions and arrays of scalars are one member.\n# Access types and strides need not be declared source types and sizes.\n",
     );
     for (case, extension) in cases {
         let expected = truth(&dir.join(format!("{case}.debug.{extension}")));
@@ -310,4 +370,33 @@ fn layout_scores_distinguish_missing_extra_and_wrong_fields() {
         (scores[3].correct, scores[3].wrong, scores[3].missed),
         (0, 1, 0)
     );
+}
+
+#[test]
+fn members_of_nested_structures_and_of_arrays_of_them_have_their_own_offsets() {
+    let layout = |fixture: &str, function: &str| -> Vec<(u64, Option<u64>)> {
+        let path = common::fixtures_dir().join("metrics").join(fixture);
+        let functions = truth(&path);
+        let function = functions
+            .values()
+            .find(|found| found.name == function)
+            .expect("the function");
+        let layout = function.layouts[0].as_ref().expect("a structure");
+        layout
+            .fields
+            .iter()
+            .map(|field| (field.offset, field.size))
+            .collect()
+    };
+    assert_eq!(
+        layout("structs.x86_64.O0.debug.elf", "rect_area"),
+        [0, 4, 8, 12].map(|offset| (offset, Some(4)))
+    );
+    // Sixteen structures of two shorts from 36 on, then the short after them.
+    let shorts: Vec<u64> = layout("struct_calls.x86_64.O0.debug.elf", "state_tally")
+        .into_iter()
+        .filter(|(_, size)| *size == Some(2))
+        .map(|(offset, _)| offset)
+        .collect();
+    assert_eq!(shorts, (36..=100).step_by(2).collect::<Vec<u64>>());
 }

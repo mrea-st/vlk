@@ -12,6 +12,8 @@ use super::flags::Flags;
 ///
 /// An x86 instruction holds an address whole. Elsewhere it takes several instructions:
 /// the one that sets a register has the first part, and the others add numbers to it.
+/// `AArch64` code forms an address from the program counter, wherever it lies, unless it
+/// sets all four parts of the register.
 pub(super) fn mark(
     image: &Image,
     at: u64,
@@ -25,7 +27,9 @@ pub(super) fn mark(
         .range(at..next)
         .map(|(_, address)| *address)
         .collect();
-    if addresses.is_empty() && image.relocated.complete {
+    let number =
+        image.relocated.complete || image.isa == Isa::AArch64 && !sets_every_part(image, at);
+    if addresses.is_empty() && number {
         return;
     }
     let mark = |value: u64, origin: &mut Origin| {
@@ -65,6 +69,18 @@ pub(super) fn mark(
             mark(*value, origin);
         }
     }
+}
+
+/// Whether the instruction at `at` is the first of `movz` and three `movk` that set one
+/// register, as code for addresses of any size does.
+fn sets_every_part(image: &Image, at: u64) -> bool {
+    let Some(code) = image.read_vaddr(at, 16) else {
+        return false;
+    };
+    let mut words = code.as_chunks().0.iter().copied().map(u32::from_le_bytes);
+    let first = words.next().unwrap_or(0);
+    first & 0xff80_0000 == 0xd280_0000
+        && words.all(|word| word & 0xff80_001f == 0xf280_0000 | first & 0x1f)
 }
 
 fn each_constant(expr: &mut Expr, mark: &impl Fn(u64, &mut Origin)) {

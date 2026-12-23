@@ -11,7 +11,7 @@ use vlk_types::types::CType;
 /// The values the function returns where they are more than one: only when every return
 /// holds that many, and only under a convention that has places for them.
 pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister> {
-    if !(ir.convention.several_results() || ir.convention.go_assembly())
+    if !(ir.convention.several_values() || ir.convention.go_assembly())
         || interface.ret_type == CType::Void
         || interface.ret_type.precision().is_some()
         || ir.declared_signature.is_some()
@@ -47,10 +47,11 @@ pub(super) fn own(ir: &FunctionIr, interface: &Interface) -> Vec<ResultRegister>
 }
 
 fn member_type(result: &ResultRegister) -> &'static str {
-    result
-        .ty
-        .precision()
-        .map_or("int64_t", |precision| precision.name())
+    match result.ty.precision() {
+        Some(precision) => precision.name(),
+        None if result.ty == CType::I32 => "int32_t",
+        None => "int64_t",
+    }
 }
 
 /// The type of one value, or the structure of several: named by their number where all are

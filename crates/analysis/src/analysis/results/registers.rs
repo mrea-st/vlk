@@ -53,8 +53,17 @@ pub(crate) fn result_registers(program: &Program, addr: u64) -> Vec<ResultRegist
                 && !super::ignored_by_callers(program, addr),
         )
     };
+    let word = if vlk_arch::arch::register_pairs(image.isa) {
+        CType::I32
+    } else {
+        CType::I64
+    };
     ResultRegister::integers(&convention.integer_results()[..integers])
         .into_iter()
+        .map(|result| ResultRegister {
+            ty: word.clone(),
+            ..result
+        })
         .chain(float_members(
             image.isa,
             image.float_abi,
@@ -90,6 +99,7 @@ pub(crate) fn float_members(
                 // Each register holds eight bytes: a float with another after it would
                 // share the first.
                 Convention::SysV if at + 1 < floats.len() => Precision::Double,
+                _ if !abi.in_registers(8) => Precision::Single,
                 _ => held.unwrap_or(Precision::Double),
             };
             ResultRegister {
@@ -113,7 +123,7 @@ pub(super) fn followed_registers(convention: Convention) -> Vec<u16> {
 }
 
 pub(super) fn float_registers(convention: Convention) -> &'static [u16] {
-    if convention.several_results() {
+    if convention.several_values() {
         convention.float_results()
     } else {
         &[]
@@ -127,7 +137,7 @@ fn of_floats(convention: Convention, uses: u32) -> u32 {
 }
 
 /// Whether a caller of the function at `addr` reads the first integer register after a
-/// call, and the function writes it.
+/// call, or hands it to a function that takes it, and the function writes it.
 fn first_integer_used(program: &Program, addr: u64) -> bool {
     let image = program.image();
     let convention = crate::lift::language_convention(image, addr);
@@ -138,16 +148,44 @@ fn first_integer_used(program: &Program, addr: u64) -> bool {
             stmts.any(|stmt| statement_writes(stmt).contains(&convention.integer_results()[0]))
         })
     };
-    super::uses_by_callers(program, addr)
-        .iter()
-        .any(|(_, uses)| uses.read & first != 0)
-        && (undeclared(image, addr) || written())
+    let handed_on = || {
+        super::uses_by_callers(program, addr)
+            .iter()
+            .any(|(_, uses)| {
+                convention.mixed_results()
+                    && uses.handed.iter().any(|(callee, _, handed)| {
+                        handed & first != 0
+                            && *callee != addr
+                            && !undeclared(image, *callee)
+                            && super::super::summary::summary(program, *callee)
+                                .arguments
+                                .is_some_and(|arguments| {
+                                    let mut registers = arguments.registers();
+                                    registers
+                                        .any(|register| register == convention.integer_results()[0])
+                                })
+                    })
+            })
+    };
+    // One that returns its first argument as it came does not write the register.
+    let argument = convention.mixed_results()
+        && convention.arguments().first() == convention.integer_results().first();
+    first_integer_read(program, addr) && (undeclared(image, addr) || argument || written())
+        || (undeclared(image, addr) || written()) && handed_on()
+}
+
+/// Whether a caller of the function at `addr` reads the first integer register after a call.
+pub(crate) fn first_integer_read(program: &Program, addr: u64) -> bool {
+    let convention = crate::lift::language_convention(program.image(), addr);
+    let first = 1 << (followed_registers(convention).len() - 1);
+    let callers = super::uses_by_callers(program, addr);
+    callers.iter().any(|(_, uses)| uses.read & first != 0)
 }
 
 /// Whether nothing states the result of the function at `addr`, outside Go, and it may be
 /// in float registers.
 fn floats_unstated(image: &Image, addr: u64) -> bool {
-    image.float_abi.in_registers(8) && (undeclared(image, addr) || !super::declared(image, addr))
+    image.float_abi.in_registers(4) && (undeclared(image, addr) || !super::declared(image, addr))
 }
 
 /// The floats a function returns, with the precision where the code tells it. Of a Go
@@ -467,6 +505,50 @@ mod tests {
         let results = results_of_code(Isa::X86_64, &code, &[0, 9]);
         assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
         assert!(results[1].len() < 2, "{:?}", results[1]);
+    }
+
+    #[test]
+    fn a_riscv32_structure_of_a_float_and_another_member_comes_back_in_two_registers() {
+        let words: [u32; 24] = [
+            // A pair of floats: fadd.s fa1, fa0, fa0; fmv.s fa5, fa1; fmv.s fa0, fa5; ret
+            0x00a5_75d3,
+            0x20b5_87d3,
+            0x20f7_8553,
+            0x0000_8067,
+            // Their difference: fsub.s fa0, fa0, fa1; ret
+            0x08b5_7553,
+            0x0000_8067,
+            // The difference of a pair it calls for, handed on in place.
+            0xff01_0113,
+            0x0011_2623,
+            0xfe1f_f0ef,
+            0x00c1_2083,
+            0x0101_0113,
+            0xfe5f_f06f,
+            // A float and an integer: fadd.s fa0, fa0, fa0; addi a0, a0, 2; ret
+            0x00a5_7553,
+            0x0025_0513,
+            0x0000_8067,
+            // Their difference: fcvt.s.w fa5, a0; fsub.s fa0, fa0, fa5; ret
+            0xd005_77d3,
+            0x08f5_7553,
+            0x0000_8067,
+            // The difference of a mixed pair, handed on in place.
+            0xff01_0113,
+            0x0011_2623,
+            0xfe1f_f0ef,
+            0x00c1_2083,
+            0x0101_0113,
+            0xfe1f_f06f,
+        ];
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let starts = [0, 0x10, 0x18, 0x30, 0x3c, 0x48];
+        let mut results = results_of_code(Isa::RiscV32, &code, &starts);
+        assert_eq!(results.remove(0), named(&[(42, "float"), (43, "float")]));
+        assert_eq!(results.remove(2), named(&[(0, "int32_t"), (42, "float")]));
+        for (at, one) in results.iter().enumerate() {
+            assert!(one.len() < 2, "{at}: {one:?}");
+        }
     }
 
     /// `runtime.modf` returns the whole part and the fraction, of which `runtime.floor`

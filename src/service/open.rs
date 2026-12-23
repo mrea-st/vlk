@@ -123,7 +123,7 @@ impl Binary {
         let member = options.member.as_deref();
         let input = match options.raw {
             Some(_) => None,
-            None => Some(loader::Input::read(&path, member)),
+            None => Some(loader::Input::read(&path, member, &crate::lift::scan)),
         };
         let project_path = options.project.clone().unwrap_or_else(|| {
             let slice = match &input {

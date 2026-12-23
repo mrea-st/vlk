@@ -1,9 +1,11 @@
 //! The values of 16 bytes that a function nothing declares takes and returns in vector
 //! registers of `AArch64` and 64-bit `PowerPC`, as its code shows. On `AArch64` an instruction
 //! on a scalar clears the upper half of the register it writes and reads no upper half; on
-//! `PowerPC` scalars are passed in other registers.
+//! `PowerPC` scalars are passed in other registers. What a vectorized loop leaves in such
+//! a register serves something other than the return, and a result does not.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -205,43 +207,37 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     }
     let lows = low_halves(convention);
     let first = *lows.first()?;
-    let returned = vec![
-        Expr::reg(first, 64),
-        Expr::reg(upper_half(image.isa, first), 64),
-    ];
-    super::lifted::set_returns(&mut ir.blocks, &Expr::apply(Operation::Results, returned));
+    // Either the vector or a scalar in another register is what it returns.
+    let mut returned = vec![first, upper_half(image.isa, first), vlk_arch::arch::RETURN];
+    let float = convention.float_results().first().copied();
+    returned.extend(float.filter(|float| *float != first));
+    let scalars = 2..returned.len();
+    let returned = returned.into_iter().map(|register| Expr::reg(register, 64));
+    let returned = Expr::apply(Operation::Results, returned.collect());
+    super::lifted::set_returns(&mut ir.blocks, &returned);
     let ssa = crate::ssa::build(&ir)?;
     let values = Values::of(&ssa, &calls);
-    let used = values.used();
-    let mut result = None;
+    let result = values.result().filter(|_| {
+        let read = |register| super::results::read_by_callers(program, address, register);
+        !read(vlk_arch::arch::RETURN)
+            && (read(upper_half(image.isa, first)) || values.returns_vector(scalars.clone()))
+    });
+    let observed = values.observed(if result.is_some() { 0..2 } else { scalars });
     let mut taken = Taken {
         values: &values,
+        observed: &observed,
         arguments: &lows,
         params: BTreeMap::new(),
     };
     let integer = convention.arguments().first().copied();
     let unread = integer.filter(|register| {
         let entered = ssa.entry.get(register);
-        entered.is_none_or(|value| !used.contains(value))
+        entered.is_none_or(|value| !observed.contains(value))
     });
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             match &stmt.kind {
-                StmtKind::Ret { value, .. } => {
-                    let Some((low, high)) = returned_halves(value) else {
-                        continue;
-                    };
-                    if used.contains(&low) {
-                        continue;
-                    }
-                    for (value, origin) in values.origins(high) {
-                        if let Origin::Made(ty) = origin
-                            && !used.contains(&value)
-                        {
-                            settle(result.get_or_insert_with(CType::vector), ty);
-                        }
-                    }
-                }
+                StmtKind::Ret { .. } => {}
                 StmtKind::Assign { value, .. } if values.kept(value).is_some() => {}
                 StmtKind::Store {
                     value: Expr::Reg { index, .. },
@@ -372,7 +368,11 @@ fn returned_halves(value: &Expr) -> Option<(u16, u16)> {
         return None;
     };
     match args.as_slice() {
-        [Expr::Reg { index: low, .. }, Expr::Reg { index: high, .. }] => Some((*low, *high)),
+        [
+            Expr::Reg { index: low, .. },
+            Expr::Reg { index: high, .. },
+            ..,
+        ] => Some((*low, *high)),
         _ => None,
     }
 }
@@ -393,6 +393,8 @@ enum Made<'a> {
 }
 
 enum Origin<'a> {
+    /// An instruction set it to a constant, which on `AArch64` one on a scalar does too.
+    Constant,
     /// The register held it as the function was called.
     Entry(u16),
     Made(Option<&'a CType>),
@@ -487,10 +489,7 @@ impl<'a> Values<'a> {
                 }
                 Some(Made::Returned(ty)) => found.push((value, Origin::Made(Some(*ty)))),
                 Some(Made::Computed(expr)) => match self.kept(expr) {
-                    // On AArch64 a scalar leaves a zero.
-                    Some((from, _)) if from.is_empty() && self.ssa.ir.isa.powerpc() => {
-                        found.push((value, Origin::Made(None)));
-                    }
+                    Some((from, _)) if from.is_empty() => found.push((value, Origin::Constant)),
                     Some((from, masks)) => {
                         pending.extend(from.into_iter().map(|value| (value, masked || masks)));
                     }
@@ -503,34 +502,122 @@ impl<'a> Values<'a> {
         found
     }
 
-    /// The values that serve more than what the function returns.
-    fn used(&self) -> FxHashSet<u16> {
-        let mut pending = Vec::new();
-        for stmt in self.ssa.ir.blocks.iter().flat_map(|block| &block.stmts) {
-            match &stmt.kind {
-                StmtKind::Ret { .. } => {}
-                StmtKind::Assign { value, .. } if self.kept(value).is_some() => {}
-                _ => {
-                    for operand in stmt.operands() {
-                        for_each_expr_read(operand, &mut |value| pending.push(value));
-                    }
+    /// What each return leaves in the registers `at` of those it lists.
+    fn returned(&self, at: Range<usize>) -> impl Iterator<Item = u16> {
+        let blocks = self.ssa.ir.blocks.iter();
+        let returned = blocks.flat_map(|block| &block.stmts).flat_map(move |stmt| {
+            let args = match &stmt.kind {
+                StmtKind::Ret {
+                    value: Expr::Apply { args, .. },
+                    ..
+                } => args.get(at.clone()).unwrap_or_default(),
+                _ => &[],
+            };
+            args.iter()
+        });
+        returned.filter_map(|value| match value {
+            Expr::Reg { index, .. } => Some(*index),
+            _ => None,
+        })
+    }
+
+    /// The type of the vector the function may return: one it makes, or on `PowerPC` a
+    /// constant.
+    fn result(&self) -> Option<CType> {
+        let mut result = None;
+        for (_, origin) in self.returned(1..2).flat_map(|high| self.origins(high)) {
+            match origin {
+                Origin::Made(ty) => settle(result.get_or_insert_with(CType::vector), ty),
+                Origin::Constant if self.ssa.ir.isa.powerpc() => {
+                    result.get_or_insert_with(CType::vector);
                 }
+                Origin::Constant | Origin::Entry(_) => {}
             }
         }
-        let mut used = FxHashSet::default();
+        result
+    }
+
+    /// Whether the function makes the vector for its return alone, and no scalar for that in
+    /// the registers `scalars`. The lifter writes a constant where an instruction reads it,
+    /// so that one shows no use: it is a result only of a function that does nothing else.
+    fn returns_vector(&self, scalars: Range<usize>) -> bool {
+        let stmts = || self.ssa.ir.blocks.iter().flat_map(|block| &block.stmts);
+        if stmts().any(|stmt| {
+            matches!(
+                stmt.kind,
+                StmtKind::Unsupported { .. } | StmtKind::BrIndirect { .. }
+            )
+        }) {
+            return false;
+        }
+        let otherwise = self.observed(0..2);
+        let made = |at| {
+            let mut made = self.returned(at).flat_map(|value| self.origins(value));
+            made.any(|(value, origin)| {
+                matches!(origin, Origin::Made(_)) && !otherwise.contains(&value)
+            })
+        };
+        let served = self.observed(scalars.clone());
+        let vector = self.returned(0..2).flat_map(|value| self.origins(value));
+        let mut computed = false;
+        for (value, origin) in vector {
+            if matches!(origin, Origin::Made(_)) {
+                if served.contains(&value) {
+                    return false;
+                }
+                computed = true;
+            }
+        }
+        if computed {
+            return !made(scalars);
+        }
+        self.returned(scalars)
+            .all(|value| self.entered.contains_key(&value))
+            && !stmts().any(|stmt| matches!(stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_)))
+    }
+
+    /// The values that serve an effect of the function or the registers `returned` of those
+    /// a return lists.
+    fn observed(&self, returned: Range<usize>) -> FxHashSet<u16> {
+        let masks: Vec<u64> = (0..returned.end)
+            .map(|at| if returned.contains(&at) { u64::MAX } else { 0 })
+            .collect();
+        let mut pending: Vec<u16> = self.returned(returned).collect();
+        for (block, body) in self.ssa.ir.blocks.iter().enumerate() {
+            for (position, stmt) in body.stmts.iter().enumerate() {
+                if matches!(stmt.kind, StmtKind::Ret { .. } | StmtKind::Assign { .. }) {
+                    continue;
+                }
+                for operand in stmt.operands() {
+                    for_each_expr_read(operand, &mut |value| pending.push(value));
+                }
+                let named = stmt.unnamed_call_reads();
+                let implicit = self.ssa.implicit_reads.get(&(block, position));
+                let implicit = implicit.into_iter().flatten();
+                pending.extend(
+                    implicit
+                        .filter(|(register, _)| named.contains(register))
+                        .map(|(_, value)| *value),
+                );
+            }
+        }
+        let mut observed = FxHashSet::default();
         while let Some(value) = pending.pop() {
-            if !used.insert(value) {
+            if !observed.insert(value) {
                 continue;
             }
             match self.made.get(&value) {
                 Some(Made::Joined(args)) => pending.extend(*args),
                 Some(Made::Computed(expr)) => {
-                    pending.extend(self.kept(expr).into_iter().flat_map(|(from, _)| from));
+                    for_each_expr_read(expr, &mut |value| pending.push(value));
                 }
                 Some(Made::Returned(_)) | None => {}
             }
         }
-        used
+        // Of a register an instruction writes in part, the rest may be read by nothing.
+        let bits = crate::ssa::demanded_bits(self.ssa, &masks, &FxHashMap::default());
+        observed.retain(|value| bits.get(value).is_some_and(|bits| *bits != 0));
+        observed
     }
 }
 
@@ -538,6 +625,8 @@ impl<'a> Values<'a> {
 /// either half where they pass no scalar: the type of each, and whether it only stores it.
 struct Taken<'a> {
     values: &'a Values<'a>,
+    /// The values the function does anything with.
+    observed: &'a FxHashSet<u16>,
     /// The low halves of the argument registers.
     arguments: &'a [u16],
     params: BTreeMap<u16, (CType, bool)>,
@@ -545,10 +634,13 @@ struct Taken<'a> {
 
 impl Taken<'_> {
     fn at(&mut self, value: u16, ty: Option<&CType>, stored: bool) {
-        for (_, origin) in self.values.origins(value) {
+        for (value, origin) in self.values.origins(value) {
             let Origin::Entry(register) = origin else {
                 continue;
             };
+            if !self.observed.contains(&value) {
+                continue;
+            }
             let isa = self.values.ssa.ir.isa;
             let low = self.arguments.iter().find(|low| {
                 upper_half(isa, **low) == register

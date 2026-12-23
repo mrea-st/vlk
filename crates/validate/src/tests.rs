@@ -679,6 +679,43 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
 }
 
 #[test]
+fn what_a_function_leaves_in_the_frame_pointer_of_go_is_assumed_unread() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    use vlk_types::types::Convention;
+    let verdict = |convention, register: u16| {
+        let mut before = FunctionIr::single_block(
+            vlk_base::target::Isa::AArch64,
+            vec![
+                assign(register, 64, Expr::reg(6, 64)),
+                Stmt::ret(Expr::reg(0, 64)),
+            ],
+        );
+        before.convention = convention;
+        let mut after = before.clone();
+        after.blocks[0].stmts.remove(0);
+        let boundary = Boundary {
+            returns: boundary::changed(&before),
+            ..Boundary::default()
+        };
+        let application = product::Application {
+            compared: compared(&before, &boundary),
+            ..whole_application(before.clone(), &after)
+        };
+        product::check(&application, 50_000_000, 1_000_000_000)
+    };
+    assert_eq!(verdict(Convention::GoArm64, 29), product::Verdict::Proved);
+    for (convention, register) in [(Convention::GoArm64, 28), (Convention::Aapcs64, 29)] {
+        let verdict = verdict(convention, register);
+        assert!(
+            matches!(verdict, product::Verdict::NotProved { .. }),
+            "{verdict:?}"
+        );
+    }
+}
+
+#[test]
 fn a_wider_result_is_compared_whole() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;

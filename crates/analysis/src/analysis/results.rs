@@ -116,15 +116,9 @@ pub(crate) fn stated_results(image: &Image, addr: u64) -> Option<usize> {
         return None;
     }
     let filled = vlk_loader::loader::dwarf::go_results::result_registers(image, addr);
-    filled.map(|filled| filled.integers).or_else(|| {
-        image
-            .go_types
-            .get_or_init(|| vlk_loader::loader::go::types::read(image))
-            .methods
-            .get(&addr)
-            .copied()
-            .flatten()
-    })
+    filled
+        .map(|filled| filled.integers)
+        .or_else(|| image.go_types().methods.get(&addr).copied().flatten())
 }
 
 /// How many result registers past the first integer one the function returns values in.
@@ -161,7 +155,7 @@ pub fn multiple_results(
     let functions: std::collections::BTreeSet<u64> = called.chain([ir.addr]).collect();
     functions
         .into_iter()
-        .filter(|&addr| crate::lift::language_convention(program.image(), addr).several_results())
+        .filter(|&addr| crate::lift::language_convention(program.image(), addr).several_values())
         .map(|addr| (addr, result_registers(program, addr)))
         .filter(|(_, results)| results.len() > 1)
         .collect()
@@ -250,10 +244,10 @@ fn further_uses(image: &Image, blocks: &[Block]) -> BTreeMap<u64, ResultUse> {
     for (index, block) in blocks.iter().enumerate() {
         for (at, stmt) in block.stmts.iter().enumerate() {
             if let StmtKind::Call(Call { convention, .. }) = &stmt.kind
-                && convention.several_results()
+                && convention.several_values()
                 && let Some(target) = crate::lift::called(image, stmt)
                 && let returned = crate::lift::language_convention(image, target)
-                && returned.several_results()
+                && returned.several_values()
             {
                 let successors = successors
                     .get_or_insert_with(|| vlk_ir::ir::cfg::Cfg::normal(blocks).successors);
@@ -278,6 +272,12 @@ fn follow(
     uses: &mut ResultUse,
 ) {
     let all = (1u32 << registers.len()) - 1;
+    let bits = |read: &FxHashSet<u16>| {
+        let among = registers.iter().enumerate();
+        among
+            .filter(|(_, register)| read.contains(register))
+            .fold(0, |bits, (position, _)| bits | 1 << position)
+    };
     // Go keeps no value in a register over a call, so what a path from this one reads
     // before anything writes it is what the callee left there.
     let mut reached: FxHashMap<usize, u32> = FxHashMap::default();
@@ -295,6 +295,13 @@ fn follow(
                 // Another call writes them all. Its callee takes from here the arguments
                 // it reads, which for Go are those its arguments list.
                 StmtKind::Call(call) => {
+                    let mut read = FxHashSet::default();
+                    if let Some(target) = &call.through {
+                        value_reads(target, &mut read);
+                    }
+                    let read = pending & bits(&read);
+                    uses.read |= read;
+                    pending &= !read;
                     if let Some(callee) = call.target
                         && call.through.is_none()
                         && (!call.convention.go_registers()
@@ -331,16 +338,11 @@ fn follow(
             {
                 read.remove(&dest.index);
             }
-            let written = vlk_ir::ir::visit::statement_writes(stmt);
-            for (position, register) in registers.iter().enumerate() {
-                let bit = 1 << position;
-                if pending & bit != 0 && read.contains(register) {
-                    uses.read |= bit;
-                    pending &= !bit;
-                } else if written.contains(register) {
-                    pending &= !bit;
-                }
-            }
+            let written = vlk_ir::ir::visit::statement_writes(stmt)
+                .into_iter()
+                .collect();
+            uses.read |= pending & bits(&read);
+            pending &= !(bits(&read) | bits(&written));
             if pending == 0 {
                 break;
             }
@@ -661,8 +663,8 @@ fn reads(
                             && *target == addr
                         {
                             let from = (index, position + 1);
-                            match fate(&blocks, &successors, from, result, &mut |target| {
-                                handed(program, target, result, &mut known)
+                            match fate(&blocks, &successors, from, result, &mut |call| {
+                                handed(program, call, result, &mut known)
                             }) {
                                 Fate::Read => read = true,
                                 Fate::Returned => returned = true,
@@ -826,23 +828,71 @@ fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
     false
 }
 
-/// What the function at `target` does with the value the register of `result` has when it
+/// Whether some caller of `addr` itself computes with what a call leaves in `register`.
+/// Neither passing nor returning it on tells that, for a caller may leave it by accident.
+pub(super) fn read_by_callers(program: &Program, addr: u64, register: u16) -> bool {
+    callers(program, addr).iter().chain([&addr]).any(|&caller| {
+        let Some(blocks) = body(program, caller) else {
+            return false;
+        };
+        let mut pending = Vec::new();
+        for (index, block) in blocks.iter().enumerate() {
+            for (position, stmt) in block.stmts.iter().enumerate() {
+                if matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. }) if *target == addr)
+                {
+                    pending.push((index, position + 1));
+                }
+            }
+        }
+        if pending.is_empty() {
+            return false;
+        }
+        let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
+        let mut seen = FxHashSet::default();
+        while let Some((index, position)) = pending.pop() {
+            let fate = blocks[index].stmts[position..].iter().find_map(|stmt| {
+                if matches!(&stmt.kind, StmtKind::Call(_) | StmtKind::Unsupported { .. }) {
+                    return Some(Fate::Unused);
+                }
+                event(stmt, register, &mut |_| Fate::Unused)
+            });
+            match fate {
+                Some(Fate::Read) => return true,
+                Some(_) => {}
+                None => {
+                    let unseen = successors[index].iter().filter(|next| seen.insert(**next));
+                    pending.extend(unseen.map(|next| (*next, 0)));
+                }
+            }
+        }
+        false
+    })
+}
+
+/// What the function `call` reaches does with the value the register of `result` has when it
 /// is called. `known` holds the answers so far, None for a function under way.
 fn handed(
     program: &Program,
-    target: u64,
+    call: &Stmt,
     result: Followed,
     known: &mut FxHashMap<u64, Option<Fate>>,
 ) -> Fate {
     const UNDER_WAY: usize = 64;
+    let image = program.image();
+    let Some(target) = crate::lift::called(image, call) else {
+        return Fate::Read;
+    };
     if let Some(fate) = known.get(&target) {
         return fate.unwrap_or(Fate::Read);
     }
     if known.values().filter(|fate| fate.is_none()).count() == UNDER_WAY {
         return Fate::Read;
     }
-    let named = super::summary::by_name(program.image(), target).arguments;
-    if named.is_some_and(|named| {
+    let named = match image.imports.get(&target) {
+        Some(name) if !image.functions.contains_key(&target) => super::summary::import(image, name),
+        _ => super::summary::by_name(image, target),
+    };
+    if named.arguments.is_some_and(|named| {
         named.further.is_none() && named.registers().all(|taken| taken != result.register)
     }) {
         return Fate::Unused;
@@ -850,8 +900,8 @@ fn handed(
     known.insert(target, None);
     let fate = body(program, target).map_or(Fate::Read, |blocks| {
         let successors = vlk_ir::ir::cfg::Cfg::normal(&blocks).successors;
-        fate(&blocks, &successors, (0, 0), result, &mut |target| {
-            handed(program, target, result, known)
+        fate(&blocks, &successors, (0, 0), result, &mut |call| {
+            handed(program, call, result, known)
         })
     });
     known.insert(target, Some(fate));
@@ -866,7 +916,7 @@ fn fate(
     successors: &[Vec<usize>],
     from: (usize, usize),
     result: Followed,
-    handed: &mut dyn FnMut(u64) -> Fate,
+    handed: &mut dyn FnMut(&Stmt) -> Fate,
 ) -> Fate {
     let mut worst = Fate::Unused;
     let mut seen = FxHashSet::default();
@@ -899,14 +949,17 @@ fn fate(
     worst
 }
 
-fn may_be_first_argument(stmt: &Stmt, register: u16) -> bool {
+/// Whether `register` is the first argument of a call, or where it counts the floats it
+/// passes.
+fn may_be_passed(stmt: &Stmt, register: u16) -> bool {
     matches!(&stmt.kind, StmtKind::Call(Call { convention, .. })
-        if [convention.arguments(), convention.float_arguments()]
-            .iter()
-            .any(|registers| registers.first() == Some(&register)))
+        if crate::lift::counts_floats_in(*convention) == Some(register)
+            || [convention.arguments(), convention.float_arguments()]
+                .iter()
+                .any(|registers| registers.first() == Some(&register)))
 }
 
-fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Option<Fate> {
+fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(&Stmt) -> Fate) -> Option<Fate> {
     let reads = |expr: &Expr| {
         let mut read = rustc_hash::FxHashSet::default();
         vlk_ir::ir::visit::collect_reads(expr, &mut read);
@@ -944,13 +997,11 @@ fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Opt
             ..
         } => Some(Fate::Read),
         // A call whose arguments are unknown may take the result as one,
-        // where the register is also the first argument.
+        // where the register also passes one.
         Stmt {
-            kind: StmtKind::Call(Call {
-                args: None, target, ..
-            }),
+            kind: StmtKind::Call(Call { args: None, .. }),
             ..
-        } if may_be_first_argument(stmt, register) => match target.map_or(Fate::Read, handed) {
+        } if may_be_passed(stmt, register) => match handed(stmt) {
             // It leaves the value where it was.
             Fate::Returned => None,
             fate => Some(fate),
@@ -978,7 +1029,7 @@ fn event(stmt: &Stmt, register: u16, handed: &mut dyn FnMut(u64) -> Fate) -> Opt
 
 pub(crate) mod left;
 pub(crate) mod registers;
-pub(crate) use registers::{float_members, result_registers};
+pub(crate) use registers::{first_integer_read, float_members, result_registers};
 mod returned;
 
 #[cfg(test)]

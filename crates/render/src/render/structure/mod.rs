@@ -77,6 +77,7 @@ fn clean(nodes: &mut Vec<Node>, entries: &FxHashSet<u64>, ir: &FunctionIr) {
     cleanup::hoist_shared_tails(nodes);
     short_circuit::fold_conditions(nodes);
     cleanup::drop_empty_branches(nodes);
+    node::for_each_sequence(nodes, &mut cleanup::put_equalities_first);
     prune(nodes);
 }
 

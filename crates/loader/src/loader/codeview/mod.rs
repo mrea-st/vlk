@@ -11,10 +11,10 @@ mod types;
 #[cfg(test)]
 use inputs::type_stream;
 
-use crate::loader::Image;
 use crate::loader::aggregates::is_aggregate;
 use crate::loader::dwarf::{FunctionTypes, UnitTypes};
 use crate::loader::unread::Unread;
+use crate::loader::{Image, Scan};
 use object::{Object, ObjectSection, SectionIndex};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -94,7 +94,30 @@ impl CodeViewData {
             .collect()
     }
 
-    pub fn function_types(&self, image: &Image, addr: u64) -> Option<FunctionTypes> {
+    /// Finds the frame register in the prologues whose unwind information does not tell it.
+    pub(super) fn find_frame_registers(&mut self, image: &Image, scan: &dyn Scan) {
+        for procedure in &mut self.procedures {
+            let Some(frame) = procedure
+                .frame
+                .as_mut()
+                .filter(|frame| frame.lacks_register())
+            else {
+                continue;
+            };
+            let size = procedure.size.min(frame.prologue.into());
+            if procedure
+                .variables
+                .iter()
+                .any(|(_, _, base, _)| *base == machine::Base::Frame)
+                && let Some(code) = image.read_vaddr(procedure.addr, size)
+                && let Some((at, above)) = scan.frame_register(code)
+            {
+                frame.set_register(at, above);
+            }
+        }
+    }
+
+    pub fn function_types(&self, addr: u64) -> Option<FunctionTypes> {
         let by_address = self.by_address.get_or_init(|| {
             let mut found = FxHashMap::default();
             for (index, procedure) in self.procedures.iter().enumerate() {
@@ -129,7 +152,7 @@ impl CodeViewData {
                 target = inner;
             }
         }
-        signature.locals = symbols::locals(self, image, procedure);
+        signature.locals = symbols::locals(self, procedure);
         Some(signature)
     }
 

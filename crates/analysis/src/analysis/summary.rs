@@ -17,7 +17,9 @@ use vlk_loader::loader::Image;
 use vlk_program::program::{
     Arguments, Further, Kinds, ParameterKinds, Program, Returned, Source, Summary,
 };
-use vlk_types::types::{AbiLocation, Convention, Passing, RegisterClass, Registers, ValueAbi};
+use vlk_types::types::{
+    AbiLocation, Convention, Passing, Precision, RegisterClass, Registers, ValueAbi,
+};
 
 /// Functions of the Go and Rust runtimes that never return, which the
 /// analysis cannot always prove: they throw, panic or exit through code it
@@ -137,6 +139,8 @@ pub fn parameter_kinds(program: &Program, addr: u64) -> ParameterKinds {
                     &blocks,
                     &image.landing_pads_of(extent),
                     Typing::Typed,
+                    &lookup,
+                    facts.summaries.get(addr).unwrap_or_default().float_return != 0,
                 );
                 merge_kinds(by_name, kinds_of(program, addr, &signature, &blocks))
             })
@@ -218,12 +222,7 @@ fn known_runtime_summary(program: &Program, addr: u64) -> Option<Summary> {
     // summary is given for not walking there.
     let (integers, floats, noreturn, narrow_return, stack) = if name == "runtime.morestack_noctxt" {
         let stack = if convention == vlk_types::types::Convention::GoAbi0 {
-            let Some(arg_size) = image
-                .go_argument_sizes
-                .get()
-                .and_then(|sizes| sizes.get(&addr))
-                .copied()
-            else {
+            let Some(arg_size) = image.go_argument_sizes.get(&addr).copied() else {
                 return None;
             };
             let Some(bytes) = arg_size.checked_add(7) else {
@@ -1165,7 +1164,13 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
                 further: None,
             });
         }
-        let floats = prototype.params.iter().filter(in_float_register).count();
+        let singles: Vec<bool> = prototype
+            .params
+            .iter()
+            .filter(in_float_register)
+            .map(|ty| ty.held(image.isa, image.float_abi).precision() == Some(Precision::Single))
+            .collect();
+        let floats = singles.len();
         let integers = prototype.params.len() - floats;
         let float_registers = convention.float_arguments();
         // On i386 those past the registers are words on the stack.
@@ -1191,10 +1196,18 @@ fn named(image: &Image, name: &str, imported: bool) -> Summary {
         } else {
             floats.min(float_registers.len())
         };
+        let mut arguments = arguments.with_floats(&float_registers[..floats]);
+        for (register, _) in float_registers
+            .iter()
+            .zip(singles)
+            .filter(|(_, single)| *single)
+        {
+            arguments.take_single(*register);
+        }
         Arc::new(Arguments {
             source: Source::Declared,
             further,
-            ..arguments.with_floats(&float_registers[..floats])
+            ..arguments
         })
     });
     Summary {
@@ -1306,6 +1319,8 @@ struct CachedSignature {
     blocks: Arc<Vec<Block>>,
     signature: Arc<signature::Signature>,
     typing: Typing,
+    /// Whether the function returns a float, which its callers may tell.
+    float: bool,
 }
 
 impl CachedSignature {
@@ -1316,7 +1331,16 @@ impl CachedSignature {
             Typing::Untyped => {
                 let extent = addr..addr.saturating_add(size_of(program.image(), function));
                 let pads = program.image().landing_pads_of(extent);
-                recover_signature(program, function, &self.blocks, &pads, Typing::Typed).params
+                recover_signature(
+                    program,
+                    function,
+                    &self.blocks,
+                    &pads,
+                    Typing::Typed,
+                    &|target| program.facts().summaries.get(target).unwrap_or_default(),
+                    self.float,
+                )
+                .params
             }
         };
         left(
@@ -1338,8 +1362,12 @@ fn recover_signature(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     typing: Typing,
+    summaries: crate::lift::Summaries<'_>,
+    float: bool,
 ) -> signature::Signature {
-    let signature = signature::recover_for(program, function, blocks, landing_pads, typing);
+    let recover = |blocks: &[Block]| {
+        signature::recover_for(program, function, blocks, landing_pads, typing, summaries)
+    };
     let may_return_nothing = matches!(
         crate::lift::convention_of(program, function.addr),
         vlk_types::types::Convention::Aapcs64
@@ -1355,12 +1383,21 @@ fn recover_signature(
         .flat_map(|block| &block.stmts)
         .any(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, vlk_arch::arch::RETURN));
     if !may_return_nothing {
-        return signature;
+        return recover(blocks);
     }
     let mut returning_nothing = blocks.to_vec();
     super::lifted::set_returns(&mut returning_nothing, &vlk_ir::ir::Expr::number(0));
-    let without =
-        signature::recover_for(program, function, &returning_nothing, landing_pads, typing);
+    let without = recover(&returning_nothing);
+    // The first argument left in the integer register is no result beside a float, but
+    // where both may be the members of a structure and a caller reads it.
+    let convention = crate::lift::convention_of(program, function.addr);
+    if float
+        && !(convention.mixed_results()
+            && super::results::first_integer_read(program, function.addr))
+    {
+        return without;
+    }
+    let signature = recover(blocks);
     // Whether the callers read the result is asked only where it decides the
     // signature: answering it lifts them.
     if without != signature && super::results::ignored_by_callers(program, function.addr) {
@@ -1419,6 +1456,33 @@ fn declared_places(program: &Program, addr: u64) -> Option<(Registers, usize)> {
 
 pub(crate) fn declared_registers(program: &Program, addr: u64) -> Option<Registers> {
     declared_places(program, addr).map(|(registers, _)| registers)
+}
+
+/// The registers in which the declaration of the function at `addr` places a single float
+/// that leaves their upper half open.
+pub(crate) fn declared_singles(program: &Program, addr: u64) -> Registers {
+    let image = program.image();
+    if vlk_arch::arch::register_pairs(image.isa) || image.isa.powerpc() {
+        return Registers::default();
+    }
+    let places = vlk_loader::loader::dwarf::function_types(image, addr).and_then(|types| {
+        let abi = image.abi(crate::lift::convention_of(program, addr));
+        super::abi::places(&types, abi).ok()
+    });
+    let single = |value: ValueAbi| match value.passing {
+        Passing::Direct(pieces) => match pieces.as_slice() {
+            [piece] if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 => {
+                match piece.location {
+                    AbiLocation::Register(register) => Some(register),
+                    AbiLocation::Stack(_) => None,
+                }
+            }
+            _ => None,
+        },
+        Passing::Indirect { .. } => None,
+    };
+    let values = places.into_iter().flat_map(|places| places.arguments);
+    values.filter_map(single).collect()
 }
 
 /// Makes the jumps of `blocks` through pointers calls and lists the parameters the
@@ -1490,8 +1554,23 @@ fn compute(
     let convention = crate::lift::convention_of(program, addr);
     let extent = addr..addr.saturating_add(size_of(image, function));
     let landing_pads = image.landing_pads_of(extent);
+    let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
+    let float_return = super::declared_result::float_result(
+        program,
+        addr,
+        &blocks,
+        super::declared_result::declared_result(program, addr).as_ref(),
+        float_abi,
+        &|target| summaries(target).float_return,
+    )
+    .map_or(0, super::x87_result::X87Result::bytes);
+    let float = float_return != 0;
     let signature = match seen {
-        Some(before) if Arc::ptr_eq(&before.lifted, &lifted) && before.unseen == unseen => {
+        Some(before)
+            if Arc::ptr_eq(&before.lifted, &lifted)
+                && before.unseen == unseen
+                && before.float == float =>
+        {
             before.signature.clone()
         }
         _ => Arc::new(recover_signature(
@@ -1500,12 +1579,13 @@ fn compute(
             &blocks,
             &landing_pads,
             typing,
+            summaries,
+            float,
         )),
     };
     let runtime = super::runtime::declaration(program, addr);
     // Go passes and returns as declared, whatever the code shows.
     let go_runtime = runtime.filter(|_| image.go_code(addr));
-    let float_abi = crate::lift::soft_float::float_abi_at(image, addr);
     let (declared, declared_stack) = declared_places(program, addr)
         .map_or((None, 0), |(registers, stack)| (Some(registers), stack));
     let complete = matches!(super::calls::declaration(image, addr), Ok(Some(declaration))
@@ -1538,9 +1618,8 @@ fn compute(
     // passes: no more registers carry arguments than that.
     let argument_bytes = image
         .go_argument_sizes
-        .get()
+        .get(&addr)
         .filter(|_| image.go_code(addr))
-        .and_then(|sizes| sizes.get(&addr))
         .map_or(usize::MAX, |&bytes| bytes as usize)
         // Its function data may list each register that passes one.
         .min(vlk_loader::loader::go::argument_registers(image, addr).unwrap_or(usize::MAX));
@@ -1639,15 +1718,7 @@ fn compute(
         ),
         // One returning on the stack leaves no float either.
         float_return: if signature.stack_results.is_empty() {
-            super::declared_result::float_result(
-                program,
-                addr,
-                &blocks,
-                super::declared_result::declared_result(program, addr).as_ref(),
-                float_abi,
-                &|target| summaries(target).float_return,
-            )
-            .map_or(0, super::x87_result::X87Result::bytes)
+            float_return
         } else {
             0
         },
@@ -1666,6 +1737,7 @@ fn compute(
             blocks,
             signature,
             typing,
+            float,
         }),
     )
 }
@@ -1684,7 +1756,7 @@ fn passed_unread(
             if vlk_ir::ir::visit::reads_register(through, register));
         !through
             && crate::lift::unread_arguments(image, summaries, call)
-                .any(|(_, passed, _)| passed == register)
+                .any(|argument| argument.register == register)
     };
     let passed = signature.only_passed.iter();
     passed
@@ -1744,6 +1816,13 @@ fn taken(
         arguments.push_stack(convention, slot, &[width(slot)], false);
     }
     let mut arguments = arguments.with_floats(&convention.float_arguments()[..places.floats]);
+    for param in &signature.params {
+        if signature.arguments.contains(param.index)
+            && param.ty.precision() == Some(Precision::Single)
+        {
+            arguments.take_single(param.index);
+        }
+    }
     if let Some(read) = places.read {
         let declared = places
             .declared

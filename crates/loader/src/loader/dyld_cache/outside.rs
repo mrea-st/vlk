@@ -12,7 +12,10 @@ use object::{Endian as _, Endianness, ReadRef, macho};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{Image, Space, parse_image};
-use crate::loader::Section;
+use crate::loader::discover::Reference;
+use crate::loader::{Scan, Section};
+use vlk_arch::arch::aarch64::{added, branch_target, page};
+use vlk_base::target::Isa;
 
 /// Instructions read at a branch target to follow a stub between images.
 const STUB_INSTRUCTIONS: u64 = 4;
@@ -92,6 +95,7 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
     space: &Space<'data, R>,
     images: &[(String, u64)],
     image: &Image<'data>,
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Outside {
     let index = index(space, images, &image.libraries);
     let inside = |address: u64| image.ranges.iter().any(|range| range.contains(&address));
@@ -112,33 +116,28 @@ pub(super) fn names<'data, R: ReadRef<'data>>(
             data.entry(address).or_insert_with(|| name.to_owned());
         }
     };
-    for (start, place) in &image.code {
-        if image.x86_64 {
-            for address in x86_64_references(&image.bytes[place.clone()], *start) {
-                reached(address, &mut functions, &mut data);
-            }
-            continue;
-        }
-        let words = image.bytes[place.clone()].as_chunks::<4>().0;
-        let mut pages = [None::<u64>; 32];
-        for (position, word) in words.iter().enumerate() {
-            let word = u32::from_le_bytes(*word);
-            let pc = start + position as u64 * 4;
-            if let Some(address) = addressed(word, pc, &mut pages) {
-                reached(address, &mut functions, &mut data);
-            }
-            let Some(target) = branch_target(word, pc) else {
-                continue;
-            };
-            // A call may change the registers; code after a jump may be
-            // reached from elsewhere.
-            pages = [None; 32];
-            if inside(target) || functions.contains_key(&target) {
-                continue;
-            }
-            if let Some((name, size)) = resolve(space, &index, target) {
-                functions.insert(target, (name.to_owned(), size));
-            }
+    let isa = if image.x86_64 {
+        Isa::X86_64
+    } else {
+        Isa::AArch64
+    };
+    if let Some(scan) = scan(isa) {
+        for (start, place) in &image.code {
+            scan.references(&image.bytes[place.clone()], *start, &mut |reference| {
+                let target = match reference {
+                    Reference::Branch(target) if !image.x86_64 => target,
+                    Reference::Branch(target) | Reference::Data(target) => {
+                        reached(target, &mut functions, &mut data);
+                        return;
+                    }
+                };
+                if !inside(target)
+                    && !functions.contains_key(&target)
+                    && let Some((name, size)) = resolve(space, &index, target)
+                {
+                    functions.insert(target, (name.to_owned(), size));
+                }
+            });
         }
     }
     let mut pointers = Vec::new();
@@ -406,78 +405,6 @@ fn add_exports(index: &mut Index, endian: Endianness, trie: &[u8], base: u64) {
     }
 }
 
-/// What an `add` (immediate, 64-bit) adds.
-fn added(word: u32) -> Option<u64> {
-    let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
-    (word & 0xff80_0000 == 0x9100_0000).then(|| u64::from((word >> 10) & 0xfff) << shift)
-}
-
-/// The address the instruction `word` at `pc` forms from a page an
-/// `adrp` put in its base register: `add` with an immediate, or a load or
-/// store at an unsigned offset. `pages` holds the page each register holds
-/// from an `adrp`, and forgets one another instruction may write.
-fn addressed(word: u32, pc: u64, pages: &mut [Option<u64>; 32]) -> Option<u64> {
-    let rd = (word & 31) as usize;
-    let rn = ((word >> 5) & 31) as usize;
-    if let Some(page) = vlk_arch::arch::aarch64::page(word, pc) {
-        pages[rd] = Some(page);
-        return None;
-    }
-    let address = if let Some(immediate) = added(word) {
-        pages[rn].map(|page| page.wrapping_add(immediate))
-    } else if word & 0x3b00_0000 == 0x3900_0000 {
-        // ldr, str and their narrower and float forms, unsigned offset
-        let scale = (word >> 30)
-            | if word & 0x0480_0000 == 0x0480_0000 {
-                4
-            } else {
-                0
-            };
-        pages[rn].map(|page| page.wrapping_add(u64::from((word >> 10) & 0xfff) << scale.min(4)))
-    } else {
-        None
-    };
-    pages[rd] = None;
-    let pair = word & 0x3a00_0000 == 0x2800_0000;
-    if pair {
-        pages[((word >> 10) & 31) as usize] = None;
-    }
-    if pair && word & 0x0080_0000 != 0 || word & 0x3b20_0400 == 0x3800_0400 {
-        // The base register is written back.
-        pages[rn] = None;
-    }
-    address
-}
-
-/// The addresses the x86-64 code `bytes` at `start` reaches: the targets
-/// of its direct branches and the places its RIP-relative operands name.
-fn x86_64_references(bytes: &[u8], start: u64) -> Vec<u64> {
-    use iced_x86::{Decoder, DecoderOptions, OpKind, Register};
-    let mut addresses = Vec::new();
-    for instruction in Decoder::with_ip(64, bytes, start, DecoderOptions::NONE) {
-        if instruction.is_invalid() {
-            continue;
-        }
-        if matches!(instruction.op0_kind(), OpKind::NearBranch64) {
-            addresses.push(instruction.near_branch64());
-        } else if instruction.is_ip_rel_memory_operand()
-            && instruction.memory_base() == Register::RIP
-        {
-            addresses.push(instruction.ip_rel_memory_address());
-        }
-    }
-    addresses
-}
-
-/// The target of an `AArch64` `b` or `bl` at `pc`.
-pub(super) fn branch_target(word: u32, pc: u64) -> Option<u64> {
-    if word & 0x7c00_0000 != 0x1400_0000 {
-        return None;
-    }
-    let offset = i64::from((word << 6) as i32 >> 6) * 4;
-    pc.checked_add_signed(offset)
-}
-
 /// The name of the export a branch to `target` reaches, the export there
 /// or the one a stub there jumps to, and the size of what is at `target`.
 fn resolve<'index, 'data, R: ReadRef<'data>>(
@@ -506,7 +433,7 @@ pub(super) fn follow_stub<'data, R: ReadRef<'data>>(
         let pc = address + position as u64 * 4;
         let rd = (word & 31) as usize;
         let rn = ((word >> 5) & 31) as usize;
-        if let Some(page) = vlk_arch::arch::aarch64::page(word, pc) {
+        if let Some(page) = page(word, pc) {
             registers[rd] = Some(page);
         } else if let Some(immediate) = added(word) {
             registers[rd] = registers[rn].map(|base| base.wrapping_add(immediate));

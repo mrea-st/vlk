@@ -310,8 +310,24 @@ pub(super) fn recover_for(
     blocks: &[Block],
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     typing: Typing,
+    summaries: crate::lift::Summaries<'_>,
 ) -> Signature {
     let image = program.image();
+    let takes_single = |stmt: &Stmt, register: u16| {
+        let StmtKind::Call(Call {
+            target, through, ..
+        }) = &stmt.kind
+        else {
+            return false;
+        };
+        let callee = match (target, through) {
+            (_, Some(through)) => crate::lift::import_called(image, through),
+            (Some(target), None) => Some(summaries(*target)),
+            (None, None) => None,
+        };
+        let arguments = callee.and_then(|callee| callee.arguments);
+        arguments.is_some_and(|arguments| arguments.singles().any(|single| single == register))
+    };
     let convention = crate::lift::convention_of(program, function.addr);
     let stored = crate::lift::only_stored(program, function.addr);
     let unset = |register| super::import_arguments::left_unset(program, function.addr, register);
@@ -322,6 +338,7 @@ pub(super) fn recover_for(
         convention,
         image.go_code(function.addr),
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
+        &takes_single,
         stored,
         &unset,
         typing,
@@ -629,6 +646,7 @@ fn add_register_parameters(
         &registers,
         &[],
         callees,
+        &|_, _| false,
     );
     if !recovered.known_inputs {
         return;
@@ -685,12 +703,14 @@ pub fn recover_with(
         convention,
         go,
         callees,
+        &|_, _| false,
         Registers::default(),
         &|_| false,
         Typing::Typed,
     )
 }
 
+/// `takes_single` tells whether a call takes a float of single precision in a register,
 /// `stored` are the registers whose value on entry the body stores and never reads, and
 /// `unset` tells of another whether the calls show that nothing passes one.
 #[expect(
@@ -704,6 +724,7 @@ fn recover_in(
     convention: Convention,
     go: bool,
     callees: CalleePrototypeLookup<'_>,
+    takes_single: &dyn Fn(&Stmt, u16) -> bool,
     stored: Registers,
     unset: &dyn Fn(u16) -> bool,
     typing: Typing,
@@ -721,6 +742,7 @@ fn recover_in(
         arguments,
         float_arguments,
         callees,
+        takes_single,
     );
     drop_stored(&mut recovered, blocks, stored);
     drop_unset(&mut recovered, blocks, arguments, float_arguments, unset);
@@ -1356,6 +1378,7 @@ fn register_inputs(
     arguments: &[u16],
     float_arguments: &[u16],
     callees: CalleePrototypeLookup<'_>,
+    takes_single: &dyn Fn(&Stmt, u16) -> bool,
 ) -> RegisterInputs {
     // AArch64's indirect result register is no argument, but whether the
     // body reads it says whether the function returns through memory.
@@ -1577,9 +1600,11 @@ fn register_inputs(
                         }
                         _ => stmt.operands().into_iter().collect(),
                     };
+                    let handed = |value: &Expr| matches!(value, Expr::Reg { index, .. } if *index == register);
                     if operands.into_iter().any(|value| {
                         crate::ssa::read_for(value, register, u64::MAX)
                             .is_some_and(|read| read >> 32 != 0)
+                            && !(handed(value) && takes_single(stmt, register))
                     }) {
                         wide_inputs.insert(register);
                     }

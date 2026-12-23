@@ -262,6 +262,35 @@ fn a_caller_sees_no_local_of_webassembly_and_no_register_that_holds_a_constant()
 }
 
 #[test]
+fn a_jump_through_a_table_does_not_take_the_way_past_it() {
+    let left = |convention, case| {
+        let block = |start, stmts| Block { start, stmts };
+        let switch = Stmt::from(StmtKind::Switch {
+            width: 32,
+            index: r(7),
+            cases: vec![(0, 2), (1, case)],
+            default: Some(3),
+            open: false,
+        });
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![Stmt::brif(Cond::Hi, r(7), Expr::number(1), 3)],
+        );
+        ir.convention = convention;
+        ir.blocks.extend([
+            block(1, vec![assign(4, 64, plus(4, -8)), switch]),
+            block(2, vec![assign(4, 64, plus(4, 8)), ret()]),
+            block(3, vec![ret()]),
+        ]);
+        changed(&ir).left
+    };
+    let moved = BTreeMap::from([(4, Return::Changed)]);
+    assert_eq!(left(Convention::SysV, 2), BTreeMap::new());
+    assert_eq!(left(Convention::SysV, 3), moved);
+    assert_eq!(left(Convention::Wasm, 2), moved);
+}
+
+#[test]
 fn a_return_from_another_stack_goes_back_to_the_caller() {
     let push = |register| vec![assign(4, 64, plus(4, -8)), store(r(4), r(register))];
     let pop = |register| {

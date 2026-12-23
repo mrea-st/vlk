@@ -1472,7 +1472,7 @@ struct Rewrite<'a, 'c> {
     iteration: u16,
     counts: FxHashMap<u16, usize>,
     calls: Vec<InlineFunction>,
-    /// Registers a replaced loop wrote, whose first values may have no reader left.
+    /// Registers the replaced code wrote or read, whose values may have no reader left.
     replaced: FxHashSet<u16>,
 }
 
@@ -1557,11 +1557,7 @@ impl Rewrite<'_, '_> {
         if !looped && !matches!(nodes[0], Node::If { .. }) {
             return None;
         }
-        let volatile = |node: &Node| {
-            (node.operands().flat_map(vlk_ir::ir::visit::loads))
-                .any(|(address, _)| self.ctx.is_volatile(address))
-        };
-        if node::any(&nodes[..1], &volatile) {
+        if node::any(&nodes[..1], &|node| reads_volatile(node, self.ctx)) {
             return None;
         }
         let start = state.restarted();
@@ -1658,6 +1654,7 @@ impl Rewrite<'_, '_> {
             _ => None,
         };
         let mut inside = node::read_counts(&nodes[..consumed]);
+        let read: Vec<u16> = inside.keys().copied().collect();
         if let Some((then, els)) = &branches {
             for (register, count) in node::read_counts(then)
                 .into_iter()
@@ -1708,6 +1705,7 @@ impl Rewrite<'_, '_> {
             },
         });
         self.replaced.extend(written);
+        self.replaced.extend(read);
         Some((new, consumed))
     }
 }
@@ -1753,6 +1751,12 @@ fn returns_length_of_empty(guard: &Node, new: &[Node]) -> bool {
         return false;
     };
     els.is_empty() && emptied(&mut result, addr) && sum(result) == sum(empty)
+}
+
+fn reads_volatile(node: &Node, ctx: &Ctx<'_>) -> bool {
+    node.operands()
+        .flat_map(vlk_ir::ir::visit::loads)
+        .any(|(address, _)| ctx.is_volatile(address))
 }
 
 fn calls_string_function(value: &Expr) -> bool {
@@ -1815,7 +1819,8 @@ pub(super) fn rewrite(
                 !matches!(node, Node::Stmt(Stmt { kind: StmtKind::Assign { dest, value, .. }, .. })
                     if replaced.contains(&dest.index)
                         && !counts.contains_key(&dest.index)
-                        && !vlk_ir::ir::visit::faults(value))
+                        && !vlk_ir::ir::visit::faults(value)
+                        && !reads_volatile(node, ctx))
             });
         });
     }

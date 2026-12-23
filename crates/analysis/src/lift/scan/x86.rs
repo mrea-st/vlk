@@ -3,7 +3,7 @@ use iced_x86::{
     Register,
 };
 use vlk_loader::loader::Image;
-use vlk_loader::loader::discover::{Step, Transfer};
+use vlk_loader::loader::discover::{Reference, Step, Transfer};
 
 pub(super) fn step(bytes: &[u8], address: u64, bitness: u32) -> Option<Step> {
     let instruction = Decoder::with_ip(bitness, bytes, address, DecoderOptions::NONE).decode();
@@ -133,6 +133,62 @@ pub(super) fn function_starts(bytes: &[u8], base: u64, bitness: u32) -> Vec<u64>
         previous = Some(instruction);
     }
     starts
+}
+
+/// The targets of direct branches and the places that rip-relative operands name.
+pub(super) fn references(code: &[u8], start: u64, bitness: u32, found: &mut dyn FnMut(Reference)) {
+    for instruction in Decoder::with_ip(bitness, code, start, DecoderOptions::NONE) {
+        if instruction.is_invalid() {
+            continue;
+        }
+        if matches!(
+            instruction.op0_kind(),
+            OpKind::NearBranch64 | OpKind::NearBranch32
+        ) {
+            found(Reference::Branch(instruction.near_branch_target()));
+        } else if instruction.is_ip_rel_memory_operand()
+            && instruction.memory_base() == Register::RIP
+        {
+            found(Reference::Data(instruction.ip_rel_memory_address()));
+        }
+    }
+}
+
+/// Where x86-64 code sets rbp to a distance from rsp, and that distance.
+pub(super) fn frame_register(prologue: &[u8]) -> Option<(u64, i64)> {
+    let mut factory = InstructionInfoFactory::new();
+    let mut found = None;
+    for instruction in Decoder::new(64, prologue, DecoderOptions::NONE) {
+        let sets = instruction.op0_kind() == OpKind::Register
+            && instruction.op0_register() == Register::RBP;
+        match instruction.mnemonic() {
+            Mnemonic::Mov if sets && instruction.op1_register() == Register::RSP => {
+                found = Some((instruction.ip(), 0));
+            }
+            Mnemonic::Lea
+                if sets
+                    && instruction.memory_base() == Register::RSP
+                    && instruction.memory_index() == Register::None =>
+            {
+                let above = instruction.memory_displacement64() as i64;
+                found = Some((instruction.ip(), above));
+            }
+            _ => {
+                let written = factory
+                    .info(&instruction)
+                    .used_registers()
+                    .iter()
+                    .any(|used| {
+                        used.register().full_register() == Register::RBP
+                            && !matches!(used.access(), OpAccess::Read | OpAccess::CondRead)
+                    });
+                if written {
+                    found = None;
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The address x86-64 startup code passes to `__libc_start_main` as `main`.

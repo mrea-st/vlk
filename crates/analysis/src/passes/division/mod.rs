@@ -35,8 +35,7 @@ pub fn recover_divisions(ir: &mut FunctionIr) -> bool {
 }
 
 fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
-    let stmts = || ir.blocks.iter().flat_map(|block| &block.stmts);
-    if !stmts().flat_map(Stmt::operands).any(may_divide) {
+    if !may_have_divisions(ir) {
         return false;
     }
     let Some(ssa) = crate::ssa::build(ir) else {
@@ -50,7 +49,33 @@ fn recover_divisions_unchecked(ir: &mut FunctionIr) -> bool {
     any
 }
 
-/// Whether `expr` has an operation a quotient cannot be computed without.
+/// Whether the function has the operations a quotient cannot be computed without: one that
+/// scales by more than a shift or by the sign, or a sum of two values and one that rounds.
+fn may_have_divisions(ir: &FunctionIr) -> bool {
+    let (mut rounds, mut sums) = (false, false);
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(Stmt::operands)
+        .any(|expr| {
+            may_divide(expr) || {
+                rounds |= has(expr, |op| matches!(op, BinOp::And | BinOp::Shr), true);
+                sums |= has(expr, |op| matches!(op, BinOp::Add | BinOp::Sub), false);
+                rounds && sums
+            }
+        })
+}
+
+/// Whether `expr` has one of the operations, with a constant on the right or without one.
+fn has(expr: &Expr, operation: fn(BinOp) -> bool, constant: bool) -> bool {
+    matches!(expr, Expr::Bin { op, rhs, .. }
+        if operation(*op) && matches!(rhs.as_ref(), Expr::Const(..)) == constant)
+        || children(expr)
+            .into_iter()
+            .any(|child| has(child, operation, constant))
+}
+
+/// Whether `expr` has an operation that scales by more than a shift, or by the sign.
 fn may_divide(expr: &Expr) -> bool {
     matches!(
         expr,

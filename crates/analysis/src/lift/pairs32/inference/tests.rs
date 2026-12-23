@@ -756,20 +756,29 @@ fn a_float_parameter_one_path_leaves_in_place_is_a_result_another_computes() {
     assert_eq!(ret, Some(CType::Named("double".to_owned())));
 }
 
-/// `uint64_t f(uint64_t a) { return g(g(a)); }`, where nothing declares the import `g`.
+/// `uint64_t f(uint64_t a) { return g(g(a)); }`, where nothing declares the import `g` and
+/// another function passes it two words and reads two of its result.
 #[test]
 fn a_function_returns_both_words_its_undeclared_callee_leaves() {
-    // push {r11, lr}; bl g; bl g; pop {r11, pc}; g: bx lr
+    // push {r11, lr}; bl g; bl g; pop {r11, pc}
+    // h: push {r11, lr}; mov r0, #1; mov r1, #2; bl g; eor r0, r0, r1; pop {r11, pc}
+    // g: bx lr
     let words = [
         0xe92d_4800,
+        0xeb00_0007,
+        0xeb00_0006,
+        0xe8bd_8800,
+        0xe92d_4800,
+        0xe3a0_0001,
+        0xe3a0_1002,
         0xeb00_0001,
-        0xeb00_0000,
+        0xe020_0001,
         0xe8bd_8800,
         0xe12f_ff1e,
     ];
-    let names = [(0, "f"), (16, "g")];
+    let names = [(0, "f"), (16, "h"), (40, "g")];
     let mut program = program_of(Isa::Arm32, FloatAbi::Soft, &words, &names);
-    let callee = program.image_mut().functions.get_mut(&16).unwrap();
+    let callee = program.image_mut().functions.get_mut(&40).unwrap();
     callee.sources.push(vlk_loader::loader::NameSource::Plt);
     assert_eq!(
         types(&program, 0),

@@ -741,6 +741,8 @@ pub struct Ranges<'a> {
     /// The last sweep changes nothing and a narrowing sweep only lowers facts, so a stale
     /// answer is looser, never wrong.
     told: std::cell::RefCell<FxHashMap<EdgeConstraintKey, Option<Constraints>>>,
+    /// Asked for only once the facts are settled.
+    origins: std::cell::OnceCell<FxHashMap<u16, Origin>>,
 }
 
 type EdgeConstraintKey = (usize, usize, u16, usize);
@@ -1383,6 +1385,7 @@ impl<'a> Ranges<'a> {
             extensions: super::extended_values(ssa),
             changes: FxHashMap::default(),
             told: std::cell::RefCell::new(FxHashMap::default()),
+            origins: std::cell::OnceCell::new(),
         };
         for block in 0..count {
             let [from] = ssa.predecessors[block][..] else {
@@ -1445,54 +1448,96 @@ impl<'a> Ranges<'a> {
     pub(crate) fn folded(&self, expr: &Expr, block: usize) -> Option<Constant> {
         let known = |value| {
             let known = self.read(value, 64, block, MAX_GUARD_DEPTH)?.singleton()?;
-            Some((
-                known,
-                self.origin(value, known, block, MAX_DEFINITION_DEPTH),
-            ))
+            Some((known, self.origin(value, known, block)))
         };
         semantics::constant(expr, &known, &|_| None)
     }
 
-    /// Where `value`, which is `known` in `block`, has that from: its definition, or the
-    /// constant a branch on the way found it equal to.
-    fn origin(&self, value: u16, known: u64, block: usize, depth: usize) -> Origin {
-        let Some(depth) = depth.checked_sub(1) else {
-            return Origin::Number;
-        };
-        if let Some((defined, _)) = self.definitions.get(&value) {
-            let read = |value| {
-                let known = self.constant(value)?;
-                Some((known, self.origin(value, known, block, depth)))
-            };
-            if let Some((defined, origin)) = semantics::constant(defined, &read, &|_| None)
-                && defined == known
-            {
-                return origin;
-            }
+    /// Where `value`, which is `known` in `block`, has that from: what it is assigned, or
+    /// the constant a branch on the way found it equal to.
+    fn origin(&self, value: u16, known: u64, block: usize) -> Origin {
+        if let Some(origin) = self.origins().get(&value) {
+            return *origin;
         }
         let guards = self.guards.get(&value).into_iter().flatten();
-        for guard in guards.filter(|guard| self.dominates(**guard, block)) {
-            let from = self.ssa.predecessors[*guard][0];
-            if let Some(StmtKind::Brif { lhs, rhs, .. }) =
-                self.ssa.ir.blocks[from].stmts.last().map(|stmt| &stmt.kind)
-                && let Some(Expr::Const(_, origin)) = [lhs, rhs]
-                    .into_iter()
-                    .find(|side| matches!(side, Expr::Const(compared, _) if *compared == known))
-            {
-                return *origin;
-            }
-        }
-        let phi = self
-            .ssa
-            .phis
-            .iter()
-            .flatten()
-            .find(|phi| phi.value == value);
-        phi.into_iter()
-            .flat_map(|phi| &phi.args)
-            .map(|arg| self.origin(*arg, known, block, depth.min(1)))
-            .reduce(Origin::either)
+        guards
+            .filter(|guard| self.dominates(**guard, block))
+            .find_map(|guard| {
+                let from = self.ssa.predecessors[*guard][0];
+                let Some(StmtKind::Brif { lhs, rhs, .. }) =
+                    self.ssa.ir.blocks[from].stmts.last().map(|stmt| &stmt.kind)
+                else {
+                    return None;
+                };
+                [lhs, rhs].into_iter().find_map(|side| match side {
+                    Expr::Const(compared, origin) if *compared == known => Some(*origin),
+                    _ => None,
+                })
+            })
             .unwrap_or(Origin::Number)
+    }
+
+    /// Where each value that is one constant wherever it is defined has that from. A way
+    /// round a loop that only brings a value back to itself adds nothing to it.
+    fn origins(&self) -> &FxHashMap<u16, Origin> {
+        self.origins.get_or_init(|| {
+            let phis: FxHashMap<u16, &[u16]> = (self.ssa.phis.iter().flatten())
+                .map(|phi| (phi.value, phi.args.as_slice()))
+                .collect();
+            let constants: Vec<(u16, u64)> = (VALUE_BASE..=u16::MAX)
+                .take(self.facts.len())
+                .filter_map(|value| Some((value, self.constant(value)?)))
+                .collect();
+            let mut origins = FxHashMap::default();
+            loop {
+                let mut changed = false;
+                for &(value, known) in &constants {
+                    let found = match phis.get(&value) {
+                        Some(args) => args
+                            .iter()
+                            .filter(|arg| self.constant(**arg) == Some(known))
+                            .filter_map(|arg| origins.get(arg).copied())
+                            .reduce(Origin::either),
+                        None => self.computed(value, known, &origins),
+                    };
+                    let Some(mut found) = found else {
+                        continue;
+                    };
+                    let before = origins.get(&value).copied();
+                    if let Some(before) = before {
+                        found = found.either(before);
+                    }
+                    if before != Some(found) {
+                        origins.insert(value, found);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return origins;
+                }
+            }
+        })
+    }
+
+    /// Where the definition of `value` has the constant `known` from, by the `origins` of
+    /// what it reads; none while one of them is still open.
+    fn computed(&self, value: u16, known: u64, origins: &FxHashMap<u16, Origin>) -> Option<Origin> {
+        let open = std::cell::Cell::new(false);
+        let read = |value| {
+            let known = self.constant(value)?;
+            let origin = origins.get(&value).copied();
+            open.set(open.get() || origin.is_none());
+            Some((known, origin?))
+        };
+        let defined = self
+            .definitions
+            .get(&value)
+            .and_then(|(defined, _)| semantics::constant(defined, &read, &|_| None));
+        match defined {
+            Some((defined, origin)) if defined == known => Some(origin),
+            _ if open.get() => None,
+            _ => Some(Origin::Number),
+        }
     }
 
     /// The edge nearest above `block` whose branch gives `value` the upper bound it has
@@ -1832,7 +1877,7 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
                 .read(*index, u32::from(*width), block, MAX_GUARD_DEPTH)
                 .and_then(Fact::singleton)
             {
-                let origin = ranges.origin(*index, value, block, MAX_DEFINITION_DEPTH);
+                let origin = ranges.origin(*index, value, block);
                 *expr = Expr::literal(value, origin);
                 changes.constants += 1;
             }

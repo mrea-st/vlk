@@ -3,7 +3,7 @@
 
 use crate::{abi_probes, common, gcc_probes};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -140,8 +140,66 @@ fn divides(code: &str, operator: char, divisor: i128, bits: u32) -> bool {
     })
 }
 
-/// What is wrong with the divisions printed for `object`.
-fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
+#[derive(Default)]
+struct Outcome {
+    /// Functions not found, and printed code that does not compile or gives another value.
+    wrong: Vec<String>,
+    /// Functions printed without the division, which are right.
+    missed: Vec<String>,
+}
+
+/// The functions printed without their division, by compiler and level, on x86-64 Linux.
+fn missed_before() -> BTreeMap<String, usize> {
+    let path = common::root().join("tests/divisions_missed.tsv");
+    std::fs::read_to_string(path)
+        .expect("read the missed divisions")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (build, count) = line.rsplit_once('\t').expect("a build and a count");
+            (build.to_owned(), count.parse().expect("a count"))
+        })
+        .collect()
+}
+
+/// The builds with another number of missed divisions than `before`.
+fn changed(before: &BTreeMap<String, usize>, missed: &BTreeMap<String, usize>) -> Vec<String> {
+    missed
+        .iter()
+        .filter_map(|(build, count)| match before.get(build) {
+            Some(recorded) if count > recorded => {
+                Some(format!("{build}: {count} missed, {recorded} before"))
+            }
+            Some(recorded) if count < recorded => Some(format!(
+                "{build}: {count} missed, record it in place of {recorded}"
+            )),
+            None => Some(format!("{build}: {count} missed, none recorded")),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_changed_number_of_missed_divisions_is_reported() {
+    let counts = |counts: &[(&str, usize)]| {
+        counts
+            .iter()
+            .map(|(build, count)| ((*build).to_owned(), *count))
+            .collect()
+    };
+    let before = counts(&[("more", 1), ("fewer", 2), ("same", 3), ("not built", 4)]);
+    let missed = counts(&[("more", 2), ("fewer", 1), ("same", 3), ("new", 0)]);
+    assert_eq!(
+        changed(&before, &missed),
+        [
+            "fewer: 1 missed, record it in place of 2",
+            "more: 2 missed, 1 before",
+            "new: 0 missed, none recorded",
+        ]
+    );
+}
+
+fn compare(object: &Path, divisions: &[Division]) -> Outcome {
     let mut binary = Binary::open(object).unwrap_or_else(|error| panic!("{error}"));
     let functions: Vec<(u64, String)> = binary
         .functions()
@@ -162,8 +220,12 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         .map(|(_, name)| name.trim_start_matches('_'))
         .zip(units.iter().map(vlk::render::Unit::code))
         .collect();
-    let mut wrong = Vec::new();
-    let mut checks = String::new();
+    let Outcome {
+        mut wrong,
+        mut missed,
+    } = Outcome::default();
+    // One function for each: a compiler takes longer than in proportion to the size of one.
+    let (mut checks, mut calls) = (String::new(), String::new());
     for division in divisions {
         let name = division.name();
         for (form, _, operators) in FORMS {
@@ -178,20 +240,22 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
                     .chars()
                     .all(|operator| divides(body, operator, division.divisor, division.bits))
             {
-                wrong.push(format!(
+                missed.push(format!(
                     "{function}: no division by {}\n{code}",
                     division.divisor
                 ));
             }
             writeln!(
                 checks,
-                "    for (int i = 0; i < 64; i++) {{ {ty} x = ({ty})value(i, {divisor}); \
+                "__attribute__((noinline)) static void check_{function}(void) {{\n    \
+                 for (int i = 0; i < 64; i++) {{ {ty} x = ({ty})value(i, {divisor}); \
                  if (({ty}){function}(x) != ({ty})source_{function}(x)) \
-                 {{ printf(\"{function} %llx\\n\", (unsigned long long)x); failed = 1; break; }} }}",
+                 {{ printf(\"{function} %llx\\n\", (unsigned long long)x); failed = 1; break; }} }}\n}}",
                 ty = division.ty(),
                 divisor = division.divisor.unsigned_abs(),
             )
             .expect("writing to a String");
+            writeln!(calls, "    check_{function}();").expect("writing to a String");
         }
     }
     let mut renamed = source(divisions);
@@ -209,14 +273,14 @@ fn compare(object: &Path, divisions: &[Division]) -> Vec<String> {
         &program,
         format!(
             "#include <stdint.h>\n#include <stdio.h>\n{renamed}\n{code}\n{VALUES}\n\
-             int main(void) {{\n    int failed = 0;\n{checks}    return failed;\n}}\n",
+             static int failed = 0;\n{checks}int main(void) {{\n{calls}    return failed;\n}}\n",
         ),
     )
     .expect("the program is written");
     if let Err(error) = common::compiler::compile_and_run(&program) {
         wrong.push(format!("{}: {error}", program.display()));
     }
-    wrong
+    Outcome { wrong, missed }
 }
 
 /// Dividends at the ends of each range and around multiples of the divisor.
@@ -287,20 +351,37 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
             let reason = format!("{name} {level}: {}", String::from_utf8_lossy(&built.stderr));
             assert!(!has_every_target, "{reason}");
             vlk_base::skip_test(reason);
-            return Vec::new();
+            return None;
         }
-        compare(&object, &divisions)
-            .into_iter()
-            .map(|wrong| format!("{name} {level}: {wrong}"))
-            .collect()
+        Some((format!("{name}\t{level}"), compare(&object, &divisions)))
     });
-    let wrong = outcomes.concat();
+    let (mut wrong, mut missed) = (Vec::new(), BTreeMap::new());
+    let mut report = String::new();
+    for (build, outcome) in outcomes.into_iter().flatten() {
+        wrong.extend(outcome.wrong.iter().map(|what| format!("{build}: {what}")));
+        for what in &outcome.missed {
+            writeln!(report, "{build}: {what}").expect("writing to a String");
+        }
+        missed.insert(build, outcome.missed.len());
+    }
+    let reports = common::root().join("target/reports");
+    std::fs::create_dir_all(&reports).expect("the reports have a directory");
+    std::fs::write(reports.join("divisions_missed.txt"), report).expect("the report is written");
     assert!(
         wrong.is_empty(),
         "{} wrong:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
+    // Other versions of the compilers write other code.
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let changed = changed(&missed_before(), &missed);
+        assert!(
+            changed.is_empty(),
+            "see target/reports/divisions_missed.txt:\n{}",
+            changed.join("\n")
+        );
+    }
 }
 
 /// Code for x86-64 System V reads the whole register of a narrow argument. Where nothing

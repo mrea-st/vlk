@@ -69,6 +69,31 @@ impl Arguments {
         self
     }
 
+    /// Makes the float in `register` one of single precision.
+    pub fn take_single(&mut self, register: u16) {
+        for value in &mut self.values {
+            if let Passing::Direct(pieces) = &value.passing
+                && let [piece] = pieces.as_slice()
+                && piece.location == AbiLocation::Register(register)
+                && piece.class == Some(RegisterClass::Simd)
+            {
+                *value = ValueAbi::scalar(piece.location, 4, piece.class);
+            }
+        }
+    }
+
+    /// The registers in which it takes a float of single precision.
+    pub fn singles(&self) -> impl Iterator<Item = u16> {
+        self.pieces().filter_map(|piece| match piece.location {
+            AbiLocation::Register(register)
+                if piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>
+            {
+                Some(register)
+            }
+            _ => None,
+        })
+    }
+
     /// Adds one value on the stack from the word `slot` on, of which `widths` are the
     /// bytes read of each word, zero for all of it.
     pub fn push_stack(

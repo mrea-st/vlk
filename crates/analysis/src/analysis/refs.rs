@@ -864,12 +864,8 @@ mod tests {
     }
 
     fn in_language(data: u64, language: vlk_loader::loader::language::Language) -> Program {
-        let program = program(data);
-        program
-            .image()
-            .languages
-            .set(vlk_loader::loader::language::Languages::uniform(language))
-            .unwrap();
+        let mut program = program(data);
+        program.image_mut().set_language(language);
         program
     }
 
@@ -1165,11 +1161,7 @@ mod tests {
             loaded: true,
             read_only: true,
         });
-        program
-            .image()
-            .languages
-            .set(vlk_loader::loader::language::Languages::uniform(language))
-            .unwrap();
+        program.image_mut().set_language(language);
         (program, header)
     }
 

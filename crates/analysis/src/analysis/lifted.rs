@@ -6,8 +6,8 @@ use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, ResultRegister, Stmt,
 use vlk_loader::loader::{Function, Image};
 use vlk_program::program::Program;
 use vlk_types::types::{
-    AbiLocation, CType, Convention, Passing, Precision, SignatureAbi, StackParam, Structure,
-    ValueAbi,
+    AbiLocation, CType, Convention, DebugLocal, Passing, Precision, SignatureAbi, StackParam,
+    Structure, ValueAbi,
 };
 
 use super::dead_code::drop_unreached;
@@ -428,6 +428,7 @@ fn recover_signature(
         blocks,
         landing_pads,
         signature::Typing::Typed,
+        &|target| super::summary::summary(program, target),
     );
     // Go lists the registers that pass a function's arguments: one read
     // past them, as one handed on to a callee is, is no parameter.
@@ -842,6 +843,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
             blocks,
         )
     };
+    if let Some(types) = types {
+        place_locals(&mut ir, &types.locals_from_body);
+    }
     clear_direction(&mut ir);
     super::extensions::apply(image, &mut ir);
     super::realigned::choose_alignment(&mut ir);
@@ -854,6 +858,38 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         ir,
         declared: declaration,
     })
+}
+
+/// Adds the variables that count from the stack pointer as the prologue leaves it, where the
+/// code says how far that is from its value on entry.
+fn place_locals(ir: &mut FunctionIr, locals: &[(u64, DebugLocal)]) {
+    if locals.is_empty() {
+        return;
+    }
+    let displacements = crate::passes::frame_slots::displacements(ir);
+    let moved = |address: u64| {
+        let (index, block) = ir
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| block.start <= address)
+            .max_by_key(|(_, block)| block.start)?;
+        let before = |stmt: &Stmt| stmt.at.is_none_or(|at| at < address);
+        let position = block.stmts.iter().take_while(|stmt| before(stmt)).count();
+        displacements[index][position]
+    };
+    let placed: Vec<DebugLocal> = locals
+        .iter()
+        .filter_map(|(address, local)| {
+            let slot = local.slot.checked_add(moved(*address)?)?;
+            slot.checked_add_unsigned(local.size)?;
+            Some(DebugLocal {
+                slot,
+                ..local.clone()
+            })
+        })
+        .collect();
+    ir.debug_locals.extend(placed);
 }
 
 /// Enters a function that sets the x86 direction flag with it clear.

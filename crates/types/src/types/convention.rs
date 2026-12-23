@@ -445,6 +445,21 @@ impl Convention {
             )
     }
 
+    /// Whether a function may return more than one value in registers. Under ilp32 two
+    /// integer registers hold one of two words, but floats come back in registers of
+    /// their own.
+    #[must_use]
+    pub fn several_values(self) -> bool {
+        self.several_results() || self == Self::Ilp32
+    }
+
+    /// Whether a structure of an integer and a float comes back in a register of either
+    /// kind.
+    #[must_use]
+    pub fn mixed_results(self) -> bool {
+        matches!(self, Self::SysV | Self::Lp64 | Self::Ilp32)
+    }
+
     /// The first doublewords of the registers that pass vectors, where scalar floats go in
     /// others: v2 to v13 under ELF v2, of which the first eight return them.
     #[must_use]
@@ -691,6 +706,7 @@ impl Convention {
         }
     }
 
+    /// The argument registers, the goroutine and [`Self::call_extra`].
     /// A register holding the address called (from `addressing`) is no vector count: a
     /// variadic call sets al after choosing another register for the address. With
     /// `floats_named`, the floating-point arguments are named apart.
@@ -709,6 +725,7 @@ impl Convention {
             .iter()
             .chain(floats)
             .copied()
+            .chain(self.goroutine())
             .chain(
                 self.call_extra()
                     .iter()
@@ -718,8 +735,8 @@ impl Convention {
             .collect()
     }
 
-    /// The floating-point arguments, unless `floats_named`, and `AArch64`'s indirect result
-    /// register. `SysV`'s vector count in al is left out: only a variadic callee reads it,
+    /// The floating-point arguments, unless `floats_named`, Go's goroutine and `AArch64`'s
+    /// indirect result register. `SysV`'s vector count in al is left out: only a variadic callee reads it,
     /// and the pseudo-C leaves its setting out.
     #[must_use]
     pub fn unnamed_reads(self, floats_named: bool) -> Vec<u16> {
@@ -732,7 +749,12 @@ impl Convention {
         } else {
             self.float_arguments()
         };
-        floats.iter().chain(extra).copied().collect()
+        floats
+            .iter()
+            .chain(extra)
+            .copied()
+            .chain(self.goroutine())
+            .collect()
     }
 
     /// The register that holds the return address where a function begins, unless the
@@ -763,12 +785,12 @@ impl Convention {
         }
     }
 
-    /// The register Go's register convention keeps the running goroutine in.
+    /// The register that holds the running goroutine, which every function of Go may read.
     #[must_use]
     pub fn goroutine(self) -> Option<u16> {
         match self {
             Self::GoAmd64 => Some(14),
-            Self::GoArm64 => Some(28),
+            Self::GoArm64 | Self::GoAbi0Arm64 => Some(28),
             _ => None,
         }
     }

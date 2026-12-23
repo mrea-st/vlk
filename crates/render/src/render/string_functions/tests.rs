@@ -444,19 +444,21 @@ fn comparing(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {
 fn a_chain_of_byte_comparisons_is_one_call_of_its_length() {
     let mut blocks = Vec::new();
     for position in 0..3 {
+        let first = 8 + 2 * position as u16;
+        let second = first + 1;
         let at = |register| load(add(Expr::reg(register, 64), Expr::number(position)));
-        let test = |cond, rhs, target| Stmt::brif(cond, Expr::reg(4, 64), rhs, target);
+        let test = |cond, rhs, target| Stmt::brif(cond, Expr::reg(first, 64), rhs, target);
         let start = position * 10;
         blocks.extend([
             (
                 start,
                 vec![
-                    assign(4, at(2)),
-                    assign(5, at(3)),
-                    test(Cond::Cc, Expr::reg(5, 64), 40),
+                    assign(first, at(2)),
+                    assign(second, at(3)),
+                    test(Cond::Cc, Expr::reg(second, 64), 40),
                 ],
             ),
-            (start + 1, vec![test(Cond::Hi, Expr::reg(5, 64), 50)]),
+            (start + 1, vec![test(Cond::Hi, Expr::reg(second, 64), 50)]),
             (start + 2, vec![test(Cond::Eq, Expr::number(0), 60)]),
         ]);
     }
@@ -476,6 +478,7 @@ fn a_chain_of_byte_comparisons_is_one_call_of_its_length() {
         "{}",
         rendered.code
     );
+    assert!(!rendered.code.contains(" = "), "{}", rendered.code);
 }
 
 /// The loop ends where the byte is zero or the count is reached, in one condition. Before

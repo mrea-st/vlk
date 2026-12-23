@@ -100,10 +100,15 @@ impl Graph {
 
     pub fn leaf(&mut self, bits: u32) -> Id {
         self.leaves += 1;
-        self.intern(Node::Leaf {
+        let leaf = self.intern(Node::Leaf {
             name: self.leaves,
             bits: bits.min(64),
-        })
+        });
+        // The dividend may be no more than these.
+        for part in [32, 16, 8] {
+            self.low(leaf, part);
+        }
+        leaf
     }
 
     /// Has the low `width` bits of the leaf `id` be those of `extended`, which extends the
@@ -294,6 +299,10 @@ impl Graph {
                 break;
             }
         }
+        // `x + 2 * x` scales, and `x + (x >> 28 & 7)` rounds up by the sign.
+        let scales = scales
+            || matches!(node, Node::Bin(BinOp::Add | BinOp::Sub, _, a, b)
+                if known(a).is_none() && known(b).is_none() && source.is_some());
         Facts {
             bits: match node {
                 Node::Leaf { bits, .. } => bits,

@@ -414,6 +414,51 @@ fn pointers_beside_shown_vectors_keep_their_types() {
     }
 }
 
+/// A vectorized loop leaves in the registers of vectors what the function then adds up, and
+/// one on vectors leaves its result there. `PowerPC` also makes the constants for floats and
+/// for what is stored in them.
+#[test]
+fn what_is_left_in_a_vector_register_is_no_result() {
+    let source = "\
+        typedef long long wide __attribute__((vector_size(16)));\n\
+        int array_sum(const int *p, int n) {\n\
+            int s = 0;\n\
+            for (int i = 0; i < n; i++) s += p[i];\n\
+            return s;\n\
+        }\n\
+        wide vector_sum(const wide *p, int n) {\n\
+            wide s = {0, 0};\n\
+            for (int i = 0; i < n; i++) s += p[i];\n\
+            return s;\n\
+        }\n\
+        double line(double x) { return x * 3 + 1; }\n\
+        double one(void) { return 1; }\n\
+        struct pair { double a, b; } two(void) { return (struct pair){1, 2}; }\n\
+        int ones(int *p) { p[0] = p[1] = p[2] = p[3] = 1; return 0; }\n";
+    for target in [
+        "--target=aarch64-linux-gnu",
+        "--target=powerpc64le-linux-gnu",
+    ] {
+        let options = [target, "-O2"];
+        let Some(mut binary) = common::compiler::object("vector-loops", &options, source) else {
+            continue;
+        };
+        for (name, declared) in [
+            ("array_sum", "int32_t array_sum("),
+            ("line", "double line(double a0) {"),
+            ("one", "double one(void) {"),
+            ("two", "double_double two(void) {"),
+            ("ones", "int32_t ones("),
+        ] {
+            let code = common::printed(&mut binary, name);
+            assert!(code.contains(declared), "{code}");
+            assert!(!code.contains("vlk_vector128"), "{code}");
+        }
+        let code = common::printed(&mut binary, "vector_sum");
+        assert!(code.contains("vlk_vector128 vector_sum("), "{code}");
+    }
+}
+
 /// ELF v2 returns a vector in v2 whatever makes it, and takes one there beside integers
 /// and doubles, each kind in registers of its own.
 #[test]

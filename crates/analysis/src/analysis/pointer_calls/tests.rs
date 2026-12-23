@@ -42,6 +42,7 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
             .map(|ty| (None, Some(ty)))
             .collect(),
         locals: Vec::new(),
+        locals_from_body: Vec::new(),
         registers: Vec::new(),
         param_function_results: Vec::new(),
         ret: Some(ret.as_ref().clone()),

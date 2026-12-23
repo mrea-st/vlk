@@ -661,7 +661,16 @@ fn a_call_left_unresolved_returns_both_words_its_caller_reads() {
                 "{file}\n{code}"
             );
             assert!(code.contains("\nuint64_t "), "{file}\n{code}");
-            assert!(!code.contains("int32_t"), "{file}\n{code}");
+            let narrow = |line: &str| {
+                let line = line.trim_start();
+                line.starts_with("int32_t ") || line.starts_with("uint32_t ")
+            };
+            assert!(!code.lines().any(narrow), "{file}\n{code}");
+            assert!(!code.contains("on entry"), "{file}\n{code}");
+            assert!(
+                !code.contains("__LongThunk___moddi3(void)"),
+                "{file}\n{code}"
+            );
         }
     }
 }

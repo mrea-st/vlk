@@ -55,6 +55,35 @@ fn an_immediate_of_code_at_a_fixed_address_may_be_either() {
 }
 
 #[test]
+fn a_moved_immediate_of_aarch64_code_is_a_number_wherever_the_code_lies() {
+    let origin = |code: &[u32]| {
+        let image = Image::from_code(Isa::AArch64, 0x1000, words(code));
+        assert!(!image.relocated.complete);
+        match &lifted_image(image).blocks[0].stmts[0].kind {
+            StmtKind::Assign {
+                value: Expr::Const(0x3000, origin),
+                ..
+            } => *origin,
+            other => panic!("{other:?}"),
+        }
+    };
+    // mov x1, #0x3000; ret
+    assert_eq!(origin(&[0xd286_0001, 0xd65f_03c0]), Origin::Number);
+    // movz x1, #0x3000; movk x1, #1, lsl #16; movk x1, #0, lsl #32;
+    // movk x1, #0, lsl #48; ret
+    assert_eq!(
+        origin(&[
+            0xd286_0001,
+            0xf2a0_0021,
+            0xf2c0_0001,
+            0xf2e0_0001,
+            0xd65f_03c0
+        ]),
+        Origin::Unknown
+    );
+}
+
+#[test]
 fn an_address_relative_to_the_program_counter_is_one() {
     // lea rdi, [rip + 0x10]; ret
     let lea = [0x48, 0x8d, 0x3d, 0x10, 0, 0, 0, 0xc3];

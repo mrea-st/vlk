@@ -474,7 +474,7 @@ pub(crate) type Handed = Vec<((usize, usize), Vec<u16>)>;
 /// was given, each with the argument registers that still hold it: those of code the
 /// image does not have, and those through a variable that take what the function takes
 /// which it holds first.
-pub(super) fn handed_unseen(
+pub(crate) fn handed_unseen(
     program: &Program,
     summaries: crate::lift::Summaries<'_>,
     blocks: &[Block],

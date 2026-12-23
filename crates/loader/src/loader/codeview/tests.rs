@@ -18,7 +18,7 @@ fn debug_fixtures_supply_names_signatures_and_fixed_locals() {
                 .expect("count_bits");
             let types = image
                 .codeview
-                .function_types(&image, function.addr)
+                .function_types(function.addr)
                 .expect("signature");
             assert_eq!(
                 types.params,
@@ -49,7 +49,7 @@ fn other_processors_have_their_own_pointers_frames_and_conventions() {
             let image = fixture(&format!("codeview/loops.{target}.{extension}"));
             let types = |name: &str| {
                 let function = crate::loader::named(&image, name);
-                let types = image.codeview.function_types(&image, function.addr);
+                let types = image.codeview.function_types(function.addr);
                 types.expect("a signature")
             };
             let count = types("count_bits");
@@ -72,7 +72,7 @@ fn locals_of_i386_code_without_ebp_are_placed_by_its_frame_data() {
     for extension in ["obj", "dll"] {
         let image = fixture(&format!("codeview/frames.i686.{extension}"));
         let function = crate::loader::named(&image, "plain");
-        let types = image.codeview.function_types(&image, function.addr);
+        let types = image.codeview.function_types(function.addr);
         let locals = types.expect("a signature").locals;
         // Four integers at the stack pointer, below 8 bytes of saved registers.
         let place = locals.iter().find(|local| local.name == "box");
@@ -103,7 +103,7 @@ fn the_convention_of_a_function_type_is_that_of_its_processor() {
 fn arm64_frames_are_read_from_packed_data_and_from_records() {
     let frame = |unwind, record: &[u8]| {
         let frame = locations::Frame::read_arm64(unwind, |_| Some(record))?;
-        Some((frame.sp, frame.base_pointer(&[])))
+        Some((frame.sp, frame.bp))
     };
     // A frame of 0x40 bytes, without and with a chain of frames.
     assert_eq!(frame(4 << 23 | 1, &[]), Some((-0x40, None)));
@@ -124,17 +124,6 @@ fn arm64_frames_are_read_from_packed_data_and_from_records() {
     assert_eq!(frame(0x2000, &grown), Some((-0x1020, Some(-0x20))));
     // A code that is reserved.
     assert_eq!(frame(0x2000, &record([0xf8, 0, 0, 0, 0xe4, 0, 0, 0])), None);
-}
-
-#[test]
-fn ebp_is_found_where_the_code_sets_it_up() {
-    // mov edi, edi; push ebp; mov ebp, esp; push esi
-    let code = [0x8b, 0xff, 0x55, 0x8b, 0xec, 0x56];
-    assert_eq!(locations::ebp(&code), Some(-4));
-    // push ebx; push ebp; mov ebp, esp
-    assert_eq!(locations::ebp(&[0x53, 0x55, 0x89, 0xe5]), Some(-8));
-    // push ebp; mov ebp, [esp + 8]
-    assert_eq!(locations::ebp(&[0x55, 0x8b, 0x6c, 0x24, 0x08]), None);
 }
 
 #[test]
@@ -343,18 +332,13 @@ fn rbp_is_found_as_the_frame_register_and_as_a_plain_base() {
     // push rbp; sub rsp, 0x20; lea rbp, [rsp + 0x20]
     let record = unwind_record(0x0a, 0x25, &[0x0a, 0x03, 0x05, 0x32, 0x01, 0x50]);
     let frame = locations::Frame::read(&record).expect("a frame");
-    assert_eq!((frame.sp, frame.base_pointer(&[])), (-40, Some(-8)));
+    assert_eq!((frame.sp, frame.bp), (-40, Some(-8)));
     // push rbp; lea rbp, [rsp - 0x27]; sub rsp, 0x90
     let record = unwind_record(0x0d, 0, &[0x0d, 0x01, 0x12, 0x00, 0x01, 0x50]);
-    let frame = locations::Frame::read(&record).expect("a frame");
-    let mut code = vec![0x55, 0x48, 0x8d, 0x6c, 0x24, 0xd9];
-    code.extend([0x48, 0x81, 0xec, 0x90, 0, 0, 0]);
-    assert_eq!((frame.sp, frame.base_pointer(&code)), (-152, Some(-47)));
-    // push rbp; mov rbp, rsp; xor ebp, ebp; sub rsp, 0x20
-    let record = unwind_record(0x0a, 0, &[0x0a, 0x32, 0x01, 0x50]);
-    let frame = locations::Frame::read(&record).expect("a frame");
-    let code = [0x55, 0x48, 0x89, 0xe5, 0x31, 0xed, 0x48, 0x83, 0xec, 0x20];
-    assert_eq!((frame.sp, frame.base_pointer(&code)), (-40, None));
+    let mut frame = locations::Frame::read(&record).expect("a frame");
+    assert_eq!((frame.sp, frame.bp), (-152, None));
+    frame.set_register(1, -0x27);
+    assert_eq!(frame.bp, Some(-47));
 }
 
 #[test]

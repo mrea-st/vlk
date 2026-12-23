@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_ir::ir::cfg::{self, Cfg, Dominators, JumpEnds, UnusedStarts};
-use vlk_ir::ir::visit::statement_destinations;
+use vlk_ir::ir::visit;
 use vlk_ir::ir::{BinOp, Block, Cond, Expr, FunctionIr, Stmt, StmtKind, semantics};
 
 /// The function with every rewrite made that reads better.
@@ -523,8 +523,6 @@ struct Way<'a> {
 
 /// Whether the test of `exit` has the same outcome after `arm` as before it.
 fn keeps(arm: &Block, exit: &Exit) -> bool {
-    use vlk_ir::ir::visit;
-
     let sides = [&exit.lhs, &exit.rhs];
     !sides.iter().any(|side| visit::reads_memory(side))
         && !arm.stmts.iter().any(|stmt| {
@@ -592,9 +590,29 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
     }
     let number = numbered(&graph);
     let loops = loops(&graph);
+    let mut written: FxHashMap<u16, Vec<usize>> = FxHashMap::default();
+    for (block, code) in ir.blocks.iter().enumerate() {
+        for register in code.stmts.iter().flat_map(visit::statement_writes) {
+            written.entry(register).or_default().push(block);
+        }
+    }
+    // Whether what a test reads is set again on the way there from `block`.
+    let changes_after = |block: usize, test: &Exit| {
+        [&test.lhs, &test.rhs].iter().any(|side| {
+            visit::reads_any(side, |read| {
+                written.get(&read).into_iter().flatten().any(|writer| {
+                    *writer != block
+                        && number[*writer] < number[test.block]
+                        && graph.dominators().dominates(block, *writer)
+                })
+            })
+        })
+    };
     let mut sent: Vec<(usize, Edge, u64)> = Vec::new();
     for test in tests {
         for (place, outcome) in [(test.taken, true), (test.otherwise, false)] {
+            let short = super::exits::leaving_lines(&ir.blocks, &graph.index, place)
+                .is_some_and(|lines| super::node::repeats_well(lines, 1));
             let again: Vec<&Way> = leading
                 .get(&place)
                 .into_iter()
@@ -607,6 +625,8 @@ fn unthreaded(ir: &FunctionIr) -> Option<FunctionIr> {
                             .left(test.block, way.block)
                             .all(|header| header == test.block)
                         && implied(way.known, test.test()) == Some(outcome)
+                        // Another value has its own test, where the end can be made again.
+                        && !(short && changes_after(way.block, test))
                 })
                 .collect();
             // Then all ways to the place come through the test.
@@ -933,9 +953,12 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         }
     }
     let ends = JumpEnds::new(&ir.blocks, &graph.index);
+    let returning = super::dominance::returning(&ir.blocks, &graph.successors, &graph.predecessors);
     let mut copied: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
     // What the lines made again go on to waits until all ways there are known.
     let mut later = FxHashSet::default();
+    // The cases that already fall through to another.
+    let mut falling = FxHashSet::default();
     for shared in graph.order().iter().copied() {
         let mut from: Vec<usize> = graph.predecessors[shared]
             .iter()
@@ -957,6 +980,8 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
         let leaving =
             super::exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[shared].start);
         let mut goes_on = None;
+        // The ways that pass the lines by.
+        let mut passing: Vec<usize> = Vec::new();
         // Lines that others pass by on the way to the same place are made again without it.
         let passed = match graph.successors[shared].as_slice() {
             [next] => {
@@ -965,13 +990,18 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                     continue;
                 };
                 goes_on = Some(*next);
+                passing = graph.predecessors[*next].clone();
+                passing.retain(|other| {
+                    *other != shared
+                        && number[*other] < number[*next]
+                        && dominators.dominates(above, *other)
+                        && !dominators.dominates(shared, *other)
+                });
+                passing.dedup();
                 let passed_by = number[*next] > number[shared]
-                    && graph.predecessors[*next].iter().any(|other| {
-                        *other != shared
-                            && number[*other] < number[*next]
-                            && dominators.dominates(above, *other)
-                            && !dominators.dominates(shared, *other)
-                    });
+                    && !passing.is_empty()
+                    && falls_from(ir, &graph, &loops, above, shared, &from)
+                        .is_none_or(|case| !falling.insert(case));
                 let steps = stmts
                     .iter()
                     .filter(|stmt| !matches!(stmt.kind, StmtKind::Br { .. }))
@@ -985,10 +1015,11 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
             }
             _ => None,
         };
+        let giving = giving_the_result(ir, &graph, &loops, shared, &from);
         // What leaves is passed by where the ways to other shared code cross those to it.
         let lines = passed.or_else(|| {
             let next = &graph.successors[shared];
-            if returns_what_is_set(ir, &graph, &loops, shared, &from) {
+            if giving.len() == from.len() {
                 return Some(0);
             }
             leaving.filter(|_| {
@@ -1002,60 +1033,131 @@ fn with_shared_lines_made_again(ir: &FunctionIr, done: &mut FxHashSet<u64>) -> O
                     })
             })
         });
-        let repeats = lines.is_some_and(|lines| {
-            super::node::repeats_well(lines * (from.len() - 1), 1)
-                && from.iter().all(|from| number[*from] < number[shared])
+        // Ways that all of the code below some block takes there have the lines once.
+        let mut ways: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for from in &from {
+            let meets = |block: &usize| {
+                *block != above
+                    && returning.reachable(block + 1)
+                    && returning.dominates(shared + 1, block + 1)
+            };
+            let first = std::iter::successors(Some(*from), |block| dominators.idom[*block])
+                .take_while(|block| passed.is_some() && meets(block))
+                .last();
+            ways.entry(first.unwrap_or(*from)).or_default().push(*from);
+        }
+        let mut ways: Vec<Vec<usize>> = ways.into_values().collect();
+        let again = lines.map(|lines| lines * (ways.len() - 1));
+        // Where the lines go on to a short end, those that pass them by can have that instead.
+        let end = goes_on.filter(|_| passed.is_some()).filter(|end| {
+            let lines =
+                super::exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[*end].start);
+            lines.is_some_and(|lines| again.is_some_and(|again| lines * passing.len() < again))
+                && passing
+                    .iter()
+                    .all(|way| loops.left(*way, *end).next().is_none())
         });
-        if !repeats || done.contains(&ir.blocks[shared].start) {
+        let repeats = from.iter().all(|from| number[*from] < number[shared])
+            && ways.len() > 1
+            && again.is_some_and(|again| super::node::repeats_well(again, 1));
+        if !repeats && giving.is_empty() || done.contains(&ir.blocks[shared].start) {
             continue;
         }
-        later.extend(goes_on);
+        if repeats {
+            later.extend(goes_on);
+        }
         if !later.contains(&shared) {
             done.insert(ir.blocks[shared].start);
-            // The block before runs on into the lines.
-            let stays = from.iter().position(|from| from + 1 == shared);
-            from.swap_remove(stays.unwrap_or(from.len() - 1));
-            let code: Vec<usize> = if passed.is_some() {
-                vec![shared]
-            } else {
+            let onward = |start: usize| -> Vec<usize> {
                 let next = |block: &usize| match graph.successors[*block].as_slice() {
                     [next] => Some(*next),
                     _ => None,
                 };
-                std::iter::successors(Some(shared), next).collect()
+                std::iter::successors(Some(start), next).collect()
             };
-            copied.extend(from.into_iter().map(|from| (code.clone(), vec![from])));
+            if let Some(end) = end.filter(|_| repeats) {
+                copied.extend(passing.into_iter().map(|way| (onward(end), vec![way])));
+                continue;
+            }
+            if repeats {
+                // The block before runs on into the lines.
+                let stays = ways
+                    .iter()
+                    .position(|from| from.iter().any(|from| from + 1 == shared));
+                ways.swap_remove(stays.unwrap_or(ways.len() - 1));
+            } else {
+                ways = giving.into_iter().map(|from| vec![from]).collect();
+            }
+            let code: Vec<usize> = if passed.is_some() {
+                vec![shared]
+            } else {
+                onward(shared)
+            };
+            copied.extend(ways.into_iter().map(|from| (code.clone(), from)));
         }
     }
     made_again(ir, copied)
 }
 
-/// Whether `shared` only returns a variable that each of the ways from `from` sets last, so that
-/// each can return its own value in place of that. A loop left there goes on with the variable.
-fn returns_what_is_set(
+/// The one other case that goes on to `shared`, a case of the switch in `above`: it can stand
+/// before that and fall through, and its other ways break out.
+fn falls_from(
+    ir: &FunctionIr,
+    graph: &Cfg,
+    loops: &super::dominance::Loops,
+    above: usize,
+    shared: usize,
+    from: &[usize],
+) -> Option<usize> {
+    let StmtKind::Switch { cases, .. } = &ir.blocks[above].stmts.last()?.kind else {
+        return None;
+    };
+    let dominators = graph.dominators();
+    let is_case = |block: usize| {
+        cases
+            .iter()
+            .any(|(_, target)| graph.index.get(target) == Some(&block))
+    };
+    let others = || from.iter().filter(|from| **from != above);
+    let mut siblings = dominators.children(above).iter().copied();
+    siblings.find(|case| {
+        is_case(shared)
+            && *case != shared
+            && is_case(*case)
+            && others().all(|from| {
+                dominators.dominates(*case, *from) && loops.left(*from, shared).next().is_none()
+            })
+    })
+}
+
+/// The blocks of `from` that set what `shared` does no more than return, so that each can return
+/// its own value there. Unless all of them do, those that test something first go on to `shared`,
+/// and a loop left there goes on with the variable.
+fn giving_the_result(
     ir: &FunctionIr,
     graph: &Cfg,
     loops: &super::dominance::Loops,
     shared: usize,
     from: &[usize],
-) -> bool {
+) -> Vec<usize> {
     let [
         Stmt {
-            kind:
-                StmtKind::Ret {
-                    value: Expr::Reg { index, .. },
-                    ..
-                },
+            kind: StmtKind::Ret { value, .. },
             ..
         },
     ] = ir.blocks[shared].stmts.as_slice()
     else {
-        return false;
+        return Vec::new();
     };
+    let mut reads = FxHashSet::default();
+    visit::collect_reads(value, &mut reads);
+    if reads.len() != 1 || visit::reads_memory(value) {
+        return Vec::new();
+    }
     let sets = |stmt: &Stmt| {
-        statement_destinations(stmt)
+        visit::statement_destinations(stmt)
             .iter()
-            .any(|dest| dest.index == *index)
+            .any(|dest| reads.contains(&dest.index))
     };
     let before_jump = |block: &usize| {
         let jumps = matches!(
@@ -1070,11 +1172,16 @@ fn returns_what_is_set(
             _ => None,
         }
     };
-    from.iter().all(|from| {
+    let gives = |from: &usize| {
         loops.left(*from, shared).next().is_none()
             && std::iter::successors(Some(*from), before_jump)
                 .any(|block| ir.blocks[block].stmts.iter().any(sets))
-    })
+    };
+    let mut giving: Vec<usize> = from.iter().copied().filter(gives).collect();
+    if giving.len() < from.len() {
+        giving.retain(|from| graph.successors[*from].len() == 1);
+    }
+    giving
 }
 
 fn plain(stmt: &Stmt) -> bool {

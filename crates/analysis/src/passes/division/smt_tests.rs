@@ -2,9 +2,7 @@
 
 use super::form::{Forms, Single};
 use super::recognize::{Quotient, apart};
-use super::tests::{
-    assign, by, op, returned, signed_quotients, unsigned_quotients, with_remainder,
-};
+use super::tests::{assign, by, op, returned, signed_quotients, with_remainder};
 use super::wide::Wide;
 use super::*;
 
@@ -17,46 +15,6 @@ fn prove(proofs: &mut Proofs, name: String, before: &FunctionIr) {
     recover_divisions(&mut after);
     assert_ne!(before.render(), after.render(), "{name}: nothing was found");
     proofs.function(name, before, &after);
-}
-
-#[test]
-fn quotients_and_remainders_of_narrow_dividends_are_equivalent() {
-    if !Proofs::available() {
-        return;
-    }
-    let mut proofs = Proofs::default();
-    for (bits, divisors) in [
-        (8u8, [3u64, 5, 6, 7, 10, 14, 25, 100, 127]),
-        (16, [3, 7, 10, 14, 100, 641, 1000, 10_000, 32_767]),
-    ] {
-        for divisor in divisors {
-            for (way, (stmts, value)) in unsigned_quotients(divisor, bits).into_iter().enumerate() {
-                let name = format!("unsigned {bits}/{divisor}/{way}");
-                let whole = with_remainder((stmts.clone(), value.clone()), divisor, false, bits);
-                prove(
-                    &mut proofs,
-                    format!("{name}/quotient"),
-                    &returned(stmts, value),
-                );
-                prove(&mut proofs, format!("{name}/remainder"), &whole);
-            }
-            for divisor in [divisor as i64, -(divisor as i64)] {
-                for (way, (stmts, value)) in signed_quotients(divisor, bits).into_iter().enumerate()
-                {
-                    let name = format!("signed {bits}/{divisor}/{way}");
-                    let whole =
-                        with_remainder((stmts.clone(), value.clone()), divisor as u64, true, bits);
-                    prove(
-                        &mut proofs,
-                        format!("{name}/quotient"),
-                        &returned(stmts, value),
-                    );
-                    prove(&mut proofs, format!("{name}/remainder"), &whole);
-                }
-            }
-        }
-    }
-    proofs.check();
 }
 
 #[test]

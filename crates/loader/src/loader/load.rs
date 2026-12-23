@@ -49,7 +49,7 @@ pub fn load(
         }
         return input::load_raw(path, raw, scan, restore);
     }
-    load_input(path, Input::read(path, member)?, arch, scan, restore)
+    load_input(path, Input::read(path, member, scan)?, arch, scan, restore)
 }
 
 /// Loads what was taken out of the file at `path`, as [`load`] does.
@@ -79,7 +79,7 @@ pub fn load_input(
         image.container = container;
         return Ok(image);
     }
-    let input = match super::segments::with_sections(&input) {
+    let input = match super::segments::with_sections(&input, scan) {
         Some(rebuilt) => bytes::Bytes::from(rebuilt),
         None => input,
     };
@@ -190,8 +190,10 @@ pub fn load_input(
         relocation_symbols,
         outside: outside_symbols,
     } = branch_relocations(&file, &bases, bytes, &mut sections);
-    let local_stubs = plt::local_stubs(&file);
-    relocations.extend(plt::local_branches(&file, &local_stubs));
+    let decoder = scan(isa_of(file.architecture())).and_then(Scan::decoder);
+    let stubs = plt::stubs(&file, decoder);
+    let local_stubs = plt::local_stubs(&file, &stubs);
+    relocations.extend(plt::local_branches(&file, &local_stubs, decoder));
 
     let (mut data_symbols, mut data_sizes) = data_symbols(&file, &bases);
     if let Some((first, _)) = externals.named.first() {
@@ -218,7 +220,7 @@ pub fn load_input(
     } else {
         BTreeMap::new()
     };
-    let mut functions = symbol_functions(&file, &bases, arm, outside_symbols);
+    let mut functions = symbol_functions(&file, &bases, arm, stubs, outside_symbols);
     for (address, name) in outside.data {
         data_symbols.entry(address).or_insert(name);
     }
@@ -398,8 +400,16 @@ pub fn load_input(
         }
     }
     find_global_pointer(&mut image, scan);
-    image.x87_precision =
-        super::x87::on_entry(&image, file.kind() == object::ObjectKind::Executable);
+    if let Some(scan) = scan(image.isa) {
+        let mut codeview = std::mem::take(&mut image.codeview);
+        codeview.find_frame_registers(&image, scan);
+        image.codeview = codeview;
+    }
+    image.x87_precision = super::x87::on_entry(
+        &image,
+        file.kind() == object::ObjectKind::Executable,
+        scan(image.isa).map(|scan| scan as &dyn Scan),
+    );
     for (address, (name, addend)) in plt::macho_bindings(&file) {
         if let std::collections::btree_map::Entry::Vacant(slot) = image.imports.entry(address) {
             slot.insert(name);
@@ -450,9 +460,13 @@ impl Input {
     /// Reads the file at `path`, takes the member out of an archive or a dyld
     /// shared cache and, when it is packed, unpacks it. The digest is of the
     /// file's bytes as read, or for a cache of the image taken out of it.
-    pub fn read(path: &Path, member: Option<&str>) -> Result<Self> {
+    pub fn read(
+        path: &Path,
+        member: Option<&str>,
+        scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
+    ) -> Result<Self> {
         if dyld_cache::is_cache(path) {
-            let rebuilt = dyld_cache::open(path, member)?;
+            let rebuilt = dyld_cache::open(path, member, scan)?;
             return Ok(Self {
                 input: bytes::Bytes::from(rebuilt.bytes),
                 digest: rebuilt.digest,
@@ -1047,6 +1061,7 @@ fn symbol_functions(
     file: &ObjFile,
     bases: &FxHashMap<object::SectionIndex, u64>,
     arm: bool,
+    stubs: Vec<(u64, String)>,
     outside: Vec<(String, u64)>,
 ) -> BTreeMap<u64, Function> {
     let mut functions = BTreeMap::new();
@@ -1062,7 +1077,7 @@ fn symbol_functions(
         upsert(functions, address, name, size, source);
     };
     // A linker may give a stub a symbol of its own; its name is the import's.
-    for (address, name) in plt::stubs(file) {
+    for (address, name) in stubs {
         add(&mut functions, address, Some(name), None, NameSource::Plt);
     }
     for sym in file.symbols() {
@@ -1615,13 +1630,10 @@ impl Image {
     pub(super) fn add_go_functions(&mut self) {
         let discovered = crate::loader::go::functions(self);
         self.go = !discovered.is_empty();
-        let argument_sizes: FxHashMap<u64, u32> = discovered
+        self.go_argument_sizes = discovered
             .iter()
             .filter_map(|function| Some((function.addr, function.args?)))
             .collect();
-        self.go_argument_sizes
-            .set(argument_sizes)
-            .expect("Go argument sizes are stored once during loading");
         for function in discovered {
             upsert(
                 &mut self.functions,

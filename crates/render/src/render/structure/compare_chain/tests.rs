@@ -35,6 +35,25 @@ fn a_range_test_wider_than_its_cases_is_no_switch() {
     assert!(chains(&ir).is_empty());
 }
 
+#[test]
+fn ranges_that_print_as_one_label_each_are_a_switch() {
+    let mut ir = chain(&[
+        (Cond::Cc, 192, 0x10),
+        (Cond::Cc, 224, 0x100),
+        (Cond::Cc, 240, 0x200),
+        (Cond::Cc, 248, 0x300),
+    ]);
+    ir.blocks.push(Block {
+        start: 0x300,
+        stmts: vec![Stmt::ret(Expr::number(0x300))],
+    });
+    let [found] = &chains(&ir)[..] else {
+        panic!("no switch");
+    };
+    assert_eq!(found.cases.len(), 56);
+    assert_eq!(found.default, 0x10);
+}
+
 fn dispatch(values: &[u64], width: u8, mixed: bool) -> FunctionIr {
     let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
     ir.blocks.clear();
@@ -646,6 +665,47 @@ fn a_switch_does_not_stand_where_its_break_would_have_to_leave_a_loop() {
     ]);
     assert!(chains(&ir).is_empty());
     assert_same(&ir, &[0, 3, 4, 9]);
+}
+
+#[test]
+fn a_switch_in_a_loop_does_not_repeat_the_exit_of_the_loop_in_every_case() {
+    let test = |register, value, target| {
+        Stmt::brif(
+            Cond::Eq,
+            Expr::reg(register, 32),
+            Expr::number(value),
+            target,
+        )
+    };
+    let store = |line: u64| Stmt::store(Expr::number(0x1000 + line * 8), Expr::number(line), 8);
+    let build = |lines: u64| {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, Vec::new());
+        ir.blocks.clear();
+        let mut add = |start, stmts| ir.blocks.push(Block { start, stmts });
+        for (position, target) in [0x100, 0x140, 0x180].into_iter().enumerate() {
+            let position = position as u64;
+            add(position * 4, vec![test(0, position + 2, target)]);
+        }
+        add(0xc, vec![Stmt::branch(0x200)]);
+        for case in [0x100, 0x140, 0x180] {
+            for way in 0..3 {
+                let start = case + way * 8;
+                add(
+                    start,
+                    vec![store(start), test(1 + way as u16, start, 0x200)],
+                );
+            }
+            add(case + 0x18, vec![store(case + 0x18), Stmt::branch(0x1c0)]);
+        }
+        add(0x1c0, vec![store(0x1c0), Stmt::branch(0)]);
+        let mut exit: Vec<Stmt> = (0..lines).map(store).collect();
+        exit.push(Stmt::ret(Expr::number(0)));
+        add(0x200, exit);
+        ir
+    };
+    assert_eq!(chains(&build(4)).len(), 0);
+    // A return is as good as a `break`.
+    assert_eq!(chains(&build(0)).len(), 1);
 }
 
 #[test]

@@ -411,7 +411,7 @@ fn known_go_runtime_summaries() {
         .join("tests/fixtures/go_probe");
     let mut program =
         vlk_program::program::Program::new(crate::lift::load(&fixture).expect("fixture"));
-    assert!(program.image().go_argument_sizes.get().is_some());
+    assert!(!program.image().go_argument_sizes.is_empty());
     let address = |program: &vlk_program::program::Program, name: &str| {
         program
             .image()

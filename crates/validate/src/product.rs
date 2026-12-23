@@ -62,6 +62,8 @@ pub enum Compared {
     Changed,
     /// Whether the function gives it back is not followed.
     Unfollowed,
+    /// Go's frame pointer, which the function does not surely give back.
+    FramePointer,
     /// A caller reads it as a further result.
     Read,
 }

@@ -1,7 +1,10 @@
+use std::cell::LazyCell;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use object::{Object, ObjectSection};
 
+use crate::loader::discover::{Decode, Transfer, sweep};
 use crate::loader::pe::{self, Imported};
 
 /// The slots that receive the address of a function of another library, by its name there
@@ -76,6 +79,7 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
 
 pub(super) fn stubs<Pe: object::read::pe::ImageNtHeaders>(
     file: &object::read::pe::PeFile<'_, Pe>,
+    decoder: Option<&dyn Decode>,
 ) -> Vec<(u64, String)> {
     let imports = imports(file);
     let mut stubs = Vec::new();
@@ -96,39 +100,37 @@ pub(super) fn stubs<Pe: object::read::pe::ImageNtHeaders>(
             continue;
         }
         let mut after_stub = None;
-        let returns: FxHashSet<_> = if file.architecture() == object::Architecture::I386 {
-            iced_x86::Decoder::with_ip(32, bytes, section.address(), iced_x86::DecoderOptions::NONE)
+        let wide = file.is_64();
+        // The places after the returns of i386 code, whose stubs have no padding before them.
+        let returns = LazyCell::new(|| -> FxHashSet<u64> {
+            let decoder = decoder.filter(|_| !wide);
+            decoder
                 .into_iter()
-                .filter(|instruction| instruction.flow_control() == iced_x86::FlowControl::Return)
-                .map(|instruction| instruction.next_ip())
+                .flat_map(|decoder| sweep(decoder, bytes, section.address()))
+                .filter(|(_, step)| step.transfer == Transfer::Return)
+                .map(|(_, step)| step.next)
                 .collect()
-        } else {
-            Default::default()
-        };
-        for (address, slot) in super::x86_slots_mode(
-            bytes,
-            section.address(),
-            if file.is_64() { 64 } else { 32 },
-            None,
-        ) {
-            let Some(offset) = address.checked_sub(section.address()) else {
+        });
+        for (jump, slot) in super::x86_slots(bytes, section.address(), wide, None) {
+            let Some(name) = imports.get(&slot) else {
                 continue;
             };
-            let Ok(offset) = usize::try_from(offset) else {
-                continue;
+            let before = |address: u64| {
+                let at = usize::try_from(address.wrapping_sub(section.address())).ok()?;
+                bytes.get(at.checked_sub(1)?)
             };
-            if offset != 0
-                && !matches!(bytes.get(offset - 1), Some(0xcc | 0x90))
-                && !returns.contains(&address)
-                && after_stub != Some(address)
+            // Some compilers put a prefix before a jump out of a function.
+            let address = if wide && before(jump) == Some(&0x48) {
+                jump - 1
+            } else {
+                jump
+            };
+            if matches!(before(address), None | Some(0xcc | 0x90))
+                || after_stub == Some(address)
+                || returns.contains(&address)
             {
-                continue;
-            }
-            if let Some(name) = imports.get(&slot) {
                 stubs.push((address, name.clone()));
-                // With the prefix some compilers put before a jump out of a function.
-                let length = if bytes[offset] == 0x48 { 7 } else { 6 };
-                after_stub = Some(address + length);
+                after_stub = Some(jump + 6);
             }
         }
     }
@@ -163,7 +165,10 @@ mod tests {
             sorted(super::qualified_imports(&file)),
             named([(0x360, "a.dll!f"), (0x368, "a.dll!#9")]).into()
         );
-        assert_eq!(super::stubs(&file), named([(0x398, "f"), (0x39e, "a_9")]));
+        assert_eq!(
+            super::stubs(&file, None),
+            named([(0x398, "f"), (0x39e, "a_9")])
+        );
     }
 
     #[test]

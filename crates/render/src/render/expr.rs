@@ -494,6 +494,7 @@ fn unfitted(value: &Expr, ctx: &Ctx<'_>, bits: u32, usage: ConstantUse) -> Print
         // later in the page. Express the base through that data object.
         Expr::Const(..)
             if ctx.isa == Isa::AArch64
+                && value.is_address()
                 && let Some(page) = value.place()
                 && page.is_multiple_of(0x1000)
                 && let Some(start) = ctx.data_after(page) =>

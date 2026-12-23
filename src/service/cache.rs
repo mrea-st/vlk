@@ -135,7 +135,7 @@ struct SavedImage {
     exception_handlers: Vec<crate::loader::seh::Handler>,
     unread: crate::loader::Unread,
     go: bool,
-    go_argument_sizes: Option<BTreeMap<u64, u32>>,
+    go_argument_sizes: BTreeMap<u64, u32>,
 }
 
 impl SavedImage {
@@ -161,8 +161,9 @@ impl SavedImage {
             go: image.go,
             go_argument_sizes: image
                 .go_argument_sizes
-                .get()
-                .map(|sizes| sizes.iter().map(|(key, value)| (*key, *value)).collect()),
+                .iter()
+                .map(|(key, value)| (*key, *value))
+                .collect(),
         }
     }
 
@@ -184,11 +185,7 @@ impl SavedImage {
         image.exception_handlers = self.exception_handlers;
         image.unread = self.unread;
         image.go = self.go;
-        // Loading reads these from Go's function table while it finds the
-        // functions, which a restored image does not do again.
-        if let Some(sizes) = self.go_argument_sizes {
-            let _ = image.go_argument_sizes.set(sizes.into_iter().collect());
-        }
+        image.go_argument_sizes = self.go_argument_sizes.into_iter().collect();
     }
 }
 

@@ -82,9 +82,10 @@ nested source types and unaccessed trailing bytes are not inferred.
 ## Accuracy measurement
 
 `tests/metrics.rs` compares stripped structure fixtures with their DWARF counterparts, and
-`tests/golden/structure_accuracy.txt` records correct, wrong and missed field offsets,
-widths, types and element sizes per configuration, with every disagreement by function and
-offset. It scores direct non-bit-field members of structures that pointer parameters point
-to; nested aggregates are not flattened, and source unions and by-value aggregates are not
+`tests/golden/structure_accuracy.txt` records correct, wrong and missed field offsets, widths, types
+and element sizes per configuration, with every disagreement by function and offset. It scores the
+non-bit-field members of structures that pointer parameters point to. The members of a nested
+structure, and of the structures in an array, count at their own offsets in place of the whole; a
+nested structure recovered as one field is wrong. Source unions and by-value aggregates are not
 scored. A missing layout or unknown stride counts as missed, an extra field as wrong, and a
 signedness difference as a wrong type.

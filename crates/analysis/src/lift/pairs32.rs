@@ -144,6 +144,7 @@ pub(crate) fn undescribed(
     let (ret, ret_layout) = ret.unzip();
     FunctionTypes {
         locals: Vec::new(),
+        locals_from_body: Vec::new(),
         registers: Vec::new(),
         param_layouts,
         param_aggregate_sizes: vec![None; count],

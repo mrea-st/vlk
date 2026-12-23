@@ -217,6 +217,10 @@ fn words((offset, width): Slot) -> impl Iterator<Item = i64> {
 /// The halves of `expr`, where it only moves argument words. None too where it mixes one
 /// with something else.
 fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
+    moved(expr, held).filter(|halves| halves.iter().any(|half| matches!(half, Half::Word(_))))
+}
+
+fn moved(expr: &Expr, held: &Copies) -> Option<Halves> {
     match expr {
         Expr::Reg { index, .. } => held.get(index).copied(),
         Expr::Const(value, _) => Some(
@@ -224,14 +228,14 @@ fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
                 .map(|half| if half == 0 { Half::Zero } else { Half::Unknown }),
         ),
         Expr::Bin { op, lhs, rhs, .. } => {
-            let left = halves(lhs, held).unwrap_or([Half::Unknown; 2]);
+            let left = moved(lhs, held).unwrap_or([Half::Unknown; 2]);
             match (op, rhs.as_ref()) {
                 (BinOp::And, Expr::Const(0xffff_ffff, _)) => Some([left[0], Half::Zero]),
                 (BinOp::And, Expr::Const(0xffff_ffff_0000_0000, _)) => Some([Half::Zero, left[1]]),
                 (BinOp::Shl, Expr::Const(32, _)) => Some([Half::Zero, left[0]]),
                 (BinOp::Shr, Expr::Const(32, _)) => Some([left[1], Half::Zero]),
                 (BinOp::Or, _) => {
-                    let right = halves(rhs, held).unwrap_or([Half::Unknown; 2]);
+                    let right = moved(rhs, held).unwrap_or([Half::Unknown; 2]);
                     let joined = [0, 1].map(|half| match (left[half], right[half]) {
                         (one, Half::Zero) | (Half::Zero, one) => Some(one),
                         (Half::Unknown, Half::Unknown) => Some(Half::Unknown),
@@ -244,7 +248,6 @@ fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
         }
         _ => None,
     }
-    .filter(|halves| halves.iter().any(|half| matches!(half, Half::Word(_))))
 }
 
 impl Uses {
@@ -412,10 +415,12 @@ mod tests {
             [(12, Precision::Single)]
         );
     }
+
     /// `mtc1 $7, $f0; mthc1 $6, $f0` of a big-endian MIPS joins the third and fourth word.
     #[test]
     fn words_joined_from_two_registers_are_a_double() {
-        let [first, second] = [6, 7].map(|register| Expr::reg(register, 64));
+        let words = &Convention::O32.arguments()[2..];
+        let [first, second] = [0, 1].map(|word| Expr::reg(words[word], 64));
         let float = |mask| Expr::bin(BinOp::And, Expr::reg(40, 64), Expr::number(mask));
         let word = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
         let low = Expr::bin(BinOp::Or, float(!0xffff_ffff), word(second));

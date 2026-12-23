@@ -914,57 +914,84 @@ pub fn function_candidates(
     Ok(candidates)
 }
 
-/// The parameters a function of a 32-bit target adds to a pointer parameter as an index,
-/// each with the largest size of an element it is multiplied by.
-fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
-    fn collect(expr: &Expr, pointers: &[u16], scales: &mut BTreeMap<u16, i64>) {
-        let mut terms = Vec::new();
-        vlk::ir::visit::sum_terms(expr, false, &mut terms);
-        let terms: Vec<(&Expr, i64)> = terms
-            .into_iter()
-            .map(|(term, _)| {
-                let (index, scale) = vlk::ir::visit::scaled(vlk::ir::visit::unmasked(term, 32));
-                let scale = i64::from(scale as i32).abs();
-                (vlk::ir::visit::unmasked(index, 32), scale)
-            })
-            .collect();
-        let pointer = |(term, scale): &(&Expr, i64)| {
-            *scale == 1 && matches!(term, Expr::Reg { index, .. } if pointers.contains(index))
+/// The registers in the sum `expr`, each with what it is multiplied by there. One set once,
+/// as `assigned` says, stands for the sum it is set to.
+fn factors<'e>(
+    expr: &'e Expr,
+    scale: i64,
+    assigned: &BTreeMap<u16, Option<&'e Expr>>,
+    depth: u32,
+    found: &mut BTreeMap<u16, i64>,
+) {
+    let mut terms = Vec::new();
+    vlk::ir::visit::sum_terms(expr, false, &mut terms);
+    for (term, negative) in terms {
+        let (index, by) = vlk::ir::visit::scaled(vlk::ir::visit::unmasked(term, 32));
+        let index = vlk::ir::visit::unmasked(index, 32);
+        let by = i64::from(by as i32) * if negative { -1 } else { 1 };
+        let scale = scale.saturating_mul(by);
+        let inner = match index {
+            Expr::Reg { index, .. } => assigned.get(index).copied().flatten(),
+            Expr::Bin { .. } if by.abs() != 1 => Some(index),
+            _ => None,
         };
-        if terms.iter().any(pointer) {
-            for (term, scale) in &terms {
-                if let Expr::Reg { index, .. } = term {
-                    let known = scales.entry(*index).or_insert(1);
-                    *known = (*known).max(*scale);
-                }
+        match (inner, index) {
+            (Some(inner), _) if depth > 0 => factors(inner, scale, assigned, depth - 1, found),
+            (_, Expr::Reg { index, .. }) => {
+                let known = found.entry(*index).or_default();
+                *known = known.saturating_add(scale);
             }
-        }
-        for child in vlk::ir::visit::children(expr) {
-            collect(child, pointers, scales);
+            _ => {}
         }
     }
+}
+
+/// The parameters a function of a 32-bit target adds to a pointer parameter as an index,
+/// each with the largest size of an element it is multiplied by.
+pub fn index_scales(ir: &FunctionIr) -> BTreeMap<u16, i64> {
     let mut scales = BTreeMap::new();
-    if vlk::arch::pointer_bytes(ir.isa) == 4 {
-        let pointers: Vec<u16> = ir
+    if vlk::arch::pointer_bytes(ir.isa) != 4 {
+        return scales;
+    }
+    let mut assigned: BTreeMap<u16, Option<&Expr>> =
+        ir.params.iter().map(|param| (param.index, None)).collect();
+    let statements = || ir.blocks.iter().flat_map(|block| &block.stmts);
+    for stmt in statements() {
+        let value = match &stmt.kind {
+            StmtKind::Assign { value, .. } => Some(value),
+            _ => None,
+        };
+        for written in vlk::ir::visit::statement_writes(stmt) {
+            assigned
+                .entry(written)
+                .and_modify(|known| *known = None)
+                .or_insert(value);
+        }
+    }
+    let mut pending: Vec<&Expr> = statements().flat_map(|stmt| stmt.operands()).collect();
+    while let Some(expr) = pending.pop() {
+        let mut found = BTreeMap::new();
+        factors(expr, 1, &assigned, 8, &mut found);
+        let pointer = ir
             .params
             .iter()
-            .filter(|param| param.ty.is_pointer())
-            .map(|param| param.index)
-            .collect();
-        for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
-            for expr in stmt.operands() {
-                collect(expr, &pointers, &mut scales);
+            .any(|param| param.ty.is_pointer() && found.get(&param.index) == Some(&1));
+        if pointer {
+            for (index, scale) in found {
+                let known = scales.entry(index).or_insert(1);
+                *known = scale.abs().max(*known);
             }
         }
+        pending.extend(vlk::ir::visit::children(expr));
     }
     scales
 }
 
 /// `value`, or an index near the pointer where the offset of its element is no signed word:
 /// such an offset is undefined in C, and wraps on the target but not on the host.
-fn index_input(value: u64, scale: i64) -> u64 {
+pub fn index_input(value: u64, scale: i64) -> u64 {
     let index = i64::from(value as i32);
-    if i32::try_from(index * scale).is_ok() {
+    if i32::try_from(index.saturating_mul(scale)).is_ok() {
         return value;
     }
     let near = index % (REGION_SIZE as i64 / scale).max(1);

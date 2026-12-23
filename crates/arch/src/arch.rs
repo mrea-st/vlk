@@ -109,6 +109,20 @@ pub mod aarch64 {
         let pages = i64::from((immediate << 11) as i32 >> 11);
         (word & 0x9f00_0000 == 0x9000_0000).then(|| (pc & !0xfff).wrapping_add_signed(pages << 12))
     }
+
+    /// What an `add` (immediate, 64-bit) adds.
+    pub fn added(word: u32) -> Option<u64> {
+        let shift = if word & (1 << 22) != 0 { 12 } else { 0 };
+        (word & 0xff80_0000 == 0x9100_0000).then(|| u64::from((word >> 10) & 0xfff) << shift)
+    }
+
+    /// The target of a `b` or `bl` at `pc`.
+    pub fn branch_target(word: u32, pc: u64) -> Option<u64> {
+        let offset = i64::from((word << 6) as i32 >> 6) * 4;
+        (word & 0x7c00_0000 == 0x1400_0000)
+            .then(|| pc.checked_add_signed(offset))
+            .flatten()
+    }
 }
 
 pub mod riscv64 {

@@ -51,9 +51,9 @@ pub(crate) use x86_64::{
 use build::{Request, lift_continuing};
 use calls::tail_call;
 pub(crate) use calls::{
-    arguments, call, call_through, call_through_as, count_further_arguments, format_call_arguments,
-    format_string, import_called, pointer_target, result_address, returned, stack_argument,
-    take_result_address, unread_arguments, variadic_arguments,
+    arguments, call, call_through, call_through_as, count_further_arguments, counts_floats_in,
+    format_call_arguments, format_string, import_called, pointer_target, result_address, returned,
+    stack_argument, take_result_address, unread_arguments, variadic_arguments,
 };
 #[cfg(test)]
 use carry::{Carried, Exit, condition_values};

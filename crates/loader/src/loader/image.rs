@@ -322,15 +322,16 @@ pub struct Image {
     /// The image carries a Go pclntab, so its functions follow the Go ABI.
     pub go: bool,
     pub(crate) go_facts: go::Facts,
-    pub go_types: std::sync::OnceLock<go::types::Types>,
+    /// Read by `go_types` on first use.
+    pub(super) go_types: std::sync::OnceLock<go::types::Types>,
     /// The evidence of the source languages of the image's code. Built on
     /// first use.
-    pub languages: std::sync::OnceLock<super::language::Languages>,
+    pub(super) languages: std::sync::OnceLock<super::language::Languages>,
     /// The contents of the sections the file keeps compressed, as Go's
     /// linker does its debug information, by name.
     pub(super) uncompressed: FxHashMap<String, Compressed>,
     /// The stack argument byte sizes stored in Go's pclntab, by function entry.
-    pub go_argument_sizes: std::sync::OnceLock<FxHashMap<u64, u32>>,
+    pub go_argument_sizes: FxHashMap<u64, u32>,
     pub classes: std::sync::OnceLock<classes::Classes>,
     /// The types, globals and tables of a WebAssembly module.
     pub wasm: Option<std::sync::Arc<super::wasm::Module>>,
@@ -936,6 +937,11 @@ impl Image {
         pads.into_iter()
             .map(|pad| (pad, self.landing_pads[&pad].clone()))
             .collect()
+    }
+
+    /// The type descriptors of a Go image.
+    pub fn go_types(&self) -> &go::types::Types {
+        self.go_types.get_or_init(|| go::types::read(self))
     }
 
     pub fn set_landing_pad(&mut self, pad: u64, sites: Vec<(u64, u64)>) {

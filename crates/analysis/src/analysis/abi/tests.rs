@@ -23,6 +23,7 @@ fn aapcs32_types(params: &[(&str, u64)]) -> vlk_loader::loader::dwarf::FunctionT
     let source = vlk_types::types::calls::TypeSource { unit: 0, die: 1 };
     vlk_loader::loader::dwarf::FunctionTypes {
         locals: Vec::new(),
+        locals_from_body: Vec::new(),
         registers: Vec::new(),
         params: params
             .iter()

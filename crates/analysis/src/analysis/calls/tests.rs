@@ -238,6 +238,7 @@ mod declarations {
         let function = source(unit, 2);
         let types = FunctionTypes {
             locals: Vec::new(),
+            locals_from_body: Vec::new(),
             registers: Vec::new(),
             param_function_results: Vec::new(),
             params: vec![(Some("value".to_owned()), Some(ty.clone()))],

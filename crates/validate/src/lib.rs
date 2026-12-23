@@ -663,6 +663,9 @@ fn result_registers(ir: &FunctionIr, places: &[Option<u16>]) -> BTreeSet<u16> {
 fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, product::Compared)> {
     let returns = boundary.returns.left.iter().map(|(&register, left)| {
         let compared = match left {
+            _ if original.convention.go_frame_pointer() == Some(register) => {
+                product::Compared::FramePointer
+            }
             boundary::Return::Changed => product::Compared::Changed,
             boundary::Return::Unfollowed => product::Compared::Unfollowed,
         };

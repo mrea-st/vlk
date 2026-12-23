@@ -6,7 +6,8 @@ use crate::passes::frame_slots::{Displacements, displacements, frame_slot};
 use vlk_ir::ir::cfg::{self, Cfg, Place};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
-/// An offset from an escaped frame pointer can cross any inferred slot boundary.
+/// An offset from an escaped frame pointer can cross any inferred slot boundary. One from
+/// where the debug information declares an array or structure stays in that.
 pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacements) -> bool {
     fn based(expr: &Expr, pointers: &FxHashSet<u16>) -> bool {
         match expr {
@@ -26,6 +27,7 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacem
             _ => false,
         }
     }
+    let declared = super::debug::aggregates(ir);
     let cfg = Cfg::of(ir);
     let mut analysis = cfg::analysis(
         |pointers: &mut FxHashSet<u16>, at: Place, stmt| {
@@ -33,7 +35,8 @@ pub(super) fn offsets_frame_pointer(ir: &FunctionIr, sp: u16, frames: &Displacem
             let assigned = match &stmt.kind {
                 StmtKind::Assign { dest, value, .. } if dest.index != sp => {
                     let slot = frame.and_then(|frame| frame_slot(value, frame, sp));
-                    (based(value, pointers) || slot.is_some_and(|at| at < 0)).then_some(dest.index)
+                    let unbounded = slot.is_some_and(|at| at < 0 && !declared.contains(&at));
+                    (based(value, pointers) || unbounded).then_some(dest.index)
                 }
                 _ => None,
             };

@@ -578,10 +578,12 @@ pub(super) fn count_formats(
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
             if let Some(held) = &mut held {
-                drop_unset(image, summaries, stmt, |register, declared| {
+                drop_unset(image, summaries, stmt, |argument| {
+                    let register = argument.register;
                     held.set.contains(register)
-                        || (declared && held.written.contains(register))
-                        || held.own.contains(register)
+                        || (argument.declared && held.written.contains(register))
+                        || (held.own.contains(register)
+                            && (argument.single || !held.singles.contains(register)))
                 });
                 let constant = |register| known.registers.get(&register).map(|(value, _)| *value);
                 if let Some(handed) = &handed {
@@ -741,6 +743,8 @@ struct Held {
     entered: Registers,
     /// Those of them known to be the function's own parameters.
     own: Registers,
+    /// Those of these declared as single floats, which leave the upper half open.
+    singles: Registers,
     /// The low byte of the register [`counts_floats_in`] names.
     count: Option<u8>,
 }
@@ -748,7 +752,7 @@ struct Held {
 /// Where a call of a variadic function tells how many floating-point registers it
 /// passes: System V x86-64 calls count them in al, and 32-bit `PowerPC` calls set
 /// condition bit 6 where they pass any.
-fn counts_floats_in(convention: Convention) -> Option<u16> {
+pub(crate) fn counts_floats_in(convention: Convention) -> Option<u16> {
     match convention {
         Convention::SysV => Some(vlk_arch::arch::RETURN),
         Convention::PowerPc => Some(vlk_arch::arch::powerpc::condition(6)),
@@ -850,6 +854,7 @@ impl Held {
                     set: known.set.intersection(other.set),
                     entered: known.entered.intersection(other.entered),
                     own: Registers::default(),
+                    singles: Registers::default(),
                     count: known.count.filter(|count| other.count == Some(*count)),
                 };
                 cfg::replace(known, joined)
@@ -865,8 +870,10 @@ impl Held {
         .map(Option::unwrap_or_default)
         .collect();
         let own = own_arguments(program, summaries, convention, blocks, &entries);
+        let singles = crate::analysis::summary::declared_singles(program, blocks[0].start);
         for held in &mut entries {
             held.own = own.intersection(held.entered);
+            held.singles = singles;
         }
         entries
     }
@@ -914,13 +921,22 @@ pub(crate) fn count_further_arguments(
     }
 }
 
-/// The arguments of `call` that its callee takes and does not read: each
-/// with its register, and whether the callee's declaration names it.
+/// An argument the callee takes and does not read.
+pub(crate) struct Unread {
+    position: usize,
+    pub(crate) register: u16,
+    /// Whether the callee's declaration names it.
+    declared: bool,
+    /// Whether it is a float of single precision.
+    single: bool,
+}
+
+/// The arguments of `call` that its callee takes and does not read.
 pub(crate) fn unread_arguments<'a>(
     image: &'a Image,
     summaries: Summaries<'_>,
     call: &'a Stmt,
-) -> impl Iterator<Item = (usize, u16, bool)> + 'a {
+) -> impl Iterator<Item = Unread> + 'a {
     let found = match &call.kind {
         StmtKind::Call(Call {
             target: Some(target),
@@ -930,17 +946,22 @@ pub(crate) fn unread_arguments<'a>(
         }) if !named_variadic(image, *target) => summaries(*target).arguments.and_then(|taken| {
             let read = taken.read?;
             let declared = taken.source == Source::Declared;
-            let registers = convention.arguments();
+            let places = [convention.arguments(), convention.float_arguments()];
             Some(
                 args.iter()
                     .enumerate()
                     .filter_map(move |(position, arg)| match arg {
                         Expr::Reg { index, .. }
-                            if registers.contains(index)
+                            if places.iter().any(|registers| registers.contains(index))
                                 && !read.contains(*index)
                                 && taken.registers().any(|register| register == *index) =>
                         {
-                            Some((position, *index, declared))
+                            Some(Unread {
+                                position,
+                                register: *index,
+                                declared,
+                                single: taken.singles().any(|single| single == *index),
+                            })
                         }
                         _ => None,
                     }),
@@ -958,11 +979,11 @@ fn drop_unset(
     image: &Image,
     summaries: Summaries<'_>,
     call: &mut Stmt,
-    holds: impl Fn(u16, bool) -> bool,
+    holds: impl Fn(&Unread) -> bool,
 ) {
     let unset: Vec<usize> = unread_arguments(image, summaries, call)
-        .filter(|(_, register, declared)| !holds(*register, *declared))
-        .map(|(position, ..)| position)
+        .filter(|argument| !holds(argument))
+        .map(|argument| argument.position)
         .collect();
     if let StmtKind::Call(Call {
         args: Some(args), ..
@@ -990,7 +1011,7 @@ fn own_arguments(
         let mut held = *held;
         for stmt in &block.stmts {
             let unread: Registers = unread_arguments(image, summaries, stmt)
-                .map(|(_, register, _)| register)
+                .map(|argument| argument.register)
                 .collect();
             let mut read = rustc_hash::FxHashSet::default();
             for operand in stmt.operands() {
@@ -1009,7 +1030,9 @@ fn own_arguments(
         .iter()
         .rposition(|register| own.contains(*register))
         .map_or(0, |last| last + 1);
-    registers[..count].iter().copied().collect()
+    let floats = convention.float_arguments().iter();
+    let floats = floats.filter(|register| own.contains(**register));
+    registers[..count].iter().chain(floats).copied().collect()
 }
 
 /// Which registers a call hands the parameters of its function on in, where it sets none.
@@ -1611,7 +1634,7 @@ pub(crate) fn call(
 ) -> Stmt {
     let image = program.image();
     let mut call = placed_call(kind, program, summaries, target, caller);
-    drop_unset(image, summaries, &mut call, |_, _| false);
+    drop_unset(image, summaries, &mut call, |_| false);
     call
 }
 
@@ -1690,7 +1713,7 @@ fn placed_call(
     }));
     let argument_bytes = target
         .filter(|_| convention.go_assembly())
-        .and_then(|target| image.go_argument_sizes.get()?.get(&target).copied());
+        .and_then(|target| image.go_argument_sizes.get(&target).copied());
     let mut call = Stmt::from(Call {
         target,
         args,

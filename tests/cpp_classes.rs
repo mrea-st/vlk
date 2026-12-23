@@ -307,14 +307,14 @@ fn msvc_virtual_base_thunks_forward_the_adjusted_object_in_printed_c() {
         .filter_map(|line| line.strip_suffix(");"))
         .find(|line| !line.starts_with(' ') && line.contains(&named))
         .expect("the printed code declares the callee");
-    let object = callee
-        .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
-        .next()
-        .filter(|object| !object.is_empty() && !callee.contains(','))
-        .expect("the callee takes the object alone");
+    // The declaration may leave out the name of the parameter.
+    let (callee, _) = callee
+        .rsplit_once('*')
+        .filter(|_| !callee.contains(','))
+        .expect("the callee takes a pointer to the object alone");
     let mut source = String::from("#include <stdint.h>\nstatic uint32_t storage[32];\n");
     source.push_str(&code);
-    writeln!(source, "\n{callee}) {{ return (uintptr_t){object} - (uintptr_t)storage; }}\nint main(void) {{ uint32_t *object = storage + 16; int32_t adjustments[] = {{-16, -8, 0, 8, 16}}; for (unsigned i = 0; i < 5; ++i) {{ object[-1] = (uint32_t)adjustments[i]; if (sub_{address:x}(object) != 64 - adjustments[i]) return 1; }} return 0; }}").unwrap();
+    writeln!(source, "\n{callee}*object) {{ return (uintptr_t)object - (uintptr_t)storage; }}\nint main(void) {{ uint32_t *object = storage + 16; int32_t adjustments[] = {{-16, -8, 0, 8, 16}}; for (unsigned i = 0; i < 5; ++i) {{ object[-1] = (uint32_t)adjustments[i]; if (sub_{address:x}(object) != 64 - adjustments[i]) return 1; }} return 0; }}").unwrap();
 
     common::compiler::run_c("msvc-virtual-base", &source);
 }

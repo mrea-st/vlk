@@ -319,10 +319,34 @@ fn a_proven_constant_keeps_where_it_comes_from() {
         ]];
         assert_eq!(returned(defined, 0), (0x1008, origin));
         let compared = vec![
-            vec![Stmt::brif(Cond::Ne, Expr::reg(7, 64), constant, 0x20)],
+            vec![Stmt::brif(
+                Cond::Ne,
+                Expr::reg(7, 64),
+                constant.clone(),
+                0x20,
+            )],
             vec![Stmt::ret(Expr::reg(7, 64))],
             vec![Stmt::ret(Expr::number(0))],
         ];
         assert_eq!(returned(compared, 1), (0x1000, origin));
+        // Two loops, each of which keeps it in another register meanwhile.
+        let around = |kept, count, start| {
+            vec![
+                assign(kept, Expr::reg(1, 64)),
+                assign(1, Expr::reg(kept, 64)),
+                assign(
+                    count,
+                    Expr::bin(BinOp::Sub, Expr::reg(count, 64), Expr::number(1)),
+                ),
+                Stmt::brif(Cond::Ne, Expr::reg(count, 64), Expr::number(0), start),
+            ]
+        };
+        let kept = vec![
+            vec![assign(1, constant.clone())],
+            around(2, 7, 0x10),
+            around(3, 8, 0x20),
+            vec![Stmt::ret(Expr::reg(1, 64))],
+        ];
+        assert_eq!(returned(kept, 3), (0x1000, origin));
     }
 }

@@ -344,15 +344,8 @@ fn x87_outputs(call: &Stmt) -> Option<[&CallOutput; 2]> {
 
 /// The precision of a float whose bits the callee returns in integer registers.
 pub(super) fn returned_bits(call: &Stmt, ctx: &Ctx<'_>) -> Option<Precision> {
-    let StmtKind::Call(Call {
-        target: Some(target),
-        through: None,
-        ..
-    }) = &call.kind
-    else {
-        return None;
-    };
-    ctx.ir.callee(*target)?.float_bits.as_ref()?.result
+    let callee = ctx.ir.callee(named_address(call, ctx.isa)?)?;
+    callee.float_bits.as_ref()?.result
 }
 
 fn return_type<'a>(call: &Stmt, ctx: &'a Ctx<'_>) -> Option<&'a vlk_types::types::CType> {

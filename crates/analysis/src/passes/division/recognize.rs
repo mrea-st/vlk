@@ -329,12 +329,31 @@ fn undone_shift(graph: &Graph, division: Division) -> Division {
     if division.signed || division.dividends != 0 {
         return division;
     }
-    let Node::Bin(BinOp::Shr, _, dividend, amount) = graph.node(division.dividend) else {
+    let shifted = match graph.node(division.dividend) {
+        Node::Low(shifted, _) => shifted,
+        _ => division.dividend,
+    };
+    let Node::Bin(BinOp::Shr, _, whole, amount) = graph.node(shifted) else {
         return division;
     };
-    let divisor = graph
-        .known(amount)
-        .map(|amount| u128::from(division.divisor) << (amount & 63))
+    let Some(amount) = graph.known(amount).map(|amount| (amount & 63) as u32) else {
+        return division;
+    };
+    // The bits that are left after the shift are those of a part of what is shifted.
+    let bits = amount + division.bits;
+    let part = match graph.node(whole) {
+        Node::Low(whole, _) => whole,
+        _ => whole,
+    };
+    let dividend = if bits >= graph.bits(whole) {
+        Some(whole)
+    } else {
+        graph.find(Node::Low(part, bits))
+    };
+    let Some(dividend) = dividend else {
+        return division;
+    };
+    let divisor = Some(u128::from(division.divisor) << amount)
         .filter(|divisor| *divisor <= u128::from(mask(graph.bits(dividend))));
     match divisor {
         Some(divisor) => Division {

@@ -9,6 +9,7 @@ use object::read::{
 };
 use object::{RelocationTarget, SymbolIndex};
 
+use super::discover::{Decode, Transfer, sweep};
 use super::relocate::{indirect, placed_at_load};
 
 /// Whether a section holds linkage stubs, whose code no prologue scan
@@ -153,12 +154,12 @@ pub(super) fn qualified_imports(file: &ObjFile) -> FxHashMap<u64, String> {
 
 /// `(stub address, imported name)` for every stub that jumps through a slot
 /// a dynamic relocation names, or that Mach-O's indirect symbol table names.
-pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
+pub(super) fn stubs(file: &ObjFile, decoder: Option<&dyn Decode>) -> Vec<(u64, String)> {
     if let ObjFile::Pe32(pe) = file {
-        return self::pe::stubs(pe);
+        return self::pe::stubs(pe, decoder);
     }
     if let ObjFile::Pe64(pe) = file {
-        return self::pe::stubs(pe);
+        return self::pe::stubs(pe, decoder);
     }
     let Some(slots) = named_slots(file, false) else {
         return macho_entries(file, true);
@@ -198,8 +199,10 @@ pub(super) fn stubs(file: &ObjFile) -> Vec<(u64, String)> {
             _ => 16,
         };
         let found = match file.architecture() {
-            object::Architecture::I386 => x86_slots_mode(bytes, section.address(), 32, got),
-            object::Architecture::X86_64 => x86_slots(bytes, section.address()),
+            object::Architecture::I386 => x86_slots(bytes, section.address(), false, got).collect(),
+            object::Architecture::X86_64 => {
+                x86_slots(bytes, section.address(), true, None).collect()
+            }
             object::Architecture::Aarch64 => aarch64_slots(bytes, section.address()),
             object::Architecture::Riscv32 | object::Architecture::Riscv64 => {
                 riscv_slots(bytes, section.address(), file.is_64())
@@ -311,17 +314,9 @@ fn x86_stub(
         return (after.get(bound(after)) == Some(&0xe9)).then_some((".plt", 16, None));
     }
     let start = start + bound(jump);
-    let &[0xff, form @ (0x25 | 0xa3), a, b, c, d, ref after @ ..] = code.get(start..)? else {
-        return None;
-    };
-    let field = i32::from_le_bytes([a, b, c, d]);
-    let slot = match (form, wide) {
-        (0x25, true) => (address + start as u64 + 6).wrapping_add_signed(field.into()),
-        (0x25, false) => u64::from(field as u32),
-        (_, false) => u64::from((table? as u32).wrapping_add_signed(field)),
-        _ => return None,
-    };
-    match after {
+    let jump = code.get(start..)?;
+    let slot = x86_jump(jump, address + start as u64, wide, table)?;
+    match &jump[6..] {
         _ if guarded => Some((".plt.sec", 16, Some(slot))),
         [0x68, _, _, _, _, 0xe9, ..] => Some((".plt", 16, Some(slot))),
         [0x66, 0x90, ..] => Some((".plt.got", 8, Some(slot))),
@@ -683,43 +678,33 @@ fn macho_entries(file: &ObjFile, stubs: bool) -> Vec<(u64, String)> {
     entries
 }
 
-/// `(instruction address, slot)` for each `jmp [rip + displacement]`.
-fn x86_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
-    x86_slots_mode(bytes, base, 64, None)
+/// The slot that the `jmp` at `address`, which `code` begins with, goes through: `table`
+/// is what ebx holds in i386 code.
+fn x86_jump(code: &[u8], address: u64, wide: bool, table: Option<u64>) -> Option<u64> {
+    let &[0xff, form @ (0x25 | 0xa3), a, b, c, d, ..] = code else {
+        return None;
+    };
+    let field = i32::from_le_bytes([a, b, c, d]);
+    match (form, wide) {
+        (0x25, true) => Some(address.wrapping_add(6).wrapping_add_signed(field.into())),
+        (0x25, false) => Some(u64::from(field as u32)),
+        (_, false) => Some(u64::from((table? as u32).wrapping_add_signed(field))),
+        _ => None,
+    }
 }
 
-fn x86_slots_mode(bytes: &[u8], base: u64, bitness: u32, got: Option<u64>) -> Vec<(u64, u64)> {
-    use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
-    let mut decoder = Decoder::with_ip(bitness, bytes, base, DecoderOptions::NONE);
-    let mut slots = Vec::new();
-    while decoder.can_decode() {
-        let instruction = decoder.decode();
-        if instruction.mnemonic() == Mnemonic::Jmp
-            && instruction.op0_kind() == OpKind::Memory
-            && (instruction.memory_base() == Register::RIP
-                || (bitness == 32
-                    && instruction.memory_base() == Register::None
-                    && instruction.memory_index() == Register::None)
-                || (bitness == 32
-                    && got.is_some()
-                    && instruction.memory_base() == Register::EBX
-                    && instruction.memory_index() == Register::None))
-        {
-            slots.push((
-                instruction.ip(),
-                if bitness == 32 && instruction.memory_base() == Register::EBX {
-                    got.unwrap_or(0)
-                        .wrapping_add_signed(i64::from(instruction.memory_displacement32() as i32))
-                        & 0xffff_ffff
-                } else if bitness == 32 {
-                    instruction.memory_displacement64()
-                } else {
-                    instruction.ip_rel_memory_address()
-                },
-            ));
-        }
-    }
-    slots
+/// `(address, slot)` wherever `bytes` read as a jump through memory. Those that are part of
+/// other instructions give addresses where no slot is.
+fn x86_slots(
+    bytes: &[u8],
+    base: u64,
+    wide: bool,
+    table: Option<u64>,
+) -> impl Iterator<Item = (u64, u64)> {
+    bytes.windows(6).zip(0..).filter_map(move |(code, at)| {
+        let address = base.wrapping_add(at);
+        Some((address, x86_jump(code, address, wide, table)?))
+    })
 }
 
 /// `(stub address, slot)` for each `adrp x16, page; ldr x17, [x16, #offset]`,
@@ -750,8 +735,8 @@ fn aarch64_slots(bytes: &[u8], base: u64) -> Vec<(u64, u64)> {
     slots
 }
 
-/// `(stub address, function address)` for each stub of a function the file defines.
-pub(super) fn local_stubs(file: &ObjFile) -> FxHashMap<u64, u64> {
+/// `(stub address, function address)` for each of `stubs` of a function the file defines.
+pub(super) fn local_stubs(file: &ObjFile, stubs: &[(u64, String)]) -> FxHashMap<u64, u64> {
     let definitions = |symbols: object::SymbolIterator<'_, '_>| -> FxHashMap<String, u64> {
         symbols
             .filter(|symbol| !placed_at_load(symbol) && symbol.kind() == object::SymbolKind::Text)
@@ -763,41 +748,36 @@ pub(super) fn local_stubs(file: &ObjFile) -> FxHashMap<u64, u64> {
     } else {
         definitions(file.dynamic_symbols())
     };
-    stubs(file)
-        .into_iter()
-        .filter_map(|(stub, name)| definitions.get(&name).map(|target| (stub, *target)))
+    stubs
+        .iter()
+        .filter_map(|(stub, name)| definitions.get(name).map(|target| (*stub, *target)))
         .collect()
 }
 
 /// The calls and jumps of i386 code to one of the stubs `targets`, and the stubs
 /// themselves, with the function each reaches.
-pub(super) fn local_branches(file: &ObjFile, targets: &FxHashMap<u64, u64>) -> BTreeMap<u64, u64> {
-    if file.architecture() != object::Architecture::I386 {
-        return Default::default();
+pub(super) fn local_branches(
+    file: &ObjFile,
+    targets: &FxHashMap<u64, u64>,
+    decoder: Option<&dyn Decode>,
+) -> BTreeMap<u64, u64> {
+    let mut branches = BTreeMap::new();
+    if file.architecture() != object::Architecture::I386 || targets.is_empty() {
+        return branches;
     }
-    let mut branches: BTreeMap<_, _> = targets
-        .iter()
-        .map(|(stub, target)| (*stub, *target))
-        .collect();
+    branches.extend(targets);
     for section in file
         .sections()
         .filter(|section| section.kind() == object::SectionKind::Text)
     {
-        let Ok(bytes) = section.data() else { continue };
-        let decoder = iced_x86::Decoder::with_ip(
-            32,
-            bytes,
-            section.address(),
-            iced_x86::DecoderOptions::NONE,
-        );
-        for instruction in decoder {
-            if matches!(
-                instruction.flow_control(),
-                iced_x86::FlowControl::Call | iced_x86::FlowControl::UnconditionalBranch
-            ) && instruction.op0_kind() == iced_x86::OpKind::NearBranch32
-                && let Some(target) = targets.get(&instruction.near_branch_target())
+        let (Ok(bytes), Some(decoder)) = (section.data(), decoder) else {
+            continue;
+        };
+        for (address, step) in sweep(decoder, bytes, section.address()) {
+            if let Transfer::Call(reached) | Transfer::Jump(reached) = step.transfer
+                && let Some(target) = targets.get(&reached)
             {
-                branches.insert(instruction.ip(), *target);
+                branches.insert(address, *target);
             }
         }
     }
@@ -813,7 +793,7 @@ mod tests {
         let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .join("tests/fixtures/metrics/relocations.i386.O2.stripped.elf");
         let mut bytes = std::fs::read(path).unwrap();
-        let stubs = |bytes: &[u8]| super::stubs(&object::File::parse(bytes).unwrap());
+        let stubs = |bytes: &[u8]| super::stubs(&object::File::parse(bytes).unwrap(), None);
         let expected = stubs(&bytes);
         assert!(!expected.is_empty());
         // The section that holds the slots is then called `.got`.
@@ -845,8 +825,8 @@ mod tests {
     fn stubs_jump_through_their_slots() {
         // jmp [rip + 0x10] at 0x1000: the slot is 0x1016.
         assert_eq!(
-            x86_slots(&[0xff, 0x25, 0x10, 0x00, 0x00, 0x00], 0x1000),
-            vec![(0x1000, 0x1016)]
+            x86_slots(&[0xff, 0x25, 0x10, 0, 0, 0], 0x1000, true, None).collect::<Vec<_>>(),
+            [(0x1000, 0x1016)]
         );
         // adrp x16, +1 page; ldr x17, [x16, #0x18] at 0x2000: slot 0x3018.
         let code: Vec<u8> = [0xb000_0010u32, 0xf940_0e11]

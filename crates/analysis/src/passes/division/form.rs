@@ -208,7 +208,9 @@ pub(super) struct Forms {
     pub last: Wide,
     floors: Vec<Floor>,
     rounded: FxHashMap<(Linear, Wide), Linear>,
-    known: FxHashMap<(Id, u32), Option<Linear>>,
+    /// The values asked for, by their bits and whether each was found to be a quotient or
+    /// remainder by then: that gives it another form.
+    known: FxHashMap<(Id, u32, bool), Option<Linear>>,
 }
 
 impl Forms {
@@ -662,11 +664,13 @@ impl Forms {
         if depth == DEPTH || id < whole {
             return None;
         }
-        if let Some(known) = self.known.get(&(id, bits)) {
+        let division = found.get(&id);
+        let key = (id, bits, division.is_some());
+        if let Some(known) = self.known.get(&key) {
             return known.clone();
         }
         let mut value = None;
-        if let Some(division) = found.get(&id)
+        if let Some(division) = division
             && division.width >= bits.min(graph.bits(id))
         {
             value = self.divided_value(graph, found, division, depth + 1);
@@ -684,7 +688,7 @@ impl Forms {
                 .floors
                 .retain(|(_, times)| !times.is_multiple_of(power));
         }
-        self.known.insert((id, bits), value.clone());
+        self.known.insert(key, value.clone());
         value
     }
 
@@ -770,8 +774,12 @@ impl Forms {
                 self.value(graph, found, a, bits, depth)?.scaled(factor)
             }
             BinOp::Shl => {
-                let factor = Wide::power_of_two((known? & 63) as u32);
-                self.value(graph, found, a, bits, depth)?.scaled(factor)
+                let amount = (known? & 63) as u32;
+                if amount >= bits {
+                    return Some(Linear::default());
+                }
+                self.value(graph, found, a, bits - amount, depth)?
+                    .scaled(Wide::power_of_two(amount))
             }
             BinOp::MulHigh => {
                 let product = self
@@ -786,12 +794,21 @@ impl Forms {
                 self.floor(&product, Wide::power_of_two(64))
             }
             BinOp::Shr => {
-                let by = Wide::power_of_two((known? & 63) as u32);
-                let value = self.exact(graph, found, a, depth)?;
-                self.floor(&value, by)
+                let amount = (known? & 63) as u32;
+                let value = if bits + amount < graph.bits(a) {
+                    self.value(graph, found, a, bits + amount, depth)?
+                } else {
+                    self.exact(graph, found, a, depth)?
+                };
+                self.floor(&value, Wide::power_of_two(amount))
             }
             BinOp::Sar => {
-                let by = Wide::power_of_two((known? & 63) as u32);
+                let amount = (known? & 63) as u32;
+                let by = Wide::power_of_two(amount);
+                if bits + amount <= width {
+                    let value = self.value(graph, found, a, bits + amount, depth)?;
+                    return self.floor(&value, by);
+                }
                 let value = self.exact_signed(graph, found, a, width, depth)?;
                 let shifted = self.floor(&value, by)?;
                 self.cut(shifted, width, bits)
@@ -818,13 +835,14 @@ impl Forms {
                 self.cut(result, width, bits)
             }
             BinOp::And => {
-                let (value, chosen) = self.beside_constant(graph, found, a, b, bits, depth)?;
+                let read = known.map_or(bits, |mask| bits.min(64 - mask.leading_zeros()));
+                let (value, chosen) = self.beside_constant(graph, found, a, b, read, depth)?;
                 // A mask of every bit the value may have keeps it.
                 let most = mask(graph.bits(a).max(graph.bits(b)));
                 if chosen & most == most {
-                    Some(value)
+                    self.cut(value, read, bits)
                 } else {
-                    self.masked(&value, chosen & mask(bits))
+                    self.masked(&value, chosen & mask(read))
                 }
             }
             BinOp::Xor => {

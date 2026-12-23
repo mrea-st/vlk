@@ -1,24 +1,29 @@
 //! Section headers for a linked ELF file that has none: those its program headers and its
 //! dynamic table give, so that the file is read like any other.
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl};
 use object::elf;
 use object::read::elf::{FileHeader, ProgramHeader};
 use object::{Architecture, Endian};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 
+use super::discover::{Decode, Scan, Transfer, sweep};
 use super::image_reads::{field, unsigned};
+use super::load::isa_of;
 use super::plt;
 use super::relocate::fills_slot;
 use super::unwind::lsda::encoding;
+use vlk_base::target::Isa;
 
 /// The file with a section header table after its contents, where it is linked and its own
 /// table is missing or damaged.
-pub(super) fn with_sections(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn with_sections(
+    bytes: &[u8],
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
+) -> Option<Vec<u8>> {
     match object::FileKind::parse(bytes).ok()? {
-        object::FileKind::Elf32 => rebuilt::<elf::FileHeader32<object::Endianness>>(bytes),
-        object::FileKind::Elf64 => rebuilt::<elf::FileHeader64<object::Endianness>>(bytes),
+        object::FileKind::Elf32 => rebuilt::<elf::FileHeader32<object::Endianness>>(bytes, scan),
+        object::FileKind::Elf64 => rebuilt::<elf::FileHeader64<object::Endianness>>(bytes, scan),
         _ => None,
     }
 }
@@ -54,6 +59,7 @@ struct Section {
 struct File<'data> {
     bytes: &'data [u8],
     architecture: Architecture,
+    decoder: Option<&'static dyn Decode>,
     /// The bytes of an address.
     width: usize,
     little: bool,
@@ -64,7 +70,10 @@ struct File<'data> {
     functions: Vec<u64>,
 }
 
-fn rebuilt<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Option<Vec<u8>> {
+fn rebuilt<Elf: FileHeader<Endian = object::Endianness>>(
+    bytes: &[u8],
+    scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
+) -> Option<Vec<u8>> {
     let header = Elf::parse(bytes).ok()?;
     let endian = header.endian().ok()?;
     if !matches!(header.e_type(endian), elf::ET_EXEC | elf::ET_DYN)
@@ -96,9 +105,11 @@ fn rebuilt<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Option
         })
         .collect();
     let wide = header.is_type_64();
+    let architecture = architecture(bytes, wide)?;
     let mut file = File {
         bytes,
-        architecture: architecture(bytes, wide)?,
+        architecture,
+        decoder: scan(isa_of(architecture)).and_then(Scan::decoder),
         width: if wide { 8 } else { 4 },
         little: endian.is_little_endian(),
         segments,
@@ -898,11 +909,10 @@ impl<'data> File<'data> {
         let start = self.called(elf::DT_FINI)?;
         let code = self.from(start)?;
         let code = &code[..code.len().min(LONGEST)];
-        if let Some(bitness) = self.bitness() {
-            return Decoder::with_ip(bitness, code, start, DecoderOptions::NONE)
-                .into_iter()
-                .find(|instruction| instruction.flow_control() == FlowControl::Return)
-                .map(|instruction| instruction.next_ip());
+        if let Some(decoder) = self.decoder {
+            return sweep(decoder, code, start)
+                .find(|(_, step)| step.transfer == Transfer::Return)
+                .map(|(_, step)| step.next);
         }
         let thumb = self.tag(elf::DT_FINI) != Some(start);
         let little = match self.architecture {
@@ -939,14 +949,6 @@ impl<'data> File<'data> {
             }?;
             Some(start + at as u64 + length)
         })
-    }
-
-    fn bitness(&self) -> Option<u32> {
-        match self.architecture {
-            Architecture::I386 => Some(32),
-            Architecture::X86_64 => Some(64),
-            _ => None,
-        }
     }
 
     /// Where the code of 32-bit ARM ends that its exception index covers: the last entry
@@ -1008,7 +1010,7 @@ impl<'data> File<'data> {
                 .unwrap_or(0);
         }
         // The distance of a call or a jump to code close behind it ends in zeros too.
-        if self.bitness().is_some()
+        if matches!(self.architecture, Architecture::I386 | Architecture::X86_64)
             && let Some([0xe8 | 0xe9, distance @ ..]) = code.last_chunk::<5>()
         {
             let target = range

@@ -9,7 +9,7 @@ pub(crate) use switch::share_switch_tails;
 use super::node::{self, breaks_out, continues_out, ends, has_label, leaves, repeats_well, writes};
 use crate::render::structure::Node;
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Cond, Expr, Stmt, StmtKind};
 
 /// Moves the code some ways out of a construct skip into the ways that run it, where that
 /// repeats few lines, so that all of them go on to the same place without a jump.
@@ -358,6 +358,26 @@ pub(super) fn invert_empty(node: &mut Node) {
     {
         *cond = cond.invert();
         std::mem::swap(then, els);
+    }
+}
+
+/// `if (a != k) { one } else { other }` with the equality first, unless `other` goes on as an
+/// `else if`.
+pub(super) fn put_equalities_first(nodes: &mut Vec<Node>) {
+    for node in nodes {
+        if let Node::If {
+            cond: cond @ Cond::Ne,
+            then,
+            els,
+            ..
+        } = node
+            && !then.is_empty()
+            && !els.is_empty()
+            && !matches!(els[..], [Node::If { .. }])
+        {
+            *cond = Cond::Eq;
+            std::mem::swap(then, els);
+        }
     }
 }
 

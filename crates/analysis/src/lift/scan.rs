@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use vlk_base::target::Isa;
-use vlk_loader::loader::Image;
-use vlk_loader::loader::discover::{Decode, Scan, Step, read_word};
+use vlk_loader::loader::discover::{Decode, Reference, Scan, Step, read_word};
+use vlk_loader::loader::{Image, X87Precision};
 
 mod aarch64;
 mod arm32;
@@ -12,10 +12,15 @@ pub(crate) use arm32::direct_transfers as arm32_direct_transfers;
 #[cfg(test)]
 mod tests;
 mod x86;
+mod x87;
 
 struct X86(u32);
 
 impl Scan for X86 {
+    fn references(&self, code: &[u8], start: u64, found: &mut dyn FnMut(Reference)) {
+        x86::references(code, start, self.0, found);
+    }
+
     fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
         entries::called(image, entries)
     }
@@ -32,6 +37,17 @@ impl Scan for X86 {
 
     fn decoder(&self) -> Option<&dyn Decode> {
         Some(self)
+    }
+
+    fn start_precision(&self, image: &Image) -> Option<X87Precision> {
+        x87::start_precision(image)
+    }
+
+    // The debug information of i386 code tells where ebp points.
+    fn frame_register(&self, prologue: &[u8]) -> Option<(u64, i64)> {
+        (self.0 == 64)
+            .then(|| x86::frame_register(prologue))
+            .flatten()
     }
 
     fn startup_main(&self, image: &Image) -> Option<u64> {
@@ -52,6 +68,10 @@ impl Decode for X86 {
 struct AArch64;
 
 impl Scan for AArch64 {
+    fn references(&self, code: &[u8], start: u64, found: &mut dyn FnMut(Reference)) {
+        aarch64::references(code, start, found);
+    }
+
     fn called_entries(&self, image: &mut Image, entries: &BTreeMap<u64, String>) -> Vec<u64> {
         entries::called(image, entries)
     }

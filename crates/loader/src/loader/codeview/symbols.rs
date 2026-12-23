@@ -1,12 +1,9 @@
 use super::{
-    CodeViewData, Procedure, Symbol,
-    frame_data::{self, FrameBase},
-    locations,
+    CodeViewData, Procedure, Symbol, frame_data, locations,
     machine::{Base, Machine},
     records::{Reader, leaf, records, symbol},
     types::{Types, source, valid_identifier},
 };
-use crate::loader::Image;
 use crate::loader::aggregates::is_aggregate;
 use crate::loader::discover::read_word;
 use crate::loader::dwarf::FunctionTypes;
@@ -388,6 +385,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                 .collect();
             FunctionTypes {
                 locals: Vec::new(),
+                locals_from_body: Vec::new(),
                 registers: function
                     .variables
                     .iter()
@@ -481,23 +479,17 @@ fn aggregate_size(types: &Types, index: u32) -> Option<u64> {
     }
 }
 
-pub(super) fn locals(data: &CodeViewData, image: &Image, procedure: &Procedure) -> Vec<DebugLocal> {
+pub(super) fn locals(data: &CodeViewData, procedure: &Procedure) -> Vec<DebugLocal> {
     let frame = procedure.frame.as_ref();
-    let code = |longest: u64| image.read_vaddr(procedure.addr, procedure.size.min(longest));
     let end = procedure.addr.saturating_add(procedure.size);
-    let recorded =
-        frame_data::of_body(&data.frame_data, procedure.addr..end).and_then(|frame| frame.base);
+    let recorded = frame_data::of_body(&data.frame_data, procedure.addr..end)
+        .map(|frame| frame.places)
+        .unwrap_or_default();
     let (sp, bp) = match data.types.machine {
-        Machine::X86 => (
-            match recorded {
-                Some(FrameBase::AboveEsp(taken)) => Some(-taken),
-                _ => None,
-            },
-            code(16).and_then(locations::ebp),
-        ),
+        Machine::X86 => (recorded.esp, recorded.ebp),
         _ => (
             frame.map(|frame| frame.sp),
-            frame.and_then(|frame| frame.base_pointer(code(frame.prologue.into())?)),
+            frame.and_then(|frame| frame.bp),
         ),
     };
     procedure
@@ -507,10 +499,7 @@ pub(super) fn locals(data: &CodeViewData, image: &Image, procedure: &Procedure) 
             let base = match base {
                 Base::Stack => sp,
                 Base::Frame => bp,
-                Base::FrameData => match recorded? {
-                    FrameBase::AboveEsp(_) => Some(0),
-                    FrameBase::AboveEbp(above) => bp.and_then(|bp| bp.checked_add(above)),
-                },
+                Base::FrameData => recorded.frame,
             };
             let slot = base.and_then(|base| base.checked_add(*offset))?;
             let (Some(ty), Some(layout)) = (

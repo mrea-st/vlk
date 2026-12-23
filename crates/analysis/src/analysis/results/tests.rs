@@ -109,6 +109,35 @@ fn results_count_however_many_callers_return_them() {
     }
 }
 
+/// The second word of a trait object is its table, which the call of a method loads from.
+#[test]
+fn a_call_through_the_second_result_reads_it() {
+    use vlk_arch::arch::x86::{RCX, RDX};
+    use vlk_ir::ir::BinOp;
+    use vlk_types::types::{CallKind, Convention};
+    let image =
+        vlk_loader::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0x1000, Vec::new());
+    let call = |target, through| {
+        Stmt::from(StmtKind::Call(Call {
+            target,
+            through,
+            ..Call::new(CallKind::Invoke, Convention::SysV)
+        }))
+    };
+    for (table, read) in [(RDX, 1), (RCX, 0)] {
+        let method = Expr::load(
+            Expr::bin(BinOp::Add, Expr::reg(table, 64), Expr::number(0x18)),
+            64,
+        );
+        let blocks = [Block {
+            start: 0x1000,
+            stmts: vec![call(Some(0x2000), None), call(None, Some(method))],
+        }];
+        let uses = super::further_uses(&image, &blocks);
+        assert_eq!(uses.get(&0x2000).map_or(0, |uses| uses.read), read);
+    }
+}
+
 #[test]
 fn a_register_compared_with_itself_is_not_read() {
     let reads = |expr: &Expr| {
@@ -733,4 +762,29 @@ fn a_function_that_returns_in_memory_returns_no_pair() {
         .join("tests/fixtures/rust_probe_stripped");
     let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
     assert_eq!(super::further_results(&program, 0x40b90), 0);
+}
+
+#[test]
+fn only_a_variadic_import_reads_the_count_of_floats() {
+    const SLOT: u64 = 0x1000;
+    let handed = |name: &str| {
+        let mut image =
+            vlk_loader::loader::Image::from_code(vlk_base::target::Isa::X86_64, 0, vec![0xc3]);
+        image.imports.insert(SLOT, name.to_owned());
+        let call = Stmt::from(Call {
+            through: Some(Expr::load(Expr::address(SLOT), 8)),
+            ..Call::new(
+                vlk_types::types::CallKind::Invoke,
+                vlk_types::types::Convention::SysV,
+            )
+        });
+        let result = Followed {
+            register: vlk_arch::arch::RETURN,
+            instead: None,
+        };
+        let program = vlk_program::program::Program::new(image);
+        super::handed(&program, &call, result, &mut Default::default())
+    };
+    assert_eq!(handed("free"), Fate::Unused);
+    assert_eq!(handed("printf"), Fate::Read);
 }

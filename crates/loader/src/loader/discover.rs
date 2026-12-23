@@ -35,6 +35,20 @@ pub trait Scan: Sync {
         None
     }
 
+    /// The precision of x87 arithmetic that the start code of a Windows program sets.
+    fn start_precision(&self, _image: &super::Image) -> Option<super::X87Precision> {
+        None
+    }
+
+    /// Where `prologue`, the first instructions of a function, sets the frame register that
+    /// its body uses, and how far above the stack pointer.
+    fn frame_register(&self, _prologue: &[u8]) -> Option<(u64, i64)> {
+        None
+    }
+
+    /// Gives `found` what each instruction of `code`, which begins at `start`, reaches.
+    fn references(&self, _code: &[u8], _start: u64, _found: &mut dyn FnMut(Reference)) {}
+
     /// Which of `entries`, the addresses of symbols another module defines, the
     /// code loads an address from and calls or jumps to it.
     fn called_entries(
@@ -50,6 +64,14 @@ pub trait Scan: Sync {
     fn startup_main(&self, _image: &super::Image) -> Option<u64> {
         None
     }
+}
+
+/// What an instruction reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reference {
+    Branch(u64),
+    /// The address that it forms, or reads or writes at.
+    Data(u64),
 }
 
 pub trait Decode: Sync {
@@ -77,6 +99,28 @@ pub enum Transfer {
     Fault,
     /// A breakpoint or a halt.
     Stop,
+}
+
+/// The instructions of `bytes` one after the other, each with its address. A byte that
+/// begins none is left out.
+pub(super) fn sweep(
+    decoder: &dyn Decode,
+    bytes: &[u8],
+    base: u64,
+) -> impl Iterator<Item = (u64, Step)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(rest) = bytes.get(at..).filter(|rest| !rest.is_empty()) {
+            let address = base.wrapping_add(at as u64);
+            let step = decoder.step(rest, address);
+            let length = step.map_or(1, |step| step.next.wrapping_sub(address).max(1));
+            at = at.saturating_add(length as usize);
+            if let Some(step) = step {
+                return Some((address, step));
+            }
+        }
+        None
+    })
 }
 
 /// The end of the nearest function that covers each address: from each key to

@@ -110,10 +110,12 @@ The renderer recognizes memory effects in the IR rather than instruction encodin
 - Copy loops become `__builtin_memcpy` only when the ranges are proven disjoint; snapshot copies
   can use `__builtin_memmove`. Final pointer and count values are kept.
 - Scalar byte scans can become `__builtin_strlen` or `__builtin_strchr`.
-- Comparison loops and finite byte comparisons of up to 32 bytes can become `strcmp`, `strncmp`
-  or `memcmp` calls. Because C guarantees only the sign of their result, the result is
-  normalized to -1, 0 or 1, and a loop that returns a byte difference is kept. Runtime-count
-  comparisons keep a zero-count guard.
+- Comparison loops and finite byte comparisons of up to 32 bytes that end at a zero byte can
+  become `strcmp` or `strncmp` calls. Because C guarantees only the sign of their result, the
+  result is normalized to -1, 0 or 1, and a loop that returns a byte difference is kept.
+  Runtime-count comparisons keep a zero-count guard.
+- A comparison that stops at the first difference and not at a zero byte is kept: `memcmp` may
+  read all of both blocks.
 - Connected constant stores ending in one zero byte can become `__builtin_strcpy` with a literal
   of at least three printable ASCII bytes (tabs allowed).
 
@@ -132,7 +134,7 @@ b.getFunction("fill13").summary().inlineFunctions;
 ```
 
 Each `inlineFunctions` entry in the summary contains `function` (`memcpy`, `memmove`, `memset`,
-`strlen`, `strcmp`, `strncmp`, `memcmp`, `strchr` or `strcpy`) and `bytes` (a constant count,
+`strlen`, `strcmp`, `strncmp`, `strchr` or `strcpy`) and `bytes` (a constant count,
 including the terminator for a literal string copy, or null for a runtime count or string scan).
 Entries describe replacements in the printed C body, not calls in the original source.
 Structure assignments and copies through a temporary array are not listed, and an empty list

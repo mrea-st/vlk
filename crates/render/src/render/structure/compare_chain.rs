@@ -49,6 +49,18 @@ fn count(values: &[(u64, u64)]) -> u128 {
         .sum()
 }
 
+/// How many `case` labels print for `values`: one for three or more in a row.
+fn printed_labels(values: &[(u64, u64)]) -> usize {
+    values
+        .chunk_by(|one, next| one.1.checked_add(1) == Some(next.0))
+        .map(|run| match run[run.len() - 1].1 - run[0].0 {
+            0 => 1,
+            1 => 2,
+            _ => 1,
+        })
+        .sum()
+}
+
 /// The values of `bits` bits for which `cond` holds against `k`.
 fn satisfying(cond: Cond, k: u64, bits: u32) -> Option<Values> {
     let max = mask(bits);
@@ -253,9 +265,10 @@ fn chain(
         })
         .filter(|(_, values)| !values.is_empty())
         .collect();
-    let labels: u128 = cases.iter().map(|(_, values)| count(values)).sum();
-    // One case beside the default is a plain test, one that goes back tests a loop, and a few tests of ranges read
-    // better than all the values in them.
+    let covered: u128 = cases.iter().map(|(_, values)| count(values)).sum();
+    let labels: usize = cases.iter().map(|(_, values)| printed_labels(values)).sum();
+    // One case beside the default is a plain test, one that goes back tests a loop, and a few
+    // tests read better than many labels.
     let goes_back = |start: &u64| {
         graph
             .index
@@ -263,8 +276,8 @@ fn chain(
             .is_some_and(|block| graph.dominators().dominates(*block, head))
     };
     if cases.iter().filter(|(start, _)| !goes_back(start)).count() < 2
-        || labels > CASES as u128
-        || !node::repeats_well((labels as usize).saturating_sub(tests.len()), 1)
+        || covered > CASES as u128
+        || !node::repeats_well(labels.saturating_sub(tests.len()), 1)
     {
         return None;
     }
@@ -296,13 +309,15 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         graph.dominators().dominates(upper, lower)
     });
     // A `break` in a switch does not leave the loop around it, and leads to one place. A case
-    // that leaves at once is a test of the loop.
+    // that leaves at once is a test of the loop. A short way out is made again where it is taken,
+    // unless all of them together are long.
     let leaves_loop = |chain: &ChainSwitch| {
         let Some(around) = loops.around(chain.head) else {
             return false;
         };
         let inside = |block: usize| loops.contains(around, block);
         let (mut places, mut goes_on) = (FxHashSet::default(), false);
+        let mut short: Vec<Vec<&Stmt>> = Vec::new();
         let arms: FxHashSet<usize> = chain
             .cases
             .iter()
@@ -313,8 +328,10 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         for arm in arms {
             let mut visit = |from: usize, to: usize| {
                 if !inside(to) {
-                    if exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[to].start).is_none()
-                    {
+                    let start = ir.blocks[to].start;
+                    if let Some(code) = exits::leaving_code(&ir.blocks, &graph.index, start) {
+                        short.push(code);
+                    } else {
                         places.insert(to);
                         goes_on |= from == chain.head;
                     }
@@ -343,9 +360,21 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
                 );
             }
         }
-        places.len() > 1 || !places.is_empty() && goes_on
+        // Each way out saves a `break`.
+        let lines: usize = short.iter().map(|code| code.len() - 1).sum();
+        let once: FxHashSet<*const Stmt> = short
+            .iter()
+            .flat_map(|code| &code[..code.len() - 1])
+            .map(|stmt| std::ptr::from_ref(*stmt))
+            .collect();
+        let long = !node::repeats_well(lines - once.len(), 1);
+        let places = places.len() + usize::from(long);
+        places > 1 || places > 0 && goes_on
     };
     let returning = super::dominance::returning(&ir.blocks, &graph.successors, &graph.predecessors);
+    let comes = |from: usize, to: usize| {
+        from != to && returning.reachable(from + 1) && returning.dominates(to + 1, from + 1)
+    };
     // One case may run on into the next, but not two, and the default stands last.
     let runs_on = |chain: &ChainSwitch| {
         let place = |start: &u64| graph.index.get(start).copied();
@@ -357,9 +386,6 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         cases.sort_unstable();
         cases.dedup();
         let default = place(&chain.default);
-        let comes = |from: usize, to: usize| {
-            from != to && returning.reachable(from + 1) && returning.dominates(to + 1, from + 1)
-        };
         cases.iter().chain(&default).any(|to| {
             !comes(chain.head, *to)
                 && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[*to].start).is_none()
@@ -368,7 +394,7 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         })
     };
     // Two cases alone read no better than two tests where the arms go on to more than one place,
-    // which `break` does not.
+    // which `break` does not. A case that another runs on into is no such place.
     let dominators = graph.dominators();
     let parts = |chain: &ChainSwitch| {
         let mut arms: Vec<usize> = chain
@@ -381,10 +407,17 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
         arms.sort_unstable();
         arms.dedup();
         let tests = || std::iter::once(&chain.head).chain(&chain.tests);
-        let places = tests()
+        let default = graph.index.get(&chain.default);
+        let runs_into = |to: &usize| {
+            default != Some(to)
+                && arms
+                    .iter()
+                    .any(|from| default != Some(from) && comes(*from, *to))
+        };
+        let places: Vec<usize> = tests()
             .flat_map(|test| dominators.children(*test))
             .filter(|place| !arms.contains(place) && !chain.tests.contains(place))
-            .chain(&arms)
+            .chain(arms.iter().filter(|arm| !runs_into(arm)))
             .filter(|place| {
                 let entered = |from: &usize| {
                     dominators.dominates(chain.head, *from) && tests().all(|test| test != from)
@@ -392,8 +425,16 @@ pub(super) fn chains(ir: &FunctionIr) -> Vec<ChainSwitch> {
                 graph.predecessors[**place].iter().any(entered)
                     && exits::leaving_lines(&ir.blocks, &graph.index, ir.blocks[**place].start)
                         .is_none()
-            });
-        arms.len() == 3 && places.count() > 1
+            })
+            .copied()
+            .collect();
+        // A few lines that lead to another of the places are made again on each way there.
+        let leads_on = |place: usize| {
+            let repeated = ir.blocks[place].stmts.len() * (graph.predecessors[place].len() - 1);
+            matches!(graph.successors[place][..], [next] if places.contains(&next))
+                && node::repeats_well(repeated, 1)
+        };
+        arms.len() == 3 && places.iter().filter(|place| !leads_on(**place)).count() > 1
     };
     let ends = JumpEnds::new(&ir.blocks, &graph.index);
     let mut taken = vec![false; ir.blocks.len()];

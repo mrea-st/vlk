@@ -101,15 +101,6 @@ pub struct Languages {
 }
 
 impl Languages {
-    /// Evidence that all of an image's code is in `language`.
-    #[must_use]
-    pub fn uniform(language: Language) -> Languages {
-        Languages {
-            image: Some(language),
-            ..Languages::default()
-        }
-    }
-
     pub(crate) fn read(image: &Image) -> Languages {
         let units = unit_languages(image);
         let symbols = symbol_languages(image);
@@ -172,6 +163,15 @@ impl Languages {
 }
 
 impl Image {
+    /// Has all code be in `language`.
+    pub fn set_language(&mut self, language: Language) {
+        self.languages = Languages {
+            image: Some(language),
+            ..Languages::default()
+        }
+        .into();
+    }
+
     /// The source language of the function at `addr`, where the image gives
     /// evidence of it.
     pub fn language_of(&self, addr: u64) -> Option<Language> {

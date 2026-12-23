@@ -219,14 +219,18 @@ impl Execution<'_> {
             self.script.trust(Assumption::OwnReturn);
         }
         for (&register, &(bits, compared)) in &application.compared {
-            let held = Expr::reg(register, 64);
-            let first = self.obligations.len();
-            self.compare(&held, &held, bits, true);
             let why = match compared {
                 Compared::Changed => "which the function changes",
                 Compared::Read => "which a caller reads",
                 Compared::Unfollowed => UNFOLLOWED_RETURN,
+                Compared::FramePointer => {
+                    self.script.trust(Assumption::UnreadFramePointer);
+                    continue;
+                }
             };
+            let held = Expr::reg(register, 64);
+            let first = self.obligations.len();
+            self.compare(&held, &held, bits, true);
             for (compared, _) in &mut self.obligations[first..] {
                 *compared = format!("{}: register {register}, {why}", self.what);
             }

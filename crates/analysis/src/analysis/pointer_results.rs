@@ -40,7 +40,7 @@ pub fn read(ir: &FunctionIr) -> Results {
         let further = registers
             .iter()
             .skip(1)
-            .take_while(|register| taken(register).is_some())
+            .take_while(|register| call.convention.several_results() && taken(register).is_some())
             .count();
         // A member of a structure of floats may be read alone.
         let floats: Vec<Option<u16>> = call.convention.float_results().iter().map(taken).collect();
@@ -85,7 +85,7 @@ fn read_as(ir: &FunctionIr, index: u16) -> Option<Precision> {
 fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
     let through_pointer = |stmt: &Stmt| {
         matches!(&stmt.kind, StmtKind::Call(Call { target, through, convention, .. })
-            if (convention.several_results() || *convention == Convention::Win64)
+            if (convention.several_values() || *convention == Convention::Win64)
                 && (through.is_some() || target.is_none()))
     };
     let mut found = Vec::new();

@@ -82,8 +82,11 @@ cargo clippy --workspace --all-targets --features validate -- -D warnings
   the two on random values. A target without a compiler is skipped with a message. MIPS, PowerPC
   and RISC-V are checked with clang only.
 - **Divisions by constants.** [divisions.rs](../tests/divisions.rs) builds quotients and remainders
-  of 8 to 64 bits by some fifty constants with clang and GCC for every target, requires the printed
-  C to divide by the constant of the source, and compares the two on values around the multiples.
+  of 8 to 64 bits by some fifty constants with clang and GCC for every target, and compares the
+  printed C with the source on values around the multiples. Functions printed without a division by
+  the constant of the source are right but harder to read; `target/reports/divisions_missed.txt`
+  has them, and on x86-64 Linux their number for each compiler and level is the one in
+  `tests/divisions_missed.tsv`. A higher number fails the test, and a lower one until it is recorded.
 - **Interfaces.** [interfaces.rs](../tests/interfaces.rs) runs a set of scripts through the
   script engine, the CLI's `--run`, the MCP server's `vlk_run_script` and `--serve`, and requires
   the same output and errors from each; it also requires each MCP analysis tool to return what

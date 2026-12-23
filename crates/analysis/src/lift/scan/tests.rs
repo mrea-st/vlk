@@ -1,6 +1,6 @@
 use super::{aarch64, scan, x86};
 use vlk_base::target::{Format, Isa};
-use vlk_loader::loader::discover::{self, Decode, Scan};
+use vlk_loader::loader::discover::{self, Decode, Reference, Scan};
 use vlk_loader::loader::{Image, NameSource};
 
 fn decoder(isa: Isa) -> &'static dyn Decode {
@@ -292,4 +292,94 @@ fn aarch64_functions_begin_with_the_instruction_that_guards_them() {
     ] {
         assert_eq!(scan.opens(&word.to_le_bytes()), opens, "{word:#x}");
     }
+}
+
+#[test]
+fn a_prologue_tells_where_it_sets_the_frame_register() {
+    let scan = super::scan(Isa::X86_64).unwrap();
+    // push rbp; lea rbp, [rsp - 0x27]; sub rsp, 0x90
+    let code = [
+        0x55, 0x48, 0x8d, 0x6c, 0x24, 0xd9, 0x48, 0x81, 0xec, 0x90, 0, 0, 0,
+    ];
+    assert_eq!(scan.frame_register(&code), Some((1, -0x27)));
+    // push rbp; mov rbp, rsp; xor ebp, ebp; sub rsp, 0x20
+    let code = [0x55, 0x48, 0x89, 0xe5, 0x31, 0xed, 0x48, 0x83, 0xec, 0x20];
+    assert_eq!(scan.frame_register(&code[..4]), Some((1, 0)));
+    assert_eq!(scan.frame_register(&code), None);
+}
+
+#[test]
+fn a_page_and_an_offset_address_data() {
+    let pc = 0x1_8000_4000;
+    let mut pages = [None; 32];
+    // adrp x8, +0x10000
+    assert_eq!(aarch64::addressed(0x9000_0088, pc, &mut pages), None);
+    assert_eq!(pages[8], Some(0x1_8001_4000));
+    // ldr x0, [x8, #0x18]
+    assert_eq!(
+        aarch64::addressed(0xf940_0d00, pc + 4, &mut pages),
+        Some(0x1_8001_4018)
+    );
+    // ldr w1, [x8, #0x18]
+    assert_eq!(
+        aarch64::addressed(0xb940_1901, pc + 8, &mut pages),
+        Some(0x1_8001_4018)
+    );
+    // ldr q2, [x8, #0x20]
+    assert_eq!(
+        aarch64::addressed(0x3dc0_0902, pc + 12, &mut pages),
+        Some(0x1_8001_4020)
+    );
+    // add x8, x8, #0x30, which leaves x8 holding no page
+    assert_eq!(
+        aarch64::addressed(0x9100_c108, pc + 16, &mut pages),
+        Some(0x1_8001_4030)
+    );
+    assert_eq!(pages[8], None);
+    assert_eq!(aarch64::addressed(0xf940_0d00, pc + 20, &mut pages), None);
+}
+
+#[test]
+fn x86_64_code_reaches_its_branch_targets_and_rip_relative_places() {
+    let start = 0x7ff8_0000_1000;
+    let code = [
+        // call +0x100
+        &[0xe8, 0x00, 0x01, 0x00, 0x00][..],
+        // mov rax, [rip + 0x2000]
+        &[0x48, 0x8b, 0x05, 0x00, 0x20, 0x00, 0x00],
+        // lea rdi, [rip - 0x10]
+        &[0x48, 0x8d, 0x3d, 0xf0, 0xff, 0xff, 0xff],
+        // mov rax, [rbx + 8]
+        &[0x48, 0x8b, 0x43, 0x08],
+        // jmp -2
+        &[0xeb, 0xfe],
+    ]
+    .concat();
+    let mut found = Vec::new();
+    let scan = scan(Isa::X86_64).unwrap();
+    scan.references(&code, start, &mut |reference| found.push(reference));
+    assert_eq!(
+        found,
+        [
+            Reference::Branch(start + 5 + 0x100),
+            Reference::Data(start + 12 + 0x2000),
+            Reference::Data(start + 19 - 0x10),
+            Reference::Branch(start + 23),
+        ]
+    );
+}
+
+#[test]
+fn a_pair_and_a_written_back_base_leave_no_page() {
+    let pc = 0x1_8000_4000;
+    let page = Some(0x1_8001_4000);
+    let mut pages = [None; 32];
+    pages[8] = page;
+    pages[9] = page;
+    // ldp x10, x9, [x8, #0x10]
+    assert_eq!(aarch64::addressed(0xa941_250a, pc, &mut pages), None);
+    assert_eq!((pages[8], pages[9]), (page, None));
+    // ldr x0, [x8], #8
+    assert_eq!(aarch64::addressed(0xf840_8500, pc, &mut pages), None);
+    assert_eq!(pages[8], None);
 }
