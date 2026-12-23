@@ -213,6 +213,7 @@ pub fn operation_name(op: Operation) -> String {
         Operation::VaList => "va_list".to_owned(),
         Operation::String(StringFunction::Length) => "strlen".to_owned(),
         Operation::String(StringFunction::Compare) => "strcmp".to_owned(),
+        Operation::String(StringFunction::CompareCounted) => "strncmp".to_owned(),
         Operation::String(StringFunction::Find) => "strchr".to_owned(),
         Operation::Undefined => "undefined".to_owned(),
         Operation::CountLeadingZeros(bits) => format!("clz{bits}"),

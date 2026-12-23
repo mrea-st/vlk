@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::{Block, Cond, Expr, Stmt, StmtKind};
 
+use super::facts::ends;
 use super::run::{observable, same_kind};
 
 /// The most blocks looked at to pair the two functions, past which they are left as they are.
@@ -50,7 +51,9 @@ pub fn paired(
     let last = before
         .iter()
         .chain(after)
-        .flat_map(|block| std::iter::once(block.start).chain(block.stmts.iter().flat_map(targets)))
+        .flat_map(|block| {
+            std::iter::once(block.start).chain(block.stmts.iter().flat_map(Stmt::targets).copied())
+        })
         .max()?;
     let mut pairing = Pairing {
         blocks,
@@ -123,19 +126,6 @@ struct Pairing {
     depth: usize,
 }
 
-fn targets(stmt: &Stmt) -> Vec<u64> {
-    match &stmt.kind {
-        StmtKind::Br { target, .. } => vec![*target],
-        StmtKind::Brif { target, .. } | StmtKind::BrifFlags { target, .. } => vec![*target],
-        StmtKind::Switch { cases, default, .. } => cases
-            .iter()
-            .map(|(_, target)| *target)
-            .chain(*default)
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 fn jump(target: u64) -> Stmt {
     Stmt::branch(target)
 }
@@ -174,18 +164,6 @@ fn bodies(blocks: &[Block]) -> Option<BTreeMap<u64, Body>> {
         }
     }
     Some(found)
-}
-
-fn ends(stmt: &Stmt) -> bool {
-    matches!(
-        &stmt.kind,
-        StmtKind::Br { .. }
-            | StmtKind::BrIndirect { .. }
-            | StmtKind::Switch { .. }
-            | StmtKind::Ret { .. }
-            | StmtKind::Trap
-            | StmtKind::ExceptionReturn
-    )
 }
 
 fn branches(stmt: &Stmt) -> bool {
@@ -477,7 +455,7 @@ impl Pairing {
             };
             let mut at = start;
             loop {
-                pending.extend(pair.old.iter().flat_map(targets));
+                pending.extend(pair.old.iter().flat_map(Stmt::targets).copied());
                 paired.before.push(Block {
                     start: at,
                     stmts: pair.old,

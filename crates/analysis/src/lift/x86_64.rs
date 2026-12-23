@@ -10,7 +10,7 @@ mod x87;
 
 use integer::{
     binary, condition, hold, lift_bits, lift_count, lift_exchange, lift_lahf, lift_mul_high, shift,
-    signed_product_lost, stack_adjust, stack_reads_before, wide_divide, with_carry,
+    signed_product_lost, stack_adjust, stack_reads_before, unknown_flags, wide_divide, with_carry,
 };
 use operands::{
     gpr, load_at, memory_address, memory_width, operand, operand_width, write_destination,
@@ -85,6 +85,11 @@ impl<'a> Lifter<'a> {
 
     fn set_flags(&mut self, flags: Flags) {
         self.out.set_flags(Some(flags));
+    }
+
+    /// The flags as they are before the instruction being lifted sets its own.
+    fn earlier(&self) -> Option<&Flags> {
+        self.out.flags.pending.as_ref()
     }
 
     fn test(&self, cond: Cond) -> Test {
@@ -349,7 +354,7 @@ fn lift_instruction(
             let first = ins.op_count() - 2;
             let (a, b) = (operand(ins, first)?, operand(ins, first + 1)?);
             let width = operand_width(ins, 0)?;
-            lifter.set_flags(Flags::carry_overflow(signed_product_lost(&a, &b, width)));
+            lifter.set_flags(Flags::product(signed_product_lost(&a, &b, width)));
             write_destination(lifter, ins, Expr::bin(BinOp::Mul, a, b))?;
         }
         Cmp => {
@@ -411,7 +416,7 @@ fn lift_instruction(
             } else {
                 (BinOp::Sub, Flags::difference(value.clone(), one.clone()))
             };
-            lifter.set_flags(flags.keeping_carry());
+            lifter.set_flags(flags.keeping(flags::CARRY, lifter.earlier()));
             write_destination(lifter, ins, Expr::bin(op, value, one))?;
         }
         Div | Idiv => {
@@ -529,17 +534,18 @@ fn lift_instruction(
             ));
         }
         Std | Cld => lifter.assign(DIRECTION, 64, Expr::constant(u64::from(mnemonic == Std))),
-        Clc | Stc => {
-            let carry = Expr::constant(u64::from(mnemonic == Stc));
-            lifter.set_flags(Flags::carry(carry));
-        }
-        Cmc => {
-            let carry = lifter.carry()?;
-            lifter.set_flags(Flags::carry(Expr::bin(
-                BinOp::Xor,
-                carry,
-                Expr::constant(1),
-            )));
+        Clc | Stc | Cmc => {
+            let carry = match mnemonic {
+                Cmc => lifter
+                    .carry()
+                    .map(|carry| Expr::bin(BinOp::Xor, carry, Expr::constant(1))),
+                _ => Some(Expr::constant(u64::from(mnemonic == Stc))),
+            };
+            if carry.is_none() {
+                unknown_flags(lifter, ins, "a carry")?;
+            }
+            let flags = Flags::carry_if_known(carry);
+            lifter.set_flags(flags.keeping(flags::ALL & !flags::CARRY, lifter.earlier()));
         }
         Lahf => lift_lahf(lifter, ins)?,
         // Overflow, which `ah` does not hold, stays as it was.
@@ -717,23 +723,15 @@ impl Lifter<'_> {
     }
 }
 
-/// A function is entered with the direction flag clear. One that never sets it reads it
-/// nowhere.
+/// A function is entered with the direction flag clear, so one that never sets it reads
+/// it nowhere. In another it is still to be cleared on entry.
 fn settle_direction(blocks: &mut [Block]) {
     let writes = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == DIRECTION);
-    let clear = Stmt::assign(
-        RegRef {
-            index: DIRECTION,
-            width: 64,
-        },
-        Expr::constant(0),
-    );
     let sets = |stmt: &Stmt| {
         writes(stmt)
             && !matches!(&stmt.kind, StmtKind::Assign { value, .. } if *value == Expr::constant(0))
     };
     if blocks.iter().flat_map(|block| &block.stmts).any(sets) {
-        blocks[0].stmts.insert(0, clear);
         return;
     }
     for block in blocks {

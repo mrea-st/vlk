@@ -4,6 +4,7 @@ mod stores;
 pub(super) use assignment::Assignment;
 
 use super::body::case_labels;
+use super::lines::Body;
 use super::{
     BinOp, CType, Ctx, Expr, Stmt, StmtKind, calls, condition, expr, int, naming, render_value,
     type_of,
@@ -412,7 +413,7 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
     ))
 }
 
-pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
+pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
     if let (
         Stmt {
             kind: StmtKind::Ret { value, .. },
@@ -422,7 +423,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
     ) = (stmt, ctx.variadic)
     {
         if ctx.void_return {
-            return format!("va_end({});\nreturn;", plan.name);
+            return Body::of_text(&format!("va_end({});\nreturn;", plan.name));
         }
         let printed = match ctx.float_return {
             Some(precision) => expr::float_assignment(value, precision, ctx).text,
@@ -430,23 +431,23 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
         };
         // Reading an argument, or memory the list may be in, comes first.
         if super::variadic::unchanged_by_end(value, ctx) {
-            return format!("va_end({});\nreturn {printed};", plan.name);
+            return Body::of_text(&format!("va_end({});\nreturn {printed};", plan.name));
         }
-        return format!(
+        return Body::of(format!(
             "{{ {} {} = {printed}; va_end({}); return {}; }}",
             ctx.return_type, plan.result, plan.name, plan.result
-        );
+        ));
     }
-    match &stmt.kind {
+    let text = match &stmt.kind {
         StmtKind::Assign { dest, value, .. } if ctx.extended_values.contains_key(&dest.index) => {
-            expr::extended::assignment(dest.index, value, ctx)
+            return Body::of(expr::extended::assignment(dest.index, value, ctx));
         }
         StmtKind::Assign { .. } => {
-            assignment(stmt, ctx).map_or_else(String::new, |assignment| assignment.statement())
+            return assignment(stmt, ctx).map_or_else(Body::default, Body::of);
         }
         StmtKind::Store {
             addr, value, width, ..
-        } => stores::render(addr, value, *width, ctx),
+        } => return Body::of(stores::render(addr, value, *width, ctx)),
         StmtKind::Brif {
             cond,
             lhs,
@@ -503,7 +504,7 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             text.push('}');
             text
         }
-        StmtKind::Call(_) => calls::render(stmt, ctx),
+        StmtKind::Call(_) => return calls::render(stmt, ctx),
         StmtKind::Ret { value, .. } if ctx.abi.is_some_and(|abi| abi.result.is_some()) => {
             aggregate_return(value, ctx).expect("validated aggregate result pieces")
         }
@@ -576,9 +577,31 @@ pub(crate) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> String {
             inputs,
             outputs,
             ..
-        } => super::machine::render(*instruction, inputs, outputs, ctx),
+        } => return super::machine::render(*instruction, inputs, outputs, ctx),
         StmtKind::Unsupported { text, .. } => format!("/* unsupported: {text} */"),
         StmtKind::Trap => "__builtin_trap();".to_owned(),
         StmtKind::ExceptionReturn => "vlk_exception_return();".to_owned(),
+    };
+    let mut body = Body::of_text(&text);
+    if let Some(first) = body.lines.first_mut() {
+        first.jumps = jumps(stmt, ctx);
     }
+    body
+}
+
+/// The labels `stmt` jumps to.
+fn jumps(stmt: &Stmt, ctx: &Ctx<'_>) -> Vec<u64> {
+    let mut targets = match &stmt.kind {
+        StmtKind::Br { target, .. }
+        | StmtKind::Brif { target, .. }
+        | StmtKind::BrifFlags { target, .. } => vec![*target],
+        StmtKind::Switch { cases, default, .. } => cases
+            .iter()
+            .map(|(_, target)| *target)
+            .chain(*default)
+            .collect(),
+        _ => Vec::new(),
+    };
+    targets.retain(|target| ctx.block_addresses.contains(target));
+    targets
 }

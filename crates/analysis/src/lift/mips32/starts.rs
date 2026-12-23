@@ -45,35 +45,89 @@ pub(crate) fn function_loads(image: &vlk_loader::loader::Image) -> Vec<(u64, u64
 }
 
 /// The registers that hold the global pointer beside $gp, as straight code
-/// leaves them: a copy, or a load from where the function saved it.
-#[derive(Default)]
+/// leaves them: a copy, a load from where the function saved it, or the sum of
+/// $t9, which holds the address of a function on entry, and a constant.
 struct PointerHolders {
-    copies: u32,
+    /// The parts of that sum each register has.
+    parts: [u8; 32],
     /// The offset from the stack pointer the global pointer was last saved at.
     saved: Option<i64>,
-    /// Whether the instruction before transfers control, after which the
-    /// registers may hold anything.
-    transferred: bool,
+    /// The registers that keep their values past the next instruction, where
+    /// control leaves after it.
+    kept: Option<u32>,
+}
+
+impl Default for PointerHolders {
+    fn default() -> Self {
+        let mut holders = Self {
+            parts: [0; 32],
+            saved: None,
+            kept: None,
+        };
+        holders.left(0);
+        holders
+    }
 }
 
 impl PointerHolders {
+    const T9: u8 = 25;
     const GP: u8 = 28;
     const SP: u8 = 29;
+    /// $s0 to $s7, $gp and $fp.
+    const PRESERVED: u32 = 0x50ff_0000;
+
+    const ENTRY: u8 = 1;
+    const UPPER: u8 = 2;
+    const LOWER: u8 = 4;
+    const POINTER: u8 = Self::ENTRY | Self::UPPER | Self::LOWER;
+
+    fn parts(&self, register: u8) -> u8 {
+        if register == Self::GP {
+            Self::POINTER
+        } else {
+            self.parts[usize::from(register)]
+        }
+    }
 
     fn holds(&self, register: u8) -> bool {
-        register == Self::GP || self.copies >> register & 1 != 0
+        self.parts(register) == Self::POINTER
+    }
+
+    /// Control left, and the code after it finds only the registers in `kept` as
+    /// they were. It may be the start of a function.
+    fn left(&mut self, kept: u32) {
+        for (register, parts) in self.parts.iter_mut().enumerate() {
+            if kept >> register & 1 == 0 {
+                *parts = 0;
+            }
+        }
+        self.parts[usize::from(Self::T9)] = Self::ENTRY;
     }
 
     fn step(&mut self, instruction: &Instruction) {
         let Instruction {
             op, rs, rt, imm, ..
         } = *instruction;
-        let copied = match op {
-            Op::Register(Alu::Or | Alu::Add) | Op::DoubleRegister(Alu::Or | Alu::Add) => {
-                (rt == 0 && self.holds(rs)) || (rs == 0 && self.holds(rt))
+        let parts = match op {
+            Op::Register(Alu::Or) | Op::DoubleRegister(Alu::Or) if rs == 0 || rt == 0 => {
+                self.parts(rs) | self.parts(rt)
             }
-            Op::Load { .. } => rs == Self::SP && self.saved == Some(imm),
-            _ => false,
+            Op::Register(Alu::Add) | Op::DoubleRegister(Alu::Add) => {
+                let (first, second) = (self.parts(rs), self.parts(rt));
+                if rs == 0 || rt == 0 || first != 0 && second != 0 && first & second == 0 {
+                    first | second
+                } else {
+                    0
+                }
+            }
+            Op::Lui => Self::UPPER,
+            Op::Immediate(Alu::Add) | Op::DoubleImmediate
+                if self.parts(rs) & (Self::UPPER | Self::LOWER) == Self::UPPER =>
+            {
+                self.parts(rs) | Self::LOWER
+            }
+            Op::Load { .. } if rs == Self::SP && self.saved == Some(imm) => Self::POINTER,
+            _ => 0,
         };
         if matches!(op, Op::Store { .. }) && rs == Self::SP {
             if rt == Self::GP {
@@ -82,12 +136,27 @@ impl PointerHolders {
                 self.saved = None;
             }
         }
-        if let Some(written) = written_register(instruction) {
-            self.copies &= !(1 << written);
-            self.copies |= u32::from(copied) << written;
+        if let Some(written @ 1..) = written_register(instruction) {
+            self.parts[usize::from(written)] = parts;
         }
-        if std::mem::replace(&mut self.transferred, instruction.has_delay_slot()) {
-            self.copies = 0;
+        let kept = match op {
+            Op::Jump { link }
+            | Op::JumpRegister { link }
+            | Op::JumpIndexed { link }
+            | Op::CompactJump { link } => Some(if link { Self::PRESERVED } else { 0 }),
+            Op::Branch { link: true, .. } | Op::CompactBranch { link: true, .. } => {
+                Some(Self::PRESERVED)
+            }
+            _ if always_taken(instruction) => Some(0),
+            _ => None,
+        };
+        if let Some(kept) = self.kept.take() {
+            self.left(kept);
+        }
+        if instruction.has_delay_slot() {
+            self.kept = kept;
+        } else if let Some(kept) = kept {
+            self.left(kept);
         }
     }
 }

@@ -879,9 +879,22 @@ fn powerpc_passes_the_doubles_of_a_format_in_float_registers() {
             Expr::reg(2, 32),
         ])
     );
-    // The ninth is on the stack.
+    // The ninth is on the stack, at the first eight bytes above the back chain and the
+    // word for the link register, its high word first.
     assert_eq!(placed(&"%f".repeat(8)).map(|args| args.len()), Some(9));
-    assert_eq!(placed(&"%f".repeat(9)), None);
+    let word = |offset| Expr::Load {
+        addr: Box::new(Expr::bin(
+            BinOp::Add,
+            Expr::reg(vlk_arch::arch::stack_pointer(Isa::PowerPc), 64),
+            Expr::Const(offset),
+        )),
+        width: 4,
+        signed: false,
+    };
+    assert_eq!(
+        placed(&"%f".repeat(9)).and_then(|args| args.last().cloned()),
+        Some(crate::lift::pairs32::join(word(12), word(8)))
+    );
 }
 
 /// The arguments of the call to a function that takes `summary`, in blocks

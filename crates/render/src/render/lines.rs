@@ -1,14 +1,67 @@
-/// One line of a function's body, without its indentation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Line {
-    pub(super) depth: usize,
-    pub(super) text: String,
-    /// The instruction the line is read from.
-    pub(super) origin: Option<u64>,
+use super::stmt::Assignment;
+use std::borrow::Cow;
+
+/// What one line of a function's body says.
+#[derive(Clone, Debug)]
+pub(super) enum Code {
+    Text(String),
+    /// An assignment, and the comment after it.
+    Assignment(Assignment, String),
+    /// `for (init; rest`.
+    For {
+        init: Assignment,
+        rest: String,
+    },
+    Label(u64),
+    /// A label of a `switch`.
+    Case(String),
 }
 
-/// The body of a function as printed.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl Code {
+    pub(super) fn text(&self) -> Cow<'_, str> {
+        match self {
+            Code::Text(text) => text.into(),
+            Code::Assignment(assignment, comment) => {
+                format!("{}{comment}", assignment.statement()).into()
+            }
+            Code::For { init, rest } => format!("for ({}; {rest}", init.clause()).into(),
+            Code::Label(address) => format!("L_{address:x}:").into(),
+            Code::Case(label) => format!("{label}:").into(),
+        }
+    }
+}
+
+impl From<String> for Code {
+    fn from(text: String) -> Self {
+        Code::Text(text)
+    }
+}
+
+impl From<&str> for Code {
+    fn from(text: &str) -> Self {
+        Code::Text(text.to_owned())
+    }
+}
+
+impl From<Assignment> for Code {
+    fn from(assignment: Assignment) -> Self {
+        Code::Assignment(assignment, String::new())
+    }
+}
+
+/// One line of a function's body, without its indentation.
+#[derive(Clone, Debug)]
+pub(super) struct Line {
+    pub(super) depth: usize,
+    pub(super) code: Code,
+    /// The instruction the line is read from.
+    pub(super) origin: Option<u64>,
+    /// The labels it jumps to.
+    pub(super) jumps: Vec<u64>,
+}
+
+/// Lines of code: a statement, or the body of a function.
+#[derive(Clone, Debug, Default)]
 pub(super) struct Body {
     pub(super) lines: Vec<Line>,
     /// The calls, by address, that stand in the lines with their comments.
@@ -16,20 +69,53 @@ pub(super) struct Body {
 }
 
 impl Body {
-    pub(super) fn line(&mut self, depth: usize, text: impl Into<String>, origin: Option<u64>) {
+    pub(super) fn of(code: impl Into<Code>) -> Self {
+        let mut body = Self::default();
+        body.line(0, code, None);
+        body
+    }
+
+    /// The lines of `text`, which indents its own by four spaces.
+    pub(super) fn of_text(text: &str) -> Self {
+        let mut body = Self::default();
+        for line in text.lines() {
+            let inner = line.trim_start_matches(' ');
+            body.line((line.len() - inner.len()) / 4, inner, None);
+        }
+        body
+    }
+
+    pub(super) fn line(&mut self, depth: usize, code: impl Into<Code>, origin: Option<u64>) {
         self.lines.push(Line {
             depth,
-            text: text.into(),
+            code: code.into(),
             origin,
+            jumps: Vec::new(),
         });
     }
 
-    /// The lines of one statement, which indents its own by four spaces.
-    pub(super) fn statement(&mut self, depth: usize, text: &str, origin: Option<u64>) {
-        for line in text.lines() {
-            let inner = line.trim_start_matches(' ');
-            self.line(depth + (line.len() - inner.len()) / 4, inner, origin);
+    /// The lines of one statement.
+    pub(super) fn statement(&mut self, depth: usize, statement: Body, origin: Option<u64>) {
+        self.lines
+            .extend(statement.lines.into_iter().map(|line| Line {
+                depth: depth + line.depth,
+                origin,
+                ..line
+            }));
+    }
+
+    /// `comment` after the first line.
+    pub(super) fn with_comment(mut self, comment: &str) -> Self {
+        if let Some(first) = self.lines.first_mut()
+            && !comment.is_empty()
+        {
+            match &mut first.code {
+                Code::Text(text) => text.push_str(comment),
+                Code::Assignment(_, after) => after.push_str(comment),
+                _ => unreachable!("a comment after a statement"),
+            }
         }
+        self
     }
 
     pub(super) fn append(&mut self, mut other: Body) {
@@ -41,7 +127,7 @@ impl Body {
         let mut text = String::new();
         for line in &self.lines {
             text.extend(std::iter::repeat_n("    ", line.depth));
-            text.push_str(&line.text);
+            text.push_str(&line.code.text());
             text.push('\n');
         }
         text
@@ -50,22 +136,12 @@ impl Body {
     pub(super) fn casts(&self) -> usize {
         self.lines
             .iter()
-            .map(|line| super::cost::casts(&line.text))
+            .map(|line| super::cost::casts(&line.code.text()))
             .sum()
     }
 
-    pub(super) fn gotos(&self) -> usize {
-        self.lines
-            .iter()
-            .map(|line| line.text.matches("goto ").count())
-            .sum()
-    }
-
-    #[cfg(test)]
-    pub(super) fn parsed(text: &str) -> Self {
-        let mut body = Self::default();
-        body.statement(0, text, None);
-        body
+    pub(super) fn jumps(&self) -> usize {
+        self.lines.iter().map(|line| line.jumps.len()).sum()
     }
 }
 
@@ -129,7 +205,7 @@ mod tests {
     #[test]
     fn a_statement_of_several_lines_keeps_its_own_indentation() {
         let mut body = Body::default();
-        body.statement(1, "{\n    int x;\n}", Some(4));
+        body.statement(1, Body::of_text("{\n    int x;\n}"), Some(4));
         assert_eq!(body.text(), "    {\n        int x;\n    }\n");
         assert!(body.lines.iter().all(|line| line.origin == Some(4)));
     }

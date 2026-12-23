@@ -133,3 +133,9 @@ fn backward_reaches_the_least_fixed_point_around_a_loop() {
     });
     assert_eq!(entry, vec![0b100, 0b101, 0b001]);
 }
+
+#[test]
+fn a_function_without_blocks_has_no_entries() {
+    let cfg = Cfg::normal(&[]);
+    assert!(forward(&mut Constants, &[], &cfg, [(0, FxHashMap::default())]).is_empty());
+}

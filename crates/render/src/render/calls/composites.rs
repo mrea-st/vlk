@@ -5,6 +5,8 @@
 use super::outputs;
 use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Int, Printed};
+use crate::render::lines::Body;
+use crate::render::stmt::Assignment;
 use vlk_analysis::analysis::layouts::Leaf;
 use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind};
 use vlk_types::types::{
@@ -245,9 +247,9 @@ pub(super) fn returned(
     signature: &DeclaredSignature,
     text: &str,
     used: &[&CallOutput],
-    assign: &dyn Fn(&CallOutput, Printed) -> String,
+    assign: &dyn Fn(&CallOutput, Printed) -> Assignment,
     ctx: &Ctx<'_>,
-) -> Option<String> {
+) -> Option<Body> {
     let abi = signature.abi.as_ref().ok()?;
     let result = abi
         .result
@@ -281,35 +283,35 @@ pub(super) fn returned(
         {
             let name = &ctx.call_outputs.temporary;
             let pointer = CType::pointer_to(ty.clone());
-            return Some(format!(
+            return Some(Body::of_text(&format!(
                 "{{\n    {} = ({pointer})({address});\n    *{name} = {text};\n    {}\n}}",
                 crate::render::declaration(&pointer, name),
-                assign(output, outputs::declared(name.clone(), &pointer)),
-            ));
+                assign(output, outputs::declared(name.clone(), &pointer)).statement(),
+            )));
         }
         if let Some((local, _)) = object.filter(|(_, local)| local == ty) {
-            return Some(format!("{local} = {text};"));
+            return Some(Body::of(format!("{local} = {text};")));
         }
         // A structure padded past what it defines, to be returned in memory
         // at all, is copied into the caller's memory only as far as that.
         let defined = result.defined_bytes();
         if defined.next_multiple_of(result.alignment) < result.size {
             let name = &ctx.call_outputs.temporary;
-            return Some(format!(
+            return Some(Body::of_text(&format!(
                 "{{\n    {} = {text};\n    __builtin_memcpy({address}, &{name}, {defined});\n}}",
                 crate::render::declaration(ty, name)
-            ));
+            )));
         }
-        return Some(format!(
+        return Some(Body::of_text(&format!(
             "*({} *)({address}) = {text};",
             ty.to_string().trim_end()
-        ));
+        )));
     }
     let Passing::Direct(pieces) = &result.passing else {
         return None;
     };
     if used.is_empty() {
-        return Some(format!("{text};"));
+        return Some(Body::of_text(&format!("{text};")));
     }
     let leaves = vlk_analysis::analysis::layouts::leaves(&ctx.ir.members, ty, &result.defined_bits)
         .unwrap_or_default();
@@ -347,18 +349,18 @@ pub(super) fn returned(
             )
         };
         if let [(output, leaf)] = named.as_slice() {
-            return Some(member(output, leaf, text));
+            return Some(Body::of(member(output, leaf, text)));
         }
         let name = &ctx.call_outputs.temporary;
         let lines: Vec<_> = named
             .iter()
-            .map(|(output, leaf)| format!("    {}\n", member(output, leaf, name)))
+            .map(|(output, leaf)| format!("    {}\n", member(output, leaf, name).statement()))
             .collect();
-        return Some(format!(
+        return Some(Body::of_text(&format!(
             "{{\n    {} = {text};\n{}}}",
             crate::render::declaration(ty, name),
             lines.concat()
-        ));
+        )));
     }
     // Only a member tells the float a PowerPC register holds as a double.
     if ctx.isa.powerpc()
@@ -408,10 +410,10 @@ pub(super) fn returned(
         }
         let strength = if parts.len() > 1 { 4 } else { 9 };
         let joined = Printed::new(parts.join(" | "), Int::U64, ALL, strength);
-        lines.push(format!("    {}", assign(output, joined)));
+        lines.push(format!("    {}", assign(output, joined).statement()));
     }
     lines.push("}".to_owned());
-    Some(lines.join("\n"))
+    Some(Body::of_text(&lines.join("\n")))
 }
 
 /// The register a result piece comes back in, and whether it is the upper

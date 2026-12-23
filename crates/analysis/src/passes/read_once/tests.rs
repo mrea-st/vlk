@@ -1,4 +1,4 @@
-use super::fold_values_read_once;
+use super::{fold_values_read_once, fold_values_read_once_except};
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, Outcome, Setup};
 use vlk_ir::ir::{
@@ -64,7 +64,7 @@ fn allocated_frame_loads_cross_only_nonoverlapping_stores() {
         );
         ir.frame_bottom = bottom;
         let before = ir.clone();
-        super::fold(&mut ir, super::FrameLoads::Disjoint);
+        super::fold(&mut ir, super::FrameLoads::Disjoint, &Default::default());
         assert_eq!(ir.blocks[0].stmts.len(), if moves { 2 } else { 3 });
         for value in [0, 1, 0x8000_0000_0000_0000, u64::MAX] {
             let registers = [(4, 0x1000)];
@@ -453,4 +453,49 @@ fn a_load_moves_into_call_arguments_but_not_into_the_call_address() {
     assert!(
         matches!(&unattached.kind, StmtKind::Call(Call { args: Some(args), .. }) if *args == [field(6, 8)])
     );
+}
+
+/// The printed declarations give the variable its value, so nothing else may
+/// read the register it comes from.
+#[test]
+fn a_value_that_a_declaration_gives_does_not_move() {
+    let member = Expr::bin(
+        BinOp::And,
+        Expr::bin(BinOp::Shr, Expr::reg(7, 64), Expr::Const(16)),
+        Expr::Const(0xff),
+    );
+    let slot = Expr::bin(BinOp::Sub, Expr::reg(4, 64), Expr::Const(8));
+    let read = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![assign(V1, member.clone()), Stmt::ret(Expr::reg(V1, 64))],
+    );
+    let stored = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(V1, member),
+            Stmt {
+                at: None,
+                kind: StmtKind::Store {
+                    addr: slot,
+                    value: Expr::reg(V1, 8),
+                    width: 1,
+                },
+            },
+            Stmt::ret(Expr::reg(V1, 64)),
+        ],
+    );
+    let declared = [V1].into_iter().collect();
+    let folds: [(FunctionIr, fn(&mut FunctionIr, &rustc_hash::FxHashSet<u16>)); 2] = [
+        (read, fold_values_read_once_except),
+        (stored, |ir, declared| {
+            crate::passes::copies::fold_stack_locals(ir, declared);
+        }),
+    ];
+    for (before, fold) in folds {
+        let mut after = before.clone();
+        fold(&mut after, &declared);
+        assert_eq!(after.render(), before.render());
+        fold(&mut after, &Default::default());
+        assert_ne!(after.render(), before.render());
+    }
 }

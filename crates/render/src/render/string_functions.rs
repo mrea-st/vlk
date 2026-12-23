@@ -577,10 +577,11 @@ impl Model {
     }
 
     fn call(&self) -> Expr {
-        let (function, further) = match (&self.target, &self.sources[..]) {
-            (Some(target), _) => (StringFunction::Find, Some(target)),
-            (None, [_]) => (StringFunction::Length, None),
-            _ => (StringFunction::Compare, self.count.as_ref()),
+        let (function, further) = match (&self.target, &self.sources[..], &self.count) {
+            (Some(target), ..) => (StringFunction::Find, Some(target)),
+            (None, [_], _) => (StringFunction::Length, None),
+            (.., None) => (StringFunction::Compare, None),
+            (.., Some(count)) => (StringFunction::CompareCounted, Some(count)),
         };
         let mut arguments = self.sources.clone();
         arguments.extend(further.cloned());

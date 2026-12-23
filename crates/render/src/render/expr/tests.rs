@@ -293,7 +293,7 @@ fn nested_masked_float_results_keep_precedence_and_fused_operations() {
         vec![masked(fused)],
     );
     let text = global_returned(negated, float, &params);
-    assert!(text.contains("return -(fmaf(a0, a1, a2));"), "{text}");
+    assert!(text.contains("return -fmaf(a0, a1, a2);"), "{text}");
 }
 
 #[test]

@@ -330,6 +330,10 @@ fn direct_fields(
     use rustc_hash::FxHashMap;
     let mut fields: StructureFields = FxHashMap::default();
     let mut aliases: FxHashMap<gimli::UnitOffset, gimli::UnitOffset> = FxHashMap::default();
+    let mut by_name: FxHashMap<&str, &Definition> = FxHashMap::default();
+    for definition in definitions {
+        by_name.entry(&definition.name).or_insert(definition);
+    }
     let mut declared = FxHashMap::default();
     let tags = typedef_tags(dwarf, unit);
     let mut entries = unit.entries();
@@ -359,11 +363,10 @@ fn direct_fields(
                 } else {
                     "struct"
                 };
-                if let Some(definition) = name.as_ref().and_then(|name| {
-                    definitions
-                        .iter()
-                        .find(|definition| definition.name == format!("{keyword} {name}"))
-                }) {
+                if let Some(definition) = name
+                    .as_ref()
+                    .and_then(|name| by_name.get(format!("{keyword} {name}").as_str()))
+                {
                     declared.insert(entry.offset(), &definition.fields);
                 }
                 fields.insert(entry.offset(), (name, Vec::new()));

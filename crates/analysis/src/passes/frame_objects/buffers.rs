@@ -161,12 +161,13 @@ fn returned_bytes(ir: &FunctionIr, stmt: &Stmt) -> Option<i64> {
 }
 
 /// Where each frame buffer passed to a call ends, by its start, and the bytes
-/// calls reach through arguments as their callees' declarations say.
+/// calls reach through arguments as their callees' declarations say. One whose reach is
+/// not known ends at `end_of` its start.
 pub(super) fn buffer_extents(
     ir: &FunctionIr,
     entries: &[Option<Origins>],
     call_names: &dyn Fn(&Stmt) -> Option<String>,
-    slots: &Slots,
+    end_of: &dyn Fn(i64) -> i64,
 ) -> (FxHashMap<i64, i64>, Vec<ArgumentReach>) {
     let mut extents = FxHashMap::default();
     let mut reaches = Vec::new();
@@ -248,7 +249,7 @@ pub(super) fn buffer_extents(
                         }
                         let end = match reach {
                             Some(bytes) => slot.checked_add(bytes).filter(|end| *end <= 0),
-                            None => Some(slots.end(slot, None, false)),
+                            None => Some(end_of(slot)),
                         };
                         if let Some(end) = end {
                             extents

@@ -28,10 +28,12 @@ impl Plan {
 }
 
 /// A `va_start` past the first, which the function's declarations have.
-pub(super) fn restart(start: vlk_ir::ir::va_list::Start, ctx: &Ctx<'_>) -> String {
+pub(super) fn restart(start: vlk_ir::ir::va_list::Start, ctx: &Ctx<'_>) -> Body {
     match ctx.variadic {
-        Some(plan) if start.again => format!("va_end({});\n{}", plan.name, plan.start(ctx)),
-        _ => String::new(),
+        Some(plan) if start.again => {
+            Body::of_text(&format!("va_end({});\n{}", plan.name, plan.start(ctx)))
+        }
+        _ => Body::default(),
     }
 }
 
@@ -166,14 +168,14 @@ fn value(arg: Arg, ctx: &Ctx<'_>) -> String {
     format!("va_arg({name}, {ty})")
 }
 
-pub(super) fn statement(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
+/// The argument read, as `dest` holds it.
+pub(super) fn read(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
     let value = value(arg, ctx);
-    let value = if arg.float && !ctx.floats.contains_key(&dest.index) {
+    if arg.float && !ctx.floats.contains_key(&dest.index) {
         super::expr::float_bits(value, vlk_types::types::Precision::Double).text
     } else {
         value
-    };
-    format!("{} = {value};", ctx.register(dest.index, dest.width))
+    }
 }
 
 /// Whether `value` comes out the same after `va_end` as before it: it reads
@@ -223,6 +225,11 @@ pub(super) fn in_reader(stmt: &Stmt, next: &Node, depth: usize, ctx: &Ctx<'_>) -
         super::render_node(next, depth, &mut rendered, ctx);
         rendered
     });
-    let lines = rendered.lines.iter().map(|line| line.text.as_str());
-    super::calls::reads_once(lines, &value, &ctx.register(dest.index, 64)).then_some(rendered)
+    let lines: Vec<_> = rendered.lines.iter().map(|line| line.code.text()).collect();
+    super::calls::reads_once(
+        lines.iter().map(AsRef::as_ref),
+        &value,
+        &ctx.register(dest.index, 64),
+    )
+    .then_some(rendered)
 }

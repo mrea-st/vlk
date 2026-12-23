@@ -128,20 +128,15 @@ fn a_slot_written_once_before_the_read_holds_the_constant_across_other_writes() 
 
 #[test]
 fn memory_still_holds_a_value_until_it_is_written() {
-    let blocks = [vec![
+    let (ssa, mut memory) = named(vec![vec![
         set(1, load(at(0, 0))),
         set(2, Expr::Const(0)),
         store(at(3, 0), Expr::Const(0)),
         set(4, Expr::Const(0)),
-    ]];
-    let mut ir = FunctionIr::single_block(Isa::AArch64, blocks[0].clone());
-    ir.blocks[0].start = 0;
-    let mut ssa = crate::ssa::build(&ir).unwrap();
-    let original = ssa.ir.blocks.clone();
-    let mut memory = Memory::name(&mut ssa, 64, false).unwrap();
+    ]]);
     let Expr::Reg { index, .. } = assigned(&ssa, 0, 0) else {
         panic!();
     };
-    assert!(memory.holds(index, &original, 0, 2));
-    assert!(!memory.holds(index, &original, 0, 3));
+    assert!(memory.holds(index, 0, 2));
+    assert!(!memory.holds(index, 0, 3));
 }

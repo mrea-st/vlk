@@ -364,6 +364,17 @@ pub fn mask_registers(isa: Isa) -> std::ops::Range<u16> {
     }
 }
 
+/// Whether a store of the constant `value` needs no register to hold it.
+#[must_use]
+pub fn stores_constant(isa: Isa, value: u64) -> bool {
+    match isa {
+        Isa::X86_64 | Isa::I386 | Isa::Wasm32 => true,
+        // The zero register.
+        Isa::AArch64 | Isa::RiscV32 | Isa::RiscV64 | Isa::Mips32 | Isa::Mips64 => value == 0,
+        Isa::Arm32 | Isa::PowerPc | Isa::PowerPc64 | Isa::Unsupported => false,
+    }
+}
+
 /// Whether `index` is half of a vector register: Some(true) for a high
 /// half, Some(false) for a low one, which also holds a scalar float.
 #[must_use]

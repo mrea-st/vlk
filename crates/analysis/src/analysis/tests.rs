@@ -68,17 +68,12 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             },
         ];
         let types = vlk_loader::loader::dwarf::FunctionTypes {
-            globals: Vec::new(),
             param_function_results: Vec::new(),
             params: Vec::new(),
             ret: ret.clone(),
             ret_aggregate_size: None,
             param_aggregate_sizes: Vec::new(),
             variadic: false,
-            members: Vec::new(),
-            embedded_members: Vec::new(),
-            union_members: Vec::new(),
-            definitions: Vec::new(),
             locals: Vec::new(),
             registers: Vec::new(),
             param_layouts: Vec::new(),
@@ -98,7 +93,10 @@ fn explicit_scalar_return_types_take_precedence_over_pointer_producer_inference(
             &program,
             super::lifted::Lifted {
                 ir,
-                types: Some(types),
+                declared: Some(crate::lift::pairs32::Declared {
+                    types: std::sync::Arc::new(types),
+                    unit: std::sync::Arc::default(),
+                }),
             },
             None,
         )
@@ -257,6 +255,50 @@ fn a_system_call_takes_its_operation_from_the_blocks_before() {
     assert_eq!(arguments(129), 4);
     // One way in sets another operation: all four argument registers.
     assert_eq!(arguments(7), 5);
+}
+
+#[test]
+fn a_virtual_call_is_given_the_object_its_table_is_loaded_from() {
+    use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef};
+    use vlk_types::types::{CallKind, Convention};
+    let convention = Convention::SysV;
+    let first = convention.arguments()[0];
+    let word = |addr| Expr::Load {
+        addr: Box::new(addr),
+        width: 8,
+        signed: false,
+    };
+    let entry = |table| word(Expr::bin(BinOp::Add, table, Expr::Const(16)));
+    for (through, given) in [
+        (entry(word(Expr::reg(first, 64))), Some(1)),
+        (entry(Expr::reg(first, 64)), None),
+        (Expr::reg(first, 64), None),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                Stmt::assign(
+                    RegRef {
+                        index: first,
+                        width: 64,
+                    },
+                    word(Expr::Const(0x5000)),
+                ),
+                Stmt {
+                    at: None,
+                    kind: StmtKind::Call(Call {
+                        through: Some(through.clone()),
+                        ..Call::new(CallKind::Invoke, convention)
+                    }),
+                },
+            ],
+        );
+        super::call_arguments::set_up_arguments(&mut ir, None, None, &Default::default());
+        let StmtKind::Call(Call { args, .. }) = &ir.blocks[0].stmts[1].kind else {
+            panic!("a call");
+        };
+        assert_eq!(args.as_ref().map(Vec::len), given, "{through:?}");
+    }
 }
 
 #[test]
@@ -1072,4 +1114,41 @@ fn a_zero_result_takes_the_precision_of_the_other_paths() {
     assert_eq!(result(sum(single), Expr::Const(0)), Some(single));
     assert_eq!(result(Expr::Const(0), sum(double)), Some(double));
     assert_eq!(result(sum(single), sum(double)), Some(double));
+}
+
+/// 0: movsb; std; dec ecx; jnz 0; mov rax, rdi; ret
+#[test]
+fn the_direction_flag_is_clear_on_entry_alone() {
+    use vlk_eval::eval;
+    let code = vec![0xa4, 0xfd, 0xff, 0xc9, 0x75, 0xfa, 0x48, 0x89, 0xf8, 0xc3];
+    let function = vlk_loader::loader::Function {
+        addr: 0,
+        size: Some(code.len() as u64),
+        size_estimated: false,
+        name: Some("back".into()),
+        aliases: Vec::new(),
+        library: None,
+        sources: Vec::new(),
+    };
+    let mut program = vlk_program::program::Program::new(Image::from_code(Isa::X86_64, 0, code));
+    program.image_mut().functions.insert(0, function.clone());
+    let ir = super::lift_function(&program, &function)
+        .expect("the code lifts")
+        .ir;
+    let setup = eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers: &[(1, 2), (6, 0x2000), (7, 0x1000)],
+        memory: &[],
+        step_limit: 100,
+    };
+    let outcome = eval::run(&ir, &setup);
+    assert!(
+        matches!(outcome, eval::Outcome::Return { value: 0x1000, .. }),
+        "{outcome:?}\n{}",
+        ir.render()
+    );
 }

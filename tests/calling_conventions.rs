@@ -590,7 +590,13 @@ fn an_undeclared_function_returns_both_words_its_callers_read() {
         let code = printed(&mut binary, "pass");
         assert!(code.contains(" >> 32"), "{target}\n{code}");
         let code = printed(&mut binary, "narrow");
-        assert!(code.contains("(uint32_t)(narrow_out("), "{target}\n{code}");
+        // The word it returns, whatever else its declaration says it does.
+        assert!(
+            ["(uint32_t)(narrow_out(", "(uint32_t)narrow_out("]
+                .iter()
+                .any(|call| code.contains(call)),
+            "{target}\n{code}"
+        );
     }
 }
 

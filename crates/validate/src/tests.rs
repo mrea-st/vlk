@@ -1140,20 +1140,22 @@ fn a_spilled_float_argument_is_no_scratch_register() {
         let application = whole_application(before.clone(), after);
         product::check(&application, 50_000_000, 1_000_000_000)
     };
-    // The removed store pairs with none, so the value returned is not compared.
-    for kept in [42, 43] {
-        assert_eq!(
-            checked(&function(vec![], Expr::reg(kept, 32))),
-            product::Verdict::Unchecked("statements other than assignments were added or removed")
-        );
-    }
+    assert_eq!(
+        checked(&function(vec![], Expr::reg(42, 32))),
+        product::Verdict::Proved
+    );
+    let other = checked(&function(vec![], Expr::reg(43, 32)));
+    assert!(
+        matches!(other, product::Verdict::NotProved { .. }),
+        "{other:?}"
+    );
     // The load is left to read what the spill would have written over.
     let dropped = checked(&function(vec![], list_load(sp(-40), 4)));
     assert_ne!(dropped, product::Verdict::Proved);
 }
 
 #[test]
-fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_halves() {
+fn a_pass_may_drop_overwritten_stores_beside_other_changes() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
@@ -1184,20 +1186,16 @@ fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_h
     let settled = function(0, rest(sp(-24)));
     let checked = |before: &FunctionIr, after: &FunctionIr| {
         let application = whole_application(before.clone(), after);
-        let verdict = product::check(&application, 50_000_000, 1_000_000_000);
-        (application.first.is_some(), verdict)
+        product::check(&application, 50_000_000, 1_000_000_000)
     };
     let cleared = with(vec![list_store(sp(8), zero(), 8)]);
-    assert_eq!(
-        checked(&cleared, &settled),
-        (true, product::Verdict::Proved)
-    );
+    assert_eq!(checked(&cleared, &settled), product::Verdict::Proved);
     let mut wrong = settled.clone();
     let StmtKind::Store { value, .. } = &mut wrong.blocks[0].stmts[0].kind else {
         panic!("the slot is written first");
     };
     *value = zero();
-    let (_, verdict) = checked(&cleared, &wrong);
+    let verdict = checked(&cleared, &wrong);
     assert!(
         matches!(verdict, product::Verdict::NotProved { .. }),
         "{verdict:?}"
@@ -1211,7 +1209,7 @@ fn a_pass_that_drops_overwritten_stores_beside_other_changes_is_checked_in_two_h
         vec![list_store(sp(16), zero(), 8)],
         vec![list_store(sp(4), zero(), 8)],
     ] {
-        let (_, verdict) = checked(&with(first), &settled);
+        let verdict = checked(&with(first), &settled);
         assert_ne!(verdict, product::Verdict::Proved);
     }
 }
@@ -1503,9 +1501,9 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
                 );
             }
             // A module path of the analysis crate names the file it is defined
-            // in; the hook the passes report through, the callee facts they hand
-            // over and the site of unreported rewrites are what the check is given,
-            // not code it runs.
+            // in; the hook the passes report through, the callee facts and
+            // frame objects they hand over and the site of unreported rewrites are what
+            // the check is given, not code it runs.
             for (at, _) in line.match_indices("vlk_analysis::") {
                 let path: Vec<&str> = line[at + "vlk_analysis::".len()..]
                     .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
@@ -1519,7 +1517,7 @@ fn the_check_digest_covers_the_code_the_check_runs_and_no_test() {
                         "passes",
                         "VALIDATION" | "Validation" | "Callees" | "UNREPORTED",
                         ..
-                    ]
+                    ] | ["passes", "frame_objects", "FrameObjects"]
                 ) {
                     continue;
                 }

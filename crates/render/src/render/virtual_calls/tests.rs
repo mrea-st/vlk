@@ -8,8 +8,9 @@ fn virtual_target_substitution_smt() {
     }
     let mut proofs = Proofs::default();
     for arch in ["x64", "a64"] {
-        let (program, before) =
+        let (program, joined) =
             crate::render::tests::fixture_function(&format!("cpp_virtual_{arch}.elf"), "any_area");
+        let before = crate::render::tests::with_table_loaded_apart(joined);
         let mut after = before.clone();
         let symbols = super::super::callee_names(&program);
         let function_symbols = FunctionSymbols::new(&symbols);

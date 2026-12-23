@@ -737,3 +737,25 @@ fn a_switch_counts_as_a_reader_of_the_value_it_chooses_by() {
         }
     }
 }
+
+#[test]
+fn an_argument_computed_from_its_own_register_stays_for_the_call_that_does_not_name_it() {
+    // rsi = rsi & 0xff; call f, whose arguments are not known.
+    let rsi = Convention::SysV.arguments()[1];
+    let argument = Stmt::assign(
+        RegRef {
+            index: rsi,
+            width: 64,
+        },
+        Expr::bin(BinOp::And, Expr::reg(rsi, 64), Expr::Const(0xff)),
+    );
+    let call = Stmt::from(Call {
+        target: Some(0x1000),
+        ..Call::new(vlk_types::types::CallKind::Invoke, Convention::SysV)
+    });
+    for pass in copy_passes() {
+        let mut ir = FunctionIr::single_block(Isa::X86_64, vec![argument.clone(), call.clone()]);
+        pass(&mut ir);
+        assert_eq!(ir.blocks[0].stmts[0], argument, "{}", ir.render());
+    }
+}

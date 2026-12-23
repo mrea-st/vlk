@@ -75,6 +75,9 @@ pub fn forward<A: Forward>(
     cfg: &Cfg,
     starts: impl IntoIterator<Item = (usize, A::State)>,
 ) -> Vec<Option<A::State>> {
+    if blocks.is_empty() {
+        return Vec::new();
+    }
     let mut rank = vec![usize::MAX; blocks.len()];
     for (position, block) in cfg.order().iter().enumerate() {
         rank[*block] = position;

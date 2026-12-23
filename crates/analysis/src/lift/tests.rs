@@ -1616,3 +1616,246 @@ fn an_x87_comparison_into_the_flags_keeps_the_status_word() {
     }
     assert_eq!((status.len(), stored), (1, vec![1]));
 }
+
+#[test]
+fn constants_among_carried_flags_keep_the_width_of_the_operation() {
+    // cmp rdi, 1 and or rdi, -1, whose result is a constant, at each width; both leave a
+    // negative result without carry or overflow.
+    let operations: [(u32, [&[u8]; 2]); 4] = [
+        (8, [&[0x40, 0x80, 0xff, 1], &[0x40, 0x80, 0xcf, 0xff]]),
+        (16, [&[0x66, 0x83, 0xff, 1], &[0x66, 0x83, 0xcf, 0xff]]),
+        (32, [&[0x83, 0xff, 1], &[0x83, 0xcf, 0xff]]),
+        (64, [&[0x48, 0x83, 0xff, 1], &[0x48, 0x83, 0xcf, 0xff]]),
+    ];
+    for (width, operations) in operations {
+        for operation in operations {
+            for (condition, expected) in [(0x78, 1), (0x7c, 1), (0x7f, 0), (0x72, 0)] {
+                // jmp +0; j<cc> +6; mov eax, 0; ret; mov eax, 1; ret
+                let rest = [
+                    0xeb, 0, condition, 6, 0xb8, 0, 0, 0, 0, 0xc3, 0xb8, 1, 0, 0, 0, 0xc3,
+                ];
+                let registers = [(7, 1 << (width - 1) | 2)];
+                assert_eq!(
+                    returns(Isa::X86_64, [operation, &rest].concat(), &registers),
+                    expected,
+                    "{width} {operation:02x?} {condition:#x}"
+                );
+            }
+        }
+    }
+}
+
+/// `eax` and the flags as the manual changes them, one bit of a count at a time.
+struct Flagged {
+    eax: u32,
+    flags: u16,
+    /// The flags the manual defines whatever the count in `cl` is.
+    defined: u16,
+}
+
+impl Flagged {
+    fn set(&mut self, flag: u16, on: bool) {
+        self.flags = self.flags & !flag | if on { flag } else { 0 };
+    }
+
+    fn result(&mut self) {
+        use super::flags::{PARITY, SIGN, ZERO};
+        self.set(ZERO, self.eax == 0);
+        self.set(SIGN, self.eax >> 31 == 1);
+        self.set(PARITY, (self.eax as u8).count_ones().is_multiple_of(2));
+    }
+
+    fn compare(&mut self, with: u32) {
+        use super::flags::{ADJUST, ALL, CARRY, OVERFLOW};
+        let (a, result) = (self.eax, self.eax.wrapping_sub(with));
+        self.eax = result;
+        self.result();
+        self.eax = a;
+        self.set(CARRY, a < with);
+        self.set(ADJUST, a & 0xf < with & 0xf);
+        self.set(OVERFLOW, (a as i32).checked_sub(with as i32).is_none());
+        self.defined = ALL;
+    }
+
+    fn add(&mut self, value: u32) {
+        use super::flags::{ADJUST, ALL, CARRY, OVERFLOW};
+        let before = self.eax;
+        self.eax = before.wrapping_add(value);
+        self.result();
+        // Only `inc` and `dec` use this, and both keep the carry.
+        self.set(ADJUST, (before ^ value ^ self.eax) & 0x10 != 0);
+        self.set(
+            OVERFLOW,
+            (before as i32).checked_add(value as i32).is_none(),
+        );
+        self.defined |= ALL & !CARRY;
+    }
+
+    /// The shift or rotate that the `reg` field of its operand byte names.
+    fn shift(&mut self, reg: u8, count: u32, variable: bool) {
+        use super::flags::{ADJUST, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
+        let count = count & 31;
+        let (rotate, before) = (reg < 4, self.defined);
+        for _ in 0..count {
+            let (low, high) = (self.eax & 1, self.eax >> 31);
+            let carry = u32::from(self.flags & CARRY != 0);
+            let (value, out) = match reg {
+                0 => (self.eax << 1 | high, high),
+                1 => (self.eax >> 1 | low << 31, low),
+                2 => (self.eax << 1 | carry, high),
+                3 => (self.eax >> 1 | carry << 31, low),
+                4 => (self.eax << 1, high),
+                5 => (self.eax >> 1, low),
+                _ => (self.eax >> 1 | high << 31, low),
+            };
+            let changed = (value ^ self.eax) >> 31 == 1;
+            self.eax = value;
+            self.set(CARRY, out == 1);
+            self.set(OVERFLOW, changed);
+        }
+        if !rotate && count != 0 {
+            self.result();
+        }
+        if count == 0 && !variable {
+            return;
+        }
+        self.defined |= CARRY;
+        if !rotate {
+            self.defined = self.defined & !ADJUST | ZERO | SIGN | PARITY;
+        }
+        if variable {
+            self.defined &= before & !OVERFLOW;
+        } else if count == 1 {
+            self.defined |= OVERFLOW;
+        } else {
+            self.defined &= !OVERFLOW;
+        }
+    }
+
+    fn holds(&self, code: u8) -> (u16, bool) {
+        use super::flags::{CARRY, OVERFLOW, PARITY, SIGN, ZERO};
+        let is = |flag| self.flags & flag != 0;
+        let less = is(SIGN) != is(OVERFLOW);
+        let (read, holds) = match code >> 1 {
+            0 => (OVERFLOW, is(OVERFLOW)),
+            1 => (CARRY, is(CARRY)),
+            2 => (ZERO, is(ZERO)),
+            3 => (CARRY | ZERO, is(CARRY) || is(ZERO)),
+            4 => (SIGN, is(SIGN)),
+            5 => (PARITY, is(PARITY)),
+            6 => (SIGN | OVERFLOW, less),
+            _ => (ZERO | SIGN | OVERFLOW, is(ZERO) || less),
+        };
+        (read, holds != (code & 1 == 1))
+    }
+}
+
+/// Instructions that set some flags leave the others as those before them did, in one
+/// block and across two.
+#[test]
+fn flags_an_instruction_leaves_alone_stay_known() {
+    use super::flags::{ALL, CARRY, ZERO};
+    use vlk_eval::eval::hash;
+    const EDGES: [u32; 6] = [0, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_ffff, 0x10];
+    for seed in 0..2_000 {
+        let pick = |key: u64| {
+            let random = hash(seed, key);
+            match random % 3 {
+                0 => EDGES[(random >> 8) as usize % EDGES.len()],
+                _ => (random >> 8) as u32,
+            }
+        };
+        let (ebx, ecx) = (pick(1), (hash(seed, 2) % 40) as u32);
+        let mut state = Flagged {
+            eax: pick(3),
+            flags: 0,
+            defined: 0,
+        };
+        let registers = [
+            (0, u64::from(state.eax)),
+            (1, u64::from(ecx)),
+            (3, u64::from(ebx)),
+        ];
+        let mut code = vec![0x39, 0xd8]; // cmp eax, ebx
+        state.compare(ebx);
+        for step in 0..1 + hash(seed, 4) % 6 {
+            let choice = hash(seed, 0x10 + step);
+            let (kind, reg) = (
+                choice % 8,
+                [0, 1, 2, 3, 4, 5, 7][(choice >> 8) as usize % 7],
+            );
+            match kind {
+                0 => {
+                    let (opcode, carry) = [
+                        (0xf8, false),
+                        (0xf9, true),
+                        (0xf5, state.flags & CARRY == 0),
+                    ][(choice >> 16) as usize % 3];
+                    code.push(opcode);
+                    state.set(CARRY, carry);
+                    state.defined |= CARRY;
+                }
+                1 => {
+                    code.extend([0xff, 0xc0]); // inc eax
+                    state.add(1);
+                }
+                2 => {
+                    code.extend([0xff, 0xc8]); // dec eax
+                    state.add(u32::MAX);
+                }
+                3 => {
+                    let bit = (choice >> 16) as u8 & 31;
+                    code.extend([0x0f, 0xba, 0xe0, bit]); // bt eax, bit
+                    state.set(CARRY, state.eax >> bit & 1 == 1);
+                    state.defined = state.defined & ZERO | CARRY;
+                }
+                4 => {
+                    code.extend([0xd1, 0xc0 | reg << 3]);
+                    state.shift(reg, 1, false);
+                }
+                5 => {
+                    let count = (choice >> 16) as u8 & 31;
+                    code.extend([0xc1, 0xc0 | reg << 3, count]);
+                    state.shift(reg, count.into(), false);
+                }
+                _ => {
+                    code.extend([0xd3, 0xc0 | reg << 3]);
+                    state.shift(reg, ecx, true);
+                }
+            }
+        }
+        if hash(seed, 5) & 1 == 1 {
+            code.extend([0xeb, 0]); // jmp to the next instruction
+        }
+        assert_eq!(state.defined & !ALL, 0);
+        for condition in 0..16 {
+            let (read, expected) = state.holds(condition);
+            if read & !state.defined != 0 {
+                continue;
+            }
+            // j<cc> +6; mov eax, 0; ret; mov eax, 1; ret
+            let tail = [
+                0x70 | condition,
+                6,
+                0xb8,
+                0,
+                0,
+                0,
+                0,
+                0xc3,
+                0xb8,
+                1,
+                0,
+                0,
+                0,
+                0xc3,
+            ];
+            let code = [code.as_slice(), &tail].concat();
+            assert_eq!(
+                returns(Isa::X86_64, code.clone(), &registers),
+                u64::from(expected),
+                "condition {condition} after {code:02x?} of {registers:x?}"
+            );
+        }
+    }
+}

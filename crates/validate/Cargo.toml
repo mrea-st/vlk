@@ -24,5 +24,8 @@ vlk-loader.workspace = true
 vlk-smt.workspace = true
 vlk-types.workspace = true
 
+[dev-dependencies]
+vlk-eval = { path = "../eval" }
+
 [lints]
 workspace = true

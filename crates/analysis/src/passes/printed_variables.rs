@@ -167,7 +167,9 @@ fn drop_empty_paths(ir: &mut FunctionIr, locations: &mut [(usize, usize)]) {
     });
 }
 
-fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
+/// Leads the landing pads of `original` from the calls of `lowered`, its structured code,
+/// which has no address for a call that stands for several.
+pub fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     if original.landing_pads.is_empty() {
         return;
     }
@@ -185,7 +187,7 @@ fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
     for (position, block) in lowered.blocks.iter().enumerate() {
         for stmt in block.stmts.iter().filter(|stmt| throws(stmt)) {
             positions
-                .entry(format!("{stmt:?}"))
+                .entry(format!("{:?}", stmt.kind))
                 .or_default()
                 .push(position as u64);
         }
@@ -199,7 +201,7 @@ fn exception_edges(original: &FunctionIr, lowered: &mut FunctionIr) {
             });
             for (pad, _) in protecting {
                 if let Some(pad) = addresses.get(pad)
-                    && let Some(positions) = positions.get(&format!("{stmt:?}"))
+                    && let Some(positions) = positions.get(&format!("{:?}", stmt.kind))
                 {
                     sites
                         .entry(*pad)

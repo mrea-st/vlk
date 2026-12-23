@@ -204,7 +204,7 @@ pub(super) fn results(image: &Image, ir: &FunctionIr) -> ResultExtensions {
         match (target, through, at) {
             (Some(target), None, _) if seen.insert(*target) => {
                 let declared = match vlk_loader::loader::dwarf::function_types(image, *target) {
-                    Some(types) => types.ret,
+                    Some(types) => types.ret.clone(),
                     None => vlk_prototypes::prototypes::called(image, stmt)
                         .map(|prototype| prototype.ret.clone()),
                 };

@@ -14,6 +14,22 @@ fn load(addr: Expr, width: u8, signed: bool) -> Expr {
     }
 }
 
+/// What a function returns for `value` once its divisions are recovered.
+fn with_divisions(value: Expr) -> Expr {
+    let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(value)]);
+    vlk_analysis::passes::division::recover_divisions(&mut ir);
+    let [
+        Stmt {
+            kind: StmtKind::Ret { value, .. },
+            ..
+        },
+    ] = &ir.blocks[0].stmts[..]
+    else {
+        panic!("only the return remains: {}", ir.render());
+    };
+    value.clone()
+}
+
 #[test]
 fn vector_byte_sums_match_scalar_addition() {
     if !Proofs::available() {
@@ -525,7 +541,7 @@ fn quotient_arithmetic_and_range_masks_are_equivalent() {
                 raw_bin(BinOp::Mul, x.clone(), Expr::Const(magic)),
                 Expr::Const(shift),
             );
-            let after = vlk_analysis::passes::simplify::algebraic(before.clone());
+            let after = with_divisions(before.clone());
             if bits <= 32 {
                 assert_ne!(before, after, "reciprocal template must be accepted");
             }
@@ -640,7 +656,7 @@ fn a_word_less_its_quotient_times_the_divisor_is_its_remainder() {
         raw_bin(BinOp::Mul, value, magic),
     ] {
         let high = raw_bin(BinOp::Shr, product, Expr::Const(35));
-        assert_eq!(vlk_analysis::passes::simplify::algebraic(high), tenth);
+        assert_eq!(with_divisions(high), tenth);
     }
     // Another divisor, and the quotient of a narrower value, stay.
     let kept = |bits, by| {
@@ -765,17 +781,16 @@ fn full_width_power_of_two_reciprocals_are_equivalent() {
     let mut proofs = Proofs::default();
     for shift in [32, 33, 40, 61, 62] {
         let magic = 1u64 << 31;
-        let divisor = 1u64 << (shift - 31);
         let before = raw_bin(
             BinOp::Shr,
             raw_bin(BinOp::Mul, Expr::reg(0, 32), Expr::Const(magic)),
             Expr::Const(shift),
         );
         let after = vlk_analysis::passes::simplify::algebraic(before.clone());
-        let expected = raw_bin(BinOp::DivU, Expr::reg(0, 32), Expr::Const(divisor));
+        let expected = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::Const(shift - 31));
         assert_eq!(after, expected, "the real reciprocal rewrite must match");
         proofs.expression(format!("full32 reciprocal/{shift}"), &before, &after, 64);
-        let wrong = raw_bin(BinOp::DivU, Expr::reg(0, 32), Expr::Const(divisor / 2));
+        let wrong = raw_bin(BinOp::Shr, Expr::reg(0, 32), Expr::Const(shift - 32));
         proofs.counterexample(
             format!("wrong reciprocal shift/{shift}"),
             &super::term(&after),

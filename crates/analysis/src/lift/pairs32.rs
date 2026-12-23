@@ -2,9 +2,12 @@ mod callers;
 pub(crate) mod inference;
 mod vfp;
 
+use std::sync::Arc;
+
 use vlk_base::target::{FloatAbi, Format, Isa};
 use vlk_ir::ir::{BinOp, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
+use vlk_loader::loader::dwarf::{self, FunctionTypes, UnitTypes};
 use vlk_program::program::Program;
 use vlk_types::types::{
     Abi, AbiIssue, AbiLocation, AbiPiece, CType, Convention, Passing, Precision, RegisterClass,
@@ -39,19 +42,33 @@ pub(crate) fn definition_types(program: &Program, address: u64) -> Option<(Vec<C
     Some(types)
 }
 
+/// A function's declaration with what its unit defines.
+pub(crate) struct Declared {
+    pub(crate) types: Arc<FunctionTypes>,
+    pub(crate) unit: Arc<UnitTypes>,
+}
+
 /// What the debug information declares of the function at `address`, or
 /// else, for an ARM function its code shows to return two to four floats
 /// or doubles in VFP registers, a declaration that returns a structure of
 /// them, as the standard returns such a homogeneous aggregate.
-pub(crate) fn function_types(
-    program: &Program,
-    address: u64,
-) -> Option<vlk_loader::loader::dwarf::FunctionTypes> {
+pub(crate) fn declared(program: &Program, address: u64) -> Option<Declared> {
     let image = program.image();
-    if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
-        return Some(types);
+    if let Some(types) = dwarf::function_types(image, address) {
+        let unit = dwarf::unit_types(image, &types);
+        return Some(Declared { types, unit });
     }
-    if image.isa != Isa::Arm32 {
+    homogeneous_result(program, address)
+}
+
+/// The declaration alone of what [`declared`] finds.
+pub(crate) fn function_types(program: &Program, address: u64) -> Option<Arc<FunctionTypes>> {
+    dwarf::function_types(program.image(), address)
+        .or_else(|| homogeneous_result(program, address).map(|declared| declared.types))
+}
+
+fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
+    if program.image().isa != Isa::Arm32 {
         return None;
     }
     let declaration = inference::declaration(program, address, 2)?;
@@ -84,11 +101,7 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<vlk_types::types::ab
 
 /// A declaration with `params` that returns a structure of `count` members
 /// of `precision`, which the structure's definition declares.
-fn homogeneous_types(
-    params: Vec<CType>,
-    precision: Precision,
-    count: u8,
-) -> vlk_loader::loader::dwarf::FunctionTypes {
+fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Declared {
     use vlk_types::types::abi::{LayoutField, LayoutKind, TypeLayout};
     let element = vfp::float(precision);
     let bytes = u64::from(precision.bits() / 8);
@@ -115,20 +128,7 @@ fn homogeneous_types(
         ),
         trivial: true,
     };
-    vlk_loader::loader::dwarf::FunctionTypes {
-        globals: Vec::new(),
-        locals: Vec::new(),
-        registers: Vec::new(),
-        param_layouts: params
-            .iter()
-            .map(|ty| scalar_layout(ty, 4).ok_or(AbiIssue::UnsupportedType))
-            .collect(),
-        param_aggregate_sizes: vec![None; params.len()],
-        param_function_results: Vec::new(),
-        params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
-        ret: Some(CType::Named(format!("struct {structure}"))),
-        ret_aggregate_size: Some(size),
-        variadic: false,
+    let unit = UnitTypes {
         members: fields
             .iter()
             .enumerate()
@@ -140,8 +140,6 @@ fn homogeneous_types(
                 width: bytes,
             })
             .collect(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
         definitions: vec![vlk_types::types::Definition {
             name: format!("struct {structure}"),
             members: fields
@@ -154,6 +152,21 @@ fn homogeneous_types(
             alignment: Some(bytes),
             compatible_with: vec![vlk_types::types::Convention::Aapcs32],
         }],
+        ..UnitTypes::default()
+    };
+    let types = FunctionTypes {
+        locals: Vec::new(),
+        registers: Vec::new(),
+        param_layouts: params
+            .iter()
+            .map(|ty| scalar_layout(ty, 4).ok_or(AbiIssue::UnsupportedType))
+            .collect(),
+        param_aggregate_sizes: vec![None; params.len()],
+        param_function_results: Vec::new(),
+        params: params.into_iter().map(|ty| (None, Some(ty))).collect(),
+        ret: Some(CType::Named(format!("struct {structure}"))),
+        ret_aggregate_size: Some(size),
+        variadic: false,
         ret_layout: Ok(Some(ret_layout)),
         abi: Ok(Abi::new(Convention::Aapcs32, Format::Elf)),
         // No entry of debug information stands for it.
@@ -162,6 +175,10 @@ fn homogeneous_types(
             parameters: vec![None; count_params],
             result: None,
         },
+    };
+    Declared {
+        types: Arc::new(types),
+        unit: Arc::new(unit),
     }
 }
 
@@ -203,16 +220,16 @@ fn symbol_name(image: &Image, address: u64) -> Option<(&str, bool)> {
 /// The parameters and the result of the function at `address` where debug information or a
 /// prototype declares every one of them, and none is an aggregate.
 pub(super) fn declared_scalars(image: &Image, address: u64) -> Option<(Vec<CType>, CType)> {
-    if let Some(types) = vlk_loader::loader::dwarf::function_types(image, address) {
+    if let Some(types) = dwarf::function_types(image, address) {
         if types.variadic || crate::analysis::abi::has_aggregate(&types) {
             return None;
         }
         let params = types
             .params
-            .into_iter()
-            .map(|(_, ty)| ty)
+            .iter()
+            .map(|(_, ty)| ty.clone())
             .collect::<Option<_>>()?;
-        return Some((params, types.ret?));
+        return Some((params, types.ret.clone()?));
     }
     let (name, outside) = callee_name(image, address)?;
     let prototype = outside
@@ -723,7 +740,7 @@ fn undeclared_wide_result(program: &Program, target: u64) -> bool {
         .is_some_and(|function| !function.is_import_stub());
     if defined
         || !super::convention_of(program, target).splits_wide_arguments()
-        || vlk_loader::loader::dwarf::function_types(image, target).is_some()
+        || dwarf::function_types(image, target).is_some()
     {
         return false;
     }
@@ -739,12 +756,7 @@ fn undeclared_wide_result(program: &Program, target: u64) -> bool {
 /// A call of a function the ARM standard passes composites to: each word
 /// of a composite is an argument of its own, after the address of a result
 /// returned in memory. A composite result in registers leaves those.
-fn composite_call(
-    image: &Image,
-    target: u64,
-    types: &vlk_loader::loader::dwarf::FunctionTypes,
-    stmt: &mut Stmt,
-) -> bool {
+fn composite_call(image: &Image, target: u64, types: &FunctionTypes, stmt: &mut Stmt) -> bool {
     let abi = super::soft_float::declared_float_abi(image, target, types.variadic);
     let Some((placed, hidden)) = crate::analysis::abi::arm32_arguments(types, abi) else {
         return false;

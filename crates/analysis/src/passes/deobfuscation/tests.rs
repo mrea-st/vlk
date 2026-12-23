@@ -202,7 +202,7 @@ fn truncated_state_and_changed_select_operands_are_handled_safely() {
 #[test]
 fn unresolved_edges_and_exception_handlers_keep_the_dispatcher() {
     let mut ir = dispatcher(Expr::Const(29));
-    ir.blocks[4].stmts.push(Stmt::branch(999));
+    ir.blocks[4].stmts[1] = Stmt::branch(999);
     assert_eq!(dispatcher::remove(&mut ir), 0);
     let mut ir = dispatcher(Expr::Const(29));
     ir.landing_pads.push((40, vec![(0, 10)]));

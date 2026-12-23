@@ -402,7 +402,12 @@ impl Forms {
         bits: u32,
         depth: u32,
     ) -> Option<Linear> {
-        if id == self.dividend {
+        // The dividend may be the low part of another value, which other parts are cut from.
+        let (whole, width) = match graph.node(self.dividend) {
+            Node::Low(whole, width) => (whole, width),
+            _ => (self.dividend, 0),
+        };
+        if id == self.dividend || id == whole && bits <= width {
             return Some(Linear {
                 unit: Wide::ONE,
                 ..Linear::default()
@@ -414,7 +419,7 @@ impl Forms {
             )))));
         }
         // A value computed before the dividend does not depend on it.
-        if depth == DEPTH || id < self.dividend {
+        if depth == DEPTH || id < whole {
             return None;
         }
         if let Some(known) = self.known.get(&(id, bits)) {
@@ -422,9 +427,12 @@ impl Forms {
         }
         let mut value = None;
         if let Some(division) = found.get(&id)
-            && division.width >= bits
+            && division.width >= bits.min(graph.bits(id))
         {
             value = self.divided_value(graph, found, division, depth + 1);
+            if division.width < bits {
+                value = value.and_then(|value| self.low(&value, division.width));
+            }
         }
         if value.is_none() {
             value = self.computed(graph, found, id, bits, depth + 1);

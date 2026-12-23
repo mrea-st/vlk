@@ -104,7 +104,7 @@ const _: () = assert!(
 
 /// What a function knows of its stack pointer on entry: it leaves
 /// `residue` when divided by `modulus`, a power of two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct EntryAlignment {
     pub residue: u64,
     pub modulus: u64,

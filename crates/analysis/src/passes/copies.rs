@@ -5,9 +5,9 @@ use crate::passes::memory::{crosses_barrier, loads_avoid, memory_ordering_barrie
 use vlk_ir::ir::cfg::live_out;
 use vlk_ir::ir::visit::{
     children, children_mut, collect_reads, count_register, deeper_than, expr_width, faults,
-    reads_memory, statement_reads, statement_reads_register, statement_writes,
+    reads_memory, statement_reads, statement_writes,
 };
-use vlk_ir::ir::{BinOp, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
+use vlk_ir::ir::{BinOp, Call, Cond, Expr, FunctionIr, RegRef, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
 
 mod debug;
@@ -121,7 +121,7 @@ pub fn integer_expression_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     };
     let statements: usize = ir.blocks.iter().map(|block| block.stmts.len()).sum();
     let mut folded = ir.clone();
-    if folded.debug_locals.is_empty() && fold_stack_locals(&mut folded) {
+    if folded.debug_locals.is_empty() && fold_stack_locals(&mut folded, &FxHashSet::default()) {
         super::read_once::fold_values_read_once(&mut folded);
     }
     super::checked(
@@ -373,9 +373,19 @@ fn further_result_moves(
 }
 
 /// Replaces the reads of `dest` in the statement with the value it holds. False where
-/// that would change a width or a sign, or where the statement reads the register
-/// itself; the statement is then of no use.
+/// that would change a width or a sign, or where a call reads the register without
+/// naming it; the statement is then of no use.
 pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
+    let unnamed = |call: &Call| {
+        call.unnamed_reads().contains(&dest.index)
+            || call
+                .preserved_output_sources()
+                .iter()
+                .any(|(_, register)| *register == dest.index)
+    };
+    if matches!(&stmt.kind, StmtKind::Call(call) if unnamed(call)) {
+        return false;
+    }
     let compared = match &mut stmt.kind {
         StmtKind::Brif { lhs, rhs, .. } => vlk_ir::ir::semantics::operand_width(lhs, rhs),
         _ => 0,
@@ -391,7 +401,7 @@ pub fn substitute(stmt: &mut Stmt, dest: RegRef, value: &Expr) -> bool {
     {
         return false;
     }
-    count_register(value, dest.index) > 0 || !statement_reads_register(stmt, dest.index)
+    true
 }
 
 /// Replaces the reads of `dest` in `expr` with its `value` of `width` bits. False where
@@ -415,16 +425,20 @@ pub(crate) fn substitute_in(expr: &mut Expr, dest: u16, width: u8, value: &Expr)
             *expr = truncated(value, *read);
             true
         }
-        // The mask decides which bits are read, whatever the width of the read.
+        // The mask and the width of the read decide which bits are read.
         Expr::Bin {
             op: BinOp::And,
             lhs,
             rhs,
         } if matches!((lhs.as_ref(), rhs.as_ref()),
-            (Expr::Reg { index, width: read }, Expr::Const(mask))
-                if *index == dest && *mask <= bits(*read)) =>
+            (Expr::Reg { index, .. }, Expr::Const(_))
+                if *index == dest) =>
         {
-            *expr = Expr::bin(BinOp::And, value.clone(), rhs.as_ref().clone());
+            let (Expr::Reg { width: read, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
+            else {
+                return false;
+            };
+            *expr = Expr::bin(BinOp::And, value.clone(), Expr::Const(mask & bits(*read)));
             true
         }
         Expr::Bin { op, lhs, rhs } => {

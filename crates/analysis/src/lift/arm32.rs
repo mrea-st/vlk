@@ -1341,7 +1341,7 @@ impl Lifter<'_> {
     }
 
     fn set_flags(&mut self, mut flags: Flags) {
-        for operand in flags.operands_mut() {
+        for (operand, _) in flags.operands_mut() {
             if matches!(operand, Expr::Const(_)) {
                 // Carried flags must keep constant operands at the instruction's width.
                 *operand = Expr::Bin {

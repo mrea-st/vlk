@@ -62,6 +62,7 @@ mod parallel;
 mod pe;
 mod pe_seh;
 mod powerpc;
+mod powerpc64;
 mod project;
 mod raw_input;
 mod raw_linux;

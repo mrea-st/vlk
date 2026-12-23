@@ -762,8 +762,8 @@ fn arrays_inside_a_structure_are_indexed_members() {
     ir.ret_type = CType::U64;
     recover(&mut ir);
     let text = vlk_render::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(text.contains("a0->f_10 += 1;"), "{text}");
-    assert!(text.contains("a0->f_18[i].f_0 += 1;"), "{text}");
+    assert!(text.contains("++a0->f_10;"), "{text}");
+    assert!(text.contains("++a0->f_18[i].f_0;"), "{text}");
     assert!(text.contains("a0->f_18[i].f_2 = 7;"), "{text}");
     assert!(text.contains("a0->f_98[i] = 3;"), "{text}");
     assert!(text.contains("a0->f_98[i + 1]"), "{text}");
@@ -810,26 +810,28 @@ fn a_field_read_through_is_a_pointer_and_one_read_signed_is_signed() {
                 cond: vlk_ir::ir::Cond::Lt,
                 lhs: Expr::reg(count, 32),
                 rhs: Expr::Const(0),
-                target: 1,
+                target: 2,
             },
         },
-        Stmt::ret(load(
-            Expr::bin(
-                BinOp::Add,
-                Expr::reg(text, 64),
-                Expr::SignExtend {
-                    value: Box::new(Expr::reg(count, 32)),
-                    width: 4,
-                },
-            ),
-            1,
-            false,
-        )),
     ]);
-    ir.blocks.push(vlk_ir::ir::Block {
-        start: 1,
-        stmts: vec![Stmt::ret(Expr::Const(0))],
-    });
+    let read = load(
+        Expr::bin(
+            BinOp::Add,
+            Expr::reg(text, 64),
+            Expr::SignExtend {
+                value: Box::new(Expr::reg(count, 32)),
+                width: 4,
+            },
+        ),
+        1,
+        false,
+    );
+    for (start, value) in [(1, read), (2, Expr::Const(0))] {
+        ir.blocks.push(vlk_ir::ir::Block {
+            start,
+            stmts: vec![Stmt::ret(value)],
+        });
+    }
     ir.name = Some("read_through".into());
     ir.ret_type = CType::U64;
     recover(&mut ir);

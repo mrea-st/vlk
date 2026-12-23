@@ -1,18 +1,18 @@
-//! AVX-512 instructions, and the VEX ones that clear the bits above them, run on an
-//! AVX-512 processor (`avx512.c`) and as lifted code, with random registers, opmask and
-//! immediate. Elsewhere the comparison does not run and says so.
+//! Every VEX and EVEX form on registers that lifts, run on an AVX-512 processor
+//! (`avx512.c`) and as lifted code, with random registers, opmask and immediate: the VEX
+//! ones for the bits they clear above their own. Elsewhere the comparison does not run
+//! and says so.
 
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use iced_x86::{
-    Code, CpuidFeature, Encoder, EncodingKind, Instruction, Mnemonic, OpCodeOperandKind, OpKind,
-    Register,
+    Code, CpuidFeature, Encoder, EncodingKind, Instruction, OpCodeOperandKind, OpKind, Register,
 };
 
-use super::{Findings, register_differences, unsupported, value};
-use vlk_arch::arch::x86::{K0, vector_slot};
+use super::{Findings, float_bits, register_differences, same_float_bits, unsupported, value};
+use vlk_arch::arch::x86::{K0, vector_part, vector_slot};
 use vlk_base::target::Isa;
 use vlk_eval::eval::hash;
 
@@ -23,6 +23,7 @@ struct Case {
     code: Vec<u8>,
     instruction: Instruction,
     registers: Vec<(u16, u64)>,
+    ir: vlk_ir::ir::FunctionIr,
 }
 
 /// The general registers a case may use: the runner keeps the stack in rsp
@@ -59,6 +60,12 @@ fn has(feature: CpuidFeature) -> bool {
             CpuidFeature::AVX512_VPOPCNTDQ => {
                 std::arch::is_x86_feature_detected!("avx512vpopcntdq")
             }
+            CpuidFeature::BMI1 => std::arch::is_x86_feature_detected!("bmi1"),
+            CpuidFeature::BMI2 => std::arch::is_x86_feature_detected!("bmi2"),
+            CpuidFeature::FMA => std::arch::is_x86_feature_detected!("fma"),
+            CpuidFeature::F16C => std::arch::is_x86_feature_detected!("f16c"),
+            CpuidFeature::AES => std::arch::is_x86_feature_detected!("aes"),
+            CpuidFeature::VAES => std::arch::is_x86_feature_detected!("vaes"),
             CpuidFeature::GFNI => std::arch::is_x86_feature_detected!("gfni"),
             _ => false,
         }
@@ -68,164 +75,6 @@ fn has(feature: CpuidFeature) -> bool {
         let _ = feature;
         false
     }
-}
-
-/// The mnemonics whose forms the comparison builds: those the EVEX lifter
-/// models, and the VEX ones whose writes clear the bits above them.
-fn compared(mnemonic: Mnemonic) -> bool {
-    use Mnemonic::*;
-    matches!(
-        mnemonic,
-        Kmovb
-            | Kmovw
-            | Kmovd
-            | Kmovq
-            | Kandb
-            | Kandw
-            | Kandd
-            | Kandq
-            | Kandnb
-            | Kandnw
-            | Kandnd
-            | Kandnq
-            | Korb
-            | Korw
-            | Kord
-            | Korq
-            | Kxorb
-            | Kxorw
-            | Kxord
-            | Kxorq
-            | Kxnorb
-            | Kxnorw
-            | Kxnord
-            | Kxnorq
-            | Knotb
-            | Knotw
-            | Knotd
-            | Knotq
-            | Kortestb
-            | Kortestw
-            | Kortestd
-            | Kortestq
-            | Ktestb
-            | Ktestw
-            | Ktestd
-            | Ktestq
-            | Kshiftlb
-            | Kshiftlw
-            | Kshiftld
-            | Kshiftlq
-            | Kshiftrb
-            | Kshiftrw
-            | Kshiftrd
-            | Kshiftrq
-            | Kaddb
-            | Kaddw
-            | Kaddd
-            | Kaddq
-            | Vmovdqu8
-            | Vmovdqu16
-            | Vmovdqu32
-            | Vmovdqu64
-            | Vmovdqa32
-            | Vmovdqa64
-            | Vmovdqu
-            | Vmovdqa
-            | Vmovups
-            | Vmovaps
-            | Vmovupd
-            | Vmovapd
-            | Vpandd
-            | Vpandq
-            | Vpandnd
-            | Vpandnq
-            | Vpord
-            | Vporq
-            | Vpxord
-            | Vpxorq
-            | Vpand
-            | Vpandn
-            | Vpor
-            | Vpxor
-            | Vandps
-            | Vandpd
-            | Vandnps
-            | Vandnpd
-            | Vorps
-            | Vorpd
-            | Vxorps
-            | Vxorpd
-            | Vpaddb
-            | Vpaddw
-            | Vpaddd
-            | Vpaddq
-            | Vpsubb
-            | Vpsubw
-            | Vpsubd
-            | Vpsubq
-            | Vpminub
-            | Vpmaxub
-            | Vpternlogd
-            | Vpternlogq
-            | Vpopcntb
-            | Vpopcntw
-            | Vpopcntd
-            | Vpopcntq
-            | Vgf2p8affineqb
-            | Vpermb
-            | Vpermw
-            | Vpermd
-            | Vpermq
-            | Vpermps
-            | Vpermpd
-            | Vpermi2b
-            | Vpermi2w
-            | Vpermi2d
-            | Vpermi2q
-            | Vpermi2ps
-            | Vpermi2pd
-            | Vpermt2b
-            | Vpermt2w
-            | Vpermt2d
-            | Vpermt2q
-            | Vpermt2ps
-            | Vpermt2pd
-            | Vpcompressd
-            | Vpcompressq
-            | Vcompressps
-            | Vcompresspd
-            | Vpcmpb
-            | Vpcmpub
-            | Vpcmpw
-            | Vpcmpuw
-            | Vpcmpd
-            | Vpcmpud
-            | Vpcmpq
-            | Vpcmpuq
-            | Vpcmpeqb
-            | Vpcmpeqw
-            | Vpcmpeqd
-            | Vpcmpeqq
-            | Vpcmpgtb
-            | Vpcmpgtw
-            | Vpcmpgtd
-            | Vpcmpgtq
-            | Vptestmb
-            | Vptestmw
-            | Vptestmd
-            | Vptestmq
-            | Vptestnmb
-            | Vptestnmw
-            | Vptestnmd
-            | Vptestnmq
-            | Vpbroadcastb
-            | Vpbroadcastw
-            | Vpbroadcastd
-            | Vpbroadcastq
-            | Vzeroupper
-            | Vzeroall
-    )
 }
 
 fn operand(kind: OpCodeOperandKind, evex: bool, pick: u64) -> Option<Register> {
@@ -288,12 +137,12 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
         .then_some(instruction)
 }
 
-/// The cases: each form of each compared mnemonic, several times. A test
-/// of the mask registers stores the flags it sets.
+/// The cases: each form that lifts, several times. An instruction that defines every flag
+/// is followed by ones that store them.
 fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
     let mut cases = Vec::new();
     let mut seed = 0;
-    for code in Code::values().filter(|code| compared(code.mnemonic())) {
+    for code in Code::values() {
         for _ in 0..24 {
             seed += 1;
             let Some(instruction) = build(code, seed, available) else {
@@ -304,17 +153,7 @@ fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
                 continue;
             }
             let mut bytes = encoder.take_buffer();
-            if matches!(
-                instruction.mnemonic(),
-                Mnemonic::Kortestb
-                    | Mnemonic::Kortestw
-                    | Mnemonic::Kortestd
-                    | Mnemonic::Kortestq
-                    | Mnemonic::Ktestb
-                    | Mnemonic::Ktestw
-                    | Mnemonic::Ktestd
-                    | Mnemonic::Ktestq
-            ) {
+            if instruction.rflags_modified() != 0 && instruction.rflags_undefined() == 0 {
                 // sete al; setb cl; sets dl; seto bl; setp sil
                 bytes.extend([
                     0x0f, 0x94, 0xc0, 0x0f, 0x92, 0xc1, 0x0f, 0x98, 0xc2, 0x0f, 0x90, 0xc3, 0x40,
@@ -328,16 +167,21 @@ fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> Vec<Case> {
             for number in 0..32 {
                 for part in 0..SLOTS_PER_VECTOR as u16 {
                     let slot = vector_slot(number, part).expect("a vector slot");
-                    registers.push((slot, hash(seed, 1000 + u64::from(slot))));
+                    registers.push((slot, float_bits(seed, 1000 + u64::from(slot))));
                 }
             }
             for mask in 0..8 {
                 registers.push((K0 + mask, hash(seed, 2000 + u64::from(mask))));
             }
+            let ir = lifted(Isa::X86_64, [bytes.as_slice(), &[0xc3]].concat());
+            let Some(ir) = ir.filter(|ir| unsupported(ir).is_none()) else {
+                continue;
+            };
             cases.push(Case {
                 code: bytes,
                 instruction,
                 registers,
+                ir,
             });
         }
     }
@@ -373,7 +217,7 @@ fn word(index: u16) -> usize {
     if index >= K0 {
         return 17 + 32 * SLOTS_PER_VECTOR + usize::from(index - K0);
     }
-    let (number, part) = vlk_arch::arch::x86::vector_part(index).expect("a vector slot");
+    let (number, part) = vector_part(index).expect("a vector slot");
     17 + usize::from(number) * SLOTS_PER_VECTOR + usize::from(part)
 }
 
@@ -433,10 +277,19 @@ fn run(runner: PathBuf, cases: &[Case]) -> Vec<(Vec<u64>, u8)> {
         .collect()
 }
 
+/// Whether the two singles of each value are the same, any two NaNs alike.
+fn singles(a: u64, b: u64) -> bool {
+    [0, 32].into_iter().all(|shift| {
+        let [a, b] = [a, b].map(|value| (value >> shift) as u32);
+        a == b || f32::from_bits(a).is_nan() && f32::from_bits(b).is_nan()
+    })
+}
+
 #[test]
 fn avx512_instructions_match_the_processor() {
     if !has(CpuidFeature::AVX512F) {
-        eprintln!("SKIP: this processor has no AVX-512; the comparison did not run");
+        // No tool that CI could install, so not `skip_test`.
+        eprintln!("SKIP the comparison of AVX-512 instructions: this processor has none");
         return;
     }
     let Some(runner) = runner() else {
@@ -444,17 +297,7 @@ fn avx512_instructions_match_the_processor() {
         return;
     };
     let mut findings = Findings::default();
-    let mut prepared = Vec::new();
-    for case in cases(&has) {
-        let Some(ir) = lifted(Isa::X86_64, [case.code.as_slice(), &[0xc3]].concat()) else {
-            continue;
-        };
-        if let Some(name) = unsupported(&ir) {
-            *findings.unsupported.entry(name).or_default() += 1;
-            continue;
-        }
-        prepared.push(case);
-    }
+    let prepared = cases(&has);
     let outcomes = run(runner, &prepared);
     for (case, (after, signal)) in prepared.iter().zip(outcomes) {
         if signal != 0 {
@@ -462,17 +305,18 @@ fn avx512_instructions_match_the_processor() {
             continue;
         }
         findings.tried += 1;
-        let ir = lifted(Isa::X86_64, [case.code.as_slice(), &[0xc3]].concat()).expect("lifted");
         if let Some(differ) = register_differences(
-            &ir,
+            &case.ir,
             &case.registers,
             |index| after[word(index)],
             |index| vlk_ir::ir::reg_name(Isa::X86_64, index, 64),
-            |_, a, b| a == b,
+            |index, a, b| {
+                a == b || vector_part(index).is_some() && (same_float_bits(a, b) || singles(a, b))
+            },
         ) {
             let kind = format!("{:?}", case.instruction.code());
             Findings::note(&mut findings.registers, kind, || {
-                format!("{}\n{}\n  {differ}", case.instruction, ir.render())
+                format!("{}\n{}\n  {differ}", case.instruction, case.ir.render())
             });
         }
     }
@@ -480,39 +324,19 @@ fn avx512_instructions_match_the_processor() {
     assert!(findings.tried > 1000, "only {} cases ran", findings.tried);
 }
 
-/// Every form the comparison builds lifts, on any machine: the comparison
+/// Every form the comparison builds runs as lifted code, on any machine: the comparison
 /// itself needs a processor with AVX-512.
 #[test]
 fn compared_avx512_forms_lift() {
-    let cases = cases(&|feature| {
-        matches!(
-            feature,
-            CpuidFeature::AVX
-                | CpuidFeature::AVX2
-                | CpuidFeature::AVX512F
-                | CpuidFeature::AVX512BW
-                | CpuidFeature::AVX512DQ
-                | CpuidFeature::AVX512VL
-                | CpuidFeature::AVX512_VBMI
-                | CpuidFeature::AVX512_BITALG
-                | CpuidFeature::AVX512_VPOPCNTDQ
-                | CpuidFeature::GFNI
-        )
-    });
-    let mut left = std::collections::BTreeMap::<String, usize>::new();
+    let cases = cases(&|feature| feature != CpuidFeature::KNC);
+    let mut forms = std::collections::BTreeSet::new();
     for case in &cases {
-        let ir = lifted(Isa::X86_64, [case.code.as_slice(), &[0xc3]].concat()).expect("lifted");
         let setup = super::setup(&case.registers);
-        if unsupported(&ir).is_some() {
-            *left
-                .entry(format!("{:?}", case.instruction.code()))
-                .or_default() += 1;
-        } else {
-            vlk_eval::eval::registers_after(&ir, &setup).expect("the lifted code runs");
-        }
+        vlk_eval::eval::registers_after(&case.ir, &setup)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.instruction));
+        forms.insert(format!("{:?}", case.instruction.code()));
     }
-    eprintln!("{} cases, unsupported: {left:?}", cases.len());
-    assert!(cases.len() > 2000, "{}", cases.len());
+    assert!(forms.len() > 1000, "{} forms: {forms:?}", forms.len());
 }
 
 fn run_lifted(

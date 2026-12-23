@@ -6,9 +6,10 @@ use rustc_hash::FxHashMap;
 use std::collections::{BTreeMap, BTreeSet};
 
 use vlk_ir::ir::semantics::{fold, holds, mask, operand_width, scalar, sign_extend};
+use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Operation, RegRef, Stmt, StmtKind};
 
-use super::{Application, Candidate, NARROW_STACK};
+use super::{Application, Candidate, entry};
 use crate::modeled;
 
 const RUNS: u64 = 16;
@@ -374,7 +375,7 @@ impl<'a> Watch<'a> {
                     sides
                         .each_ref()
                         .map(|side| side.iter().map(place).collect()),
-                    vlk_ir::ir::visit::reads_memory(old) || vlk_ir::ir::visit::reads_memory(new),
+                    reads_memory(old) || reads_memory(new),
                 )
             })
             .collect();
@@ -717,16 +718,11 @@ fn meets_facts(application: &Application, block: usize, old: &State, new: &State
     {
         return false;
     }
-    entered.into_iter().flatten().all(|entered| {
-        application
-            .narrow_stack
-            .is_none_or(|_| (NARROW_STACK.0..=NARROW_STACK.1).contains(&entered))
-            && application
-                .entry_alignment
-                .is_none_or(|(register, alignment)| {
-                    register != *sp || entered & (alignment.modulus - 1) == alignment.residue
-                })
-    })
+    let facts = entry::stack_facts(application, *sp);
+    entered
+        .into_iter()
+        .flatten()
+        .all(|entered| facts.iter().all(|fact| fact.holds(|_| entered)))
 }
 
 /// The distances apart that the pointers of the starts in `overlapping` are.
@@ -904,8 +900,8 @@ pub(super) fn pointers(application: &Application) -> Vec<u16> {
     pointers.into_iter().take(POINTERS).collect()
 }
 
-/// The state both sides start the function in, with the facts that
-/// `run::start` and `run::starting` state of it.
+/// A state both sides may start the function in; none where the choice of one register
+/// breaks what holds of another.
 fn starting(application: &Application, seed: u64) -> Option<State> {
     let mut state = State {
         pointer_bits: application.pointer_bits(),
@@ -916,44 +912,31 @@ fn starting(application: &Application, seed: u64) -> Option<State> {
         constants: std::rc::Rc::new(application.constant_reads.clone()),
         big_endian: application.big_endian,
     };
-    for &register in &application.narrow_registers {
-        let value = state.register(register) & 0xffff_ffff;
-        state.registers.insert(register, value);
-    }
-    for (&register, extension) in &application.entry_extensions {
-        let value = extension.apply(state.register(register));
-        state.registers.insert(register, value);
-    }
-    for (&parameter, &(low, high)) in &application.entry_pairs {
-        let joined = (state.register(high) << 32) | (state.register(low) & 0xffff_ffff);
-        state.registers.insert(parameter, joined);
-    }
-    for (&parameter, &(register, shift)) in &application.entry_halves {
-        let half = (state.register(register) >> shift) & 0xffff_ffff;
-        state.registers.insert(parameter, half);
-    }
     // The frame lies apart from the small values other registers and memory
     // may start with, which address nothing in it.
     let sp = application.stack_entries.0;
-    let mut stack = chosen(&[seed, 1, u64::from(sp)]);
-    if let Some(narrow) = application.narrow_stack {
-        if narrow != sp {
-            return None;
-        }
-        stack = NARROW_STACK.0 + stack % (NARROW_STACK.1 - NARROW_STACK.0);
+    state
+        .registers
+        .insert(sp, chosen(&[seed, 1, u64::from(sp)]));
+    let registers = application
+        .narrow_registers
+        .iter()
+        .chain(application.entry_extensions.keys())
+        .chain(application.entry_pairs.keys())
+        .chain(application.entry_halves.keys())
+        .chain(&application.narrow_stack)
+        .chain(application.entry_alignment.as_ref().map(|(sp, _)| sp))
+        .copied()
+        .collect();
+    let facts = entry::facts(application, &registers);
+    for fact in &facts {
+        let (register, value) = fact.settle(|register| state.register(register));
+        state.registers.insert(register, value);
     }
-    if let Some((register, alignment)) = application.entry_alignment {
-        if register != sp {
-            return None;
-        }
-        stack = (stack & !(alignment.modulus - 1)) | alignment.residue;
-        if application.narrow_stack.is_some() && !(NARROW_STACK.0..=NARROW_STACK.1).contains(&stack)
-        {
-            return None;
-        }
-    }
-    state.registers.insert(sp, stack);
-    Some(state)
+    facts
+        .iter()
+        .all(|fact| fact.holds(|register| state.register(register)))
+        .then_some(state)
 }
 
 /// What a side's calls do with memory: the original's keep it and record

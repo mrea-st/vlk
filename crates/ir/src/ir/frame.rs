@@ -515,7 +515,17 @@ impl State {
                         .map(|(_, register)| register),
                 )
                 .any(|register| register != self.rules.sp && self.register(register).may_point());
-        self.escaped |= handed || self.stored || matches!(&stmt.kind, StmtKind::Unsupported { .. });
+        // Code outside the function sees the frame from when any address in it has left:
+        // from there it reaches every slot, and what addresses those hold. An address that
+        // only slots hold has not, unless the call may read what lies on the stack.
+        let read = match &stmt.kind {
+            StmtKind::Call(Call {
+                args, convention, ..
+            }) => self.stored && (args.is_none() || convention.go_assembly()),
+            StmtKind::Unsupported { .. } => true,
+            _ => false,
+        };
+        self.escaped |= handed || read;
         if self.escaped {
             self.stored = true;
             self.slots.clear();

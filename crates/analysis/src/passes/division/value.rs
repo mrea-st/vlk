@@ -60,6 +60,10 @@ impl Graph {
         self.nodes[id]
     }
 
+    pub fn find(&self, node: Node) -> Option<Id> {
+        self.ids.get(&node).copied()
+    }
+
     pub fn bits(&self, id: Id) -> u32 {
         self.facts[id].bits
     }
@@ -95,7 +99,7 @@ impl Graph {
         self.leaves += 1;
         self.intern(Node::Leaf {
             name: self.leaves,
-            bits,
+            bits: bits.min(64),
         })
     }
 
@@ -137,6 +141,7 @@ impl Graph {
     }
 
     pub fn bin(&mut self, op: BinOp, width: u32, a: Id, b: Id) -> Id {
+        let width = width.min(64);
         if let (Some(a), Some(b)) = (self.known(a), self.known(b))
             && let Some(value) = scalar(op, a, b, width)
         {
@@ -176,6 +181,7 @@ impl Graph {
     }
 
     pub fn select(&mut self, cond: Cond, width: u32, compared: [Id; 2], chosen: [Id; 2]) -> Id {
+        let width = width.min(64);
         let compared = compared.map(|id| self.low(id, width));
         self.intern(Node::Select {
             cond,
@@ -221,6 +227,8 @@ impl Graph {
                 ),
                 _ => (false, false),
             },
+            // Every write of a 32-bit register cuts to 32 bits; another width is a mask.
+            Node::Low(_, width) => (width != 32, false),
             Node::Select { .. } => (false, true),
             _ => (false, false),
         };

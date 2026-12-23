@@ -4,6 +4,7 @@
 use super::operation::{extended_parameter, float_operand, whole_load, widened};
 use super::{Ctx, integral, print};
 use crate::render::int::{ALL, Int, Printed};
+use crate::render::stmt::Assignment;
 use std::borrow::Cow;
 use vlk_ir::ir::semantics::apply;
 use vlk_ir::ir::{BinOp, Expr, ExtendedArithmetic, ExtendedOp, Operation};
@@ -221,7 +222,7 @@ fn arithmetic(op: ExtendedArithmetic, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
 }
 
 /// The assignment of `value`, a `long double`, to the variable `low` names.
-pub(in crate::render) fn assignment(low: u16, value: &Expr, ctx: &Ctx<'_>) -> String {
+pub(in crate::render) fn assignment(low: u16, value: &Expr, ctx: &Ctx<'_>) -> Assignment {
     let target = ctx.register(ctx.extended_values[&low], 64);
     let Expr::Apply { args, .. } = value else {
         unreachable!("a pair joined into one value");
@@ -251,14 +252,18 @@ pub(in crate::render) fn assignment(low: u16, value: &Expr, ctx: &Ctx<'_>) -> St
             Some((precision, value)) => float_operand(&value, precision, ctx, 1, false),
             None => any(&from[2], &from[3], ctx).text,
         };
-        return format!("{target} {sign}= {by};");
+        return Assignment {
+            target,
+            operator: Some(sign),
+            value: Printed::opaque(by, 0),
+        };
     }
     // The conversion to the variable's type is the assignment's.
     let text = match narrowed(args) {
         Some((precision, value)) => float_operand(&value, precision, ctx, 1, false),
         None => any(&args[0], &args[1], ctx).text,
     };
-    format!("{target} = {text};")
+    Assignment::plain(target, Printed::opaque(text, 0))
 }
 
 /// One operation on singles, rounded to a single: rounding to 64 bits before,

@@ -365,12 +365,12 @@ fn entry_state(program: &Program, function: &vlk_loader::loader::Function) -> St
         .registers
         .insert(vlk_arch::arch::stack_pointer(image.isa), Value::Frame(0));
     if let Some(types) = vlk_loader::loader::dwarf::function_types(image, function.addr) {
-        for (address, ty, size) in types.globals {
-            if size == 8 && super::wide(&ty) {
-                entry.objects.insert(Address::Absolute(address), 0);
+        for (address, ty, size) in &vlk_loader::loader::dwarf::unit_types(image, &types).globals {
+            if *size == 8 && super::wide(ty) {
+                entry.objects.insert(Address::Absolute(*address), 0);
             }
         }
-        for local in types.locals {
+        for local in &types.locals {
             if local.size == 8 && super::wide(&local.ty) {
                 entry.objects.insert(Address::Frame(local.slot), 0);
             }

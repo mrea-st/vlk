@@ -489,6 +489,9 @@ pub(super) fn apply(
             continue;
         };
         for (offset, relocation) in section.relocations() {
+            if asks_nothing(file.architecture(), &relocation) {
+                continue;
+            }
             let pc = base.wrapping_add(offset);
             let mut put = |address: u64| {
                 if !bases.is_empty()
@@ -680,7 +683,6 @@ pub(super) fn apply(
             };
             if !applied
                 && bases.contains_key(&section.index())
-                && !asks_nothing(file.architecture(), &relocation)
                 && !branch(&section, offset, &relocation)
             {
                 unresolved.insert(pc, described(file, &relocation));

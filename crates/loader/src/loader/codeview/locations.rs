@@ -22,6 +22,15 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// The frame of a function without unwind information, from the size its debug
+    /// information gives.
+    pub(super) fn of_size(size: u32) -> Self {
+        Self {
+            sp: -i64::from(size),
+            ..Self::default()
+        }
+    }
+
     /// `record` starts with an `UNWIND_INFO`.
     pub(super) fn read(record: &[u8]) -> Option<Self> {
         let &[header, prologue, count, register, ref codes @ ..] = record else {
@@ -119,8 +128,7 @@ impl Frame {
 }
 
 /// The frame of each function an entry of the exception table starts at, none for one
-/// whose record cannot be read. A function without an entry leaves the stack pointer
-/// and the registers it has to keep as they are.
+/// whose record cannot be read.
 pub(super) fn frames(
     file: &object::File<'_>,
     bases: &FxHashMap<SectionIndex, u64>,

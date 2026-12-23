@@ -20,19 +20,6 @@ fn computes_with(expr: &Expr, held: &BTreeSet<u16>) -> bool {
     }
 }
 
-/// The blocks a statement may branch to.
-fn targets(stmt: &Stmt) -> Vec<u64> {
-    match &stmt.kind {
-        StmtKind::Br { target, .. } | StmtKind::Brif { target, .. } => vec![*target],
-        StmtKind::Switch { cases, default, .. } => cases
-            .iter()
-            .map(|(_, target)| *target)
-            .chain(*default)
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// The landing pads a call at `at` in the block from `start` to `end` may unwind to: those
 /// whose code ranges hold the call's address, or, where that is not known, meet the block.
 pub(super) fn unwinds(
@@ -53,10 +40,11 @@ pub(super) fn unwinds(
 }
 
 /// Whether control never goes on past the statement.
-fn ends(stmt: &Stmt) -> bool {
+pub(super) fn ends(stmt: &Stmt) -> bool {
     matches!(
         &stmt.kind,
         StmtKind::Br { .. }
+            | StmtKind::BrIndirect { .. }
             | StmtKind::Switch { .. }
             | StmtKind::Ret { .. }
             | StmtKind::Trap
@@ -165,7 +153,7 @@ pub fn frame_private(blocks: &[Block], landing_pads: &[(u64, Vec<(u64, u64)>)], 
             if escapes {
                 return false;
             }
-            for target in targets(stmt) {
+            for &target in stmt.targets() {
                 let Some(&target) = index.get(&target) else {
                     return false;
                 };
@@ -252,7 +240,7 @@ fn entered_from(blocks: &[Block]) -> Option<Vec<Vec<usize>>> {
             ) {
                 return None;
             }
-            for target in targets(stmt) {
+            for &target in stmt.targets() {
                 if let Some(&target) = index.get(&target) {
                     from[target].push(current);
                 }

@@ -49,6 +49,17 @@ pub fn candidates(ir: &FunctionIr) -> Vec<&DebugLocal> {
         .collect()
 }
 
+/// Where each debug local the frame can hold starts and ends.
+pub(super) fn ranges(ir: &FunctionIr) -> Vec<(i64, i64)> {
+    candidates(ir)
+        .into_iter()
+        .filter_map(|var| {
+            let size = i64::try_from(var.size).ok()?;
+            Some((var.slot, var.slot.checked_add(size)?))
+        })
+        .collect()
+}
+
 /// Widens an accessed slot to the aggregate a debug local declares there.
 pub(super) fn extend(ir: &FunctionIr, slots: &mut FxHashMap<i64, Object>) {
     for var in candidates(ir) {

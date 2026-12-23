@@ -158,6 +158,17 @@ impl Values {
         values
     }
 
+    /// The expression that computes `node`, or that extends it by its sign, as a signed load
+    /// does what it reads: the value of the expression, its place and itself.
+    fn computed(&self, node: Id) -> Option<(Id, &Place, &Expr)> {
+        let extended = || self.graph.find(Node::Signed(node, self.graph.bits(node)));
+        let find = |id: Id| {
+            let (place, expr) = self.computed.get(&id)?;
+            Some((id, place, expr))
+        };
+        find(node).or_else(|| find(extended()?))
+    }
+
     fn define(&mut self, value: u16, node: Id, definition: Definition) {
         self.of.insert(value, node);
         self.defined.insert(value, definition);
@@ -251,6 +262,8 @@ enum Kept {
     Value(u16, u8),
     /// What an expression computes.
     Node(Id),
+    /// The low part that an expression extends by its sign.
+    Extended(Id),
 }
 
 /// What changes in a function.
@@ -305,9 +318,8 @@ impl<'a> Rewrite<'a> {
         for (place, _, division) in &divisions {
             let alone = self
                 .values
-                .computed
-                .get(&division.dividend)
-                .is_some_and(|(computed, _)| computed == place);
+                .computed(division.dividend)
+                .is_some_and(|(_, computed, _)| computed == place);
             *shared.entry(division.dividend).or_default() |= !alone;
         }
         let mut edits = Edits::default();
@@ -315,7 +327,7 @@ impl<'a> Rewrite<'a> {
         let mut kept: FxHashMap<Kept, u16> = FxHashMap::default();
         for (place, part, division) in divisions {
             let shared = shared[&division.dividend];
-            let Some(dividend) = self.dividend(division.dividend, place, shared) else {
+            let Some(dividend) = self.dividend(&division, place, shared) else {
                 continue;
             };
             let width = recognize::whole(division.bits) as u8;
@@ -410,7 +422,8 @@ impl<'a> Rewrite<'a> {
         false
     }
 
-    fn dividend(&self, node: Id, place: Place, shared: bool) -> Option<Dividend> {
+    fn dividend(&self, division: &Division, place: Place, shared: bool) -> Option<Dividend> {
+        let node = division.dividend;
         let names = self.values.names.get(&node).map_or(&[][..], Vec::as_slice);
         if let Some((value, _)) = names
             .iter()
@@ -421,11 +434,16 @@ impl<'a> Rewrite<'a> {
         if let Some((value, width)) = names.first() {
             return Some(Dividend::Kept(Kept::Value(*value, *width)));
         }
-        let (_, expr) = self.values.computed.get(&node)?;
-        Some(if shared {
+        let (computed, _, expr) = self.values.computed(node)?;
+        Some(if shared && computed == node {
             Dividend::Kept(Kept::Node(node))
-        } else {
+        } else if shared {
+            Dividend::Kept(Kept::Extended(computed))
+        } else if computed == node || division.signed {
             Dividend::Computed(expr.clone())
+        } else {
+            let low = Expr::Const(mask(division.bits));
+            Dividend::Computed(Expr::bin(BinOp::And, expr.clone(), low))
         })
     }
 
@@ -465,11 +483,17 @@ impl<'a> Rewrite<'a> {
                 };
                 (place, Expr::reg(self.ssa.register_of(value), width))
             }
-            Kept::Node(node) => {
+            Kept::Node(node) | Kept::Extended(node) => {
                 let (place, expr) = self.values.computed[&node].clone();
-                edits
-                    .held
-                    .insert((place, node), Expr::reg(temporary, width));
+                let held = Expr::reg(temporary, width);
+                let held = match what {
+                    Kept::Extended(_) => Expr::SignExtend {
+                        value: Box::new(held),
+                        width: width / 8,
+                    },
+                    _ => held,
+                };
+                edits.held.insert((place, node), held);
                 (place, expr)
             }
         };

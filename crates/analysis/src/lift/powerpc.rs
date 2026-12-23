@@ -1534,6 +1534,7 @@ impl<'a> Lifter<'a> {
             | Op::MoveToFloatStatus
             | Op::MoveToFloatStatusBit { .. }
             | Op::MoveToFloatStatusImmediate
+            | Op::VectorScalarWord { .. }
             | Op::VectorScalarCopySign => self.float_op(instruction, pc),
             Op::FloatLoadWord { .. }
             | Op::PopCount { .. }
@@ -1541,7 +1542,6 @@ impl<'a> Lifter<'a> {
             | Op::VectorStore(_)
             | Op::MoveFromVector { .. }
             | Op::MoveToVector { .. }
-            | Op::VectorScalarWord { .. }
             | Op::VectorFloat(_)
             | Op::VectorFloatCompare { .. }
             | Op::VectorFromInteger { .. }

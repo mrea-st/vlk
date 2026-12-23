@@ -1,5 +1,6 @@
 use super::render_nodes;
-use crate::render::lines::Body;
+use crate::render::lines::{Body, Code};
+use crate::render::stmt::assignment;
 use crate::render::structure::continues_out;
 use crate::render::{Ctx, Node, condition, expr, render_stmt};
 use vlk_ir::ir::{BinOp, Cond, Expr, Stmt, StmtKind};
@@ -119,20 +120,20 @@ pub(super) fn guarded_for_loop(
     {
         return None;
     }
-    let clause = |stmt: &Stmt| {
-        crate::render::stmt::assignment(stmt, ctx).map(|assignment| assignment.clause())
-    };
-    let init = match clause(init) {
-        Some(init) => init,
-        None if render_stmt(init, ctx).is_empty() => String::new(),
-        None => return None,
-    };
-    let step = clause(step)?;
+    let started = assignment(init, ctx);
+    if started.is_none() && !render_stmt(init, ctx).lines.is_empty() {
+        return None;
+    }
+    let step = assignment(step, ctx)?.clause();
+    let test = condition(*cond, lhs, rhs, ctx);
     let mut output = Body::default();
-    let heading = format!(
-        "for ({init}; {}; {step}) {{",
-        condition(*cond, lhs, rhs, ctx),
-    );
+    let heading = match started {
+        Some(init) => Code::For {
+            init,
+            rest: format!("{test}; {step}) {{"),
+        },
+        None => format!("for (; {test}; {step}) {{").into(),
+    };
     output.line(depth, heading, None);
     render_nodes(rest, depth + 1, &mut output, ctx);
     output.line(depth, "}", None);

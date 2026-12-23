@@ -101,22 +101,18 @@ pub(super) fn callees(input: &Input<'_>) -> String {
         {
             continue;
         }
-        if let Some(header) =
-            super::super::support::declaration_header(callee, symbols.target_format)
-        {
-            declared_callees.insert(callee.clone(), format!("#include <{header}>\n"));
-            continue;
-        }
-        let Some(prototype) = vlk_prototypes::prototypes::of(
+        let format = symbols.target_format;
+        let declaration = match vlk_prototypes::prototypes::of(
             callee,
-            symbols.target_format == Some(vlk_base::target::Format::MachO),
-        ) else {
-            continue;
+            format == Some(vlk_base::target::Format::MachO),
+        ) {
+            Some(prototype) => super::super::support::prototype(callee, prototype, format),
+            None => match super::super::support::declaration_header(callee, format) {
+                Some(header) => format!("#include <{header}>\n"),
+                None => continue,
+            },
         };
-        declared_callees.insert(
-            callee.clone(),
-            super::super::support::prototype(callee, prototype, symbols.target_format),
-        );
+        declared_callees.insert(callee.clone(), declaration);
     }
     if !call_returns_used.contains_key("main")
         && let Some(prototype) = declared_callees.get_mut("main")

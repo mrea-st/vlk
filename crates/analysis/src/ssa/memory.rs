@@ -202,6 +202,8 @@ pub struct Memory {
     reads: FxHashMap<u16, Read>,
     writes: Vec<Write>,
     entry: Vec<Option<Held>>,
+    /// The blocks with the loads that `ssa` has names for.
+    original: Vec<Block>,
 }
 
 /// Where a statement is, and how many of its loads were passed.
@@ -228,6 +230,7 @@ impl Memory {
             reads: FxHashMap::default(),
             writes: Vec::new(),
             entry: Vec::new(),
+            original: Vec::new(),
         };
         // Loads found to give one value may make the addresses of others alike.
         loop {
@@ -244,6 +247,7 @@ impl Memory {
             memory.sums = sums;
             if settled {
                 ssa.origin.resize(memory.values, stack);
+                memory.original = original;
                 return Some(memory);
             }
         }
@@ -438,15 +442,16 @@ impl Memory {
 
     /// Whether memory still holds `value` where the statement at `position` of `block`
     /// starts.
-    pub fn holds(&mut self, value: u16, original: &[Block], block: usize, position: usize) -> bool {
+    pub fn holds(&mut self, value: u16, block: usize, position: usize) -> bool {
         let Some(place) = self.reads.get(&value).map(|read| read.place) else {
             return false;
         };
         let Some(mut held) = self.entry[block].clone() else {
             return false;
         };
-        for (at, stmt) in original[block].stmts[..position].iter().enumerate() {
-            self.step(&mut stmt.clone(), block, at, &mut held);
+        for at in 0..position {
+            let mut stmt = self.original[block].stmts[at].clone();
+            self.step(&mut stmt, block, at, &mut held);
         }
         matches!(held.get(&place), Some(Expr::Reg { index, .. }) if *index == value)
     }

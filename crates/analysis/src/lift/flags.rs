@@ -12,6 +12,15 @@ use vlk_types::types::Precision;
 #[cfg(test)]
 mod smt_tests;
 
+/// The x86 flags as sets, each at its place in the flags register.
+pub(super) const CARRY: u16 = 1;
+pub(super) const PARITY: u16 = 1 << 2;
+pub(super) const ADJUST: u16 = 1 << 4;
+pub(super) const ZERO: u16 = 1 << 6;
+pub(super) const SIGN: u16 = 1 << 7;
+pub(super) const OVERFLOW: u16 = 1 << 11;
+pub(super) const ALL: u16 = CARRY | PARITY | ADJUST | ZERO | SIGN | OVERFLOW;
+
 #[derive(Default)]
 pub(super) struct State {
     pub pending: Option<Flags>,
@@ -63,14 +72,11 @@ pub(super) struct Flags {
     pub source: Source,
     pub lhs: Expr,
     pub rhs: Expr,
-    /// False when the instruction left the carry as it was (x86 `inc`, `dec`).
-    pub carry: bool,
-    /// Whether the x86 parity and adjust flags are clear whatever the
-    /// result, as `popcnt` leaves them.
-    pub low_cleared: bool,
-    /// For a conditional compare, the condition under the earlier flags that
-    /// chose this compare; when it fails the flags are `otherwise`.
+    /// The condition these flags hold under, and the flags where it fails: those a
+    /// conditional compare names, or the earlier ones where an x86 shift counts zero.
     pub chosen: Option<Choice>,
+    /// The x86 flags `source` does not decide though its kind would.
+    pub rest: Option<Rest>,
     /// The width the operation computed at, when wider than its result reads:
     /// a 64-bit `ands` with `0xff` leaves a result whose sign bit is clear.
     pub width: Option<u32>,
@@ -85,7 +91,17 @@ pub(super) struct Choice {
     pub cond: Cond,
     pub lhs: Expr,
     pub rhs: Expr,
-    pub otherwise: u8,
+    pub otherwise: Box<Flags>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Rest {
+    unknown: u16,
+    /// The unknown ones the manual leaves undefined.
+    undefined: u16,
+    /// Those `from` decides.
+    kept: u16,
+    from: Option<Box<Flags>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,12 +177,10 @@ impl Flags {
     /// count of ones in the result's low byte, and after a floating-point
     /// comparison by a NaN.
     pub fn parity(&self, even: bool) -> Test {
-        let set = match self.source {
-            _ if self.chosen.is_some() => Test::Unknown,
+        let set = self.one(PARITY, &|flags| flags.parity(true), &|| match self.source {
             Source::FloatCompare(precision) => {
                 holds(Operation::FloatUnordered(precision), &self.lhs, &self.rhs)
             }
-            _ if self.low_cleared => Test::Never,
             Source::Stored { .. } => bit_set(&self.lhs, 2),
             Source::Difference | Source::Sum | Source::Logic | Source::Shift => {
                 let low = Expr::bin(BinOp::And, self.value(), Expr::constant(0xff));
@@ -183,23 +197,64 @@ impl Flags {
                 bit_set(&Expr::bin(BinOp::Shr, Expr::constant(0x9669), folded), 0)
             }
             _ => Test::Unknown,
-        };
+        });
         if even { set } else { not(set) }
     }
 
     /// Whether the x86 adjust flag is set: by a carry or borrow out of the
     /// result's low four bits.
     pub fn adjust(&self) -> Test {
-        match self.source {
-            _ if self.chosen.is_some() => Test::Unknown,
+        self.one(ADJUST, &Flags::adjust, &|| match self.source {
             Source::FloatCompare(_) => Test::Never,
-            _ if self.low_cleared => Test::Never,
             Source::Stored { .. } => bit_set(&self.lhs, 4),
             Source::Difference | Source::Sum => {
                 let operands = Expr::bin(BinOp::Xor, self.lhs.clone(), self.rhs.clone());
                 bit_set(&Expr::bin(BinOp::Xor, operands, self.value()), 4)
             }
             _ => Test::Unknown,
+        })
+    }
+
+    /// The test `ask` of the flag `flag`, which `own` answers from the source.
+    fn one(&self, flag: u16, ask: &dyn Fn(&Flags) -> Test, own: &dyn Fn() -> Test) -> Test {
+        let own = match &self.rest {
+            Some(rest) if rest.unknown & flag != 0 => Test::Unknown,
+            Some(Rest {
+                kept,
+                from: Some(from),
+                ..
+            }) if kept & flag != 0 => ask(from),
+            _ => own(),
+        };
+        self.choose(flag, own, ask)
+    }
+
+    /// `own` where these flags hold, and what `ask` finds in the others where they do not.
+    /// Where those leave what the test reads undefined, any answer is right there.
+    fn choose(&self, read: u16, own: Test, ask: &dyn Fn(&Flags) -> Test) -> Test {
+        let Some(choice) = &self.chosen else {
+            return own;
+        };
+        if read & !choice.otherwise.undefined() == 0 {
+            return own;
+        }
+        let when = Test::Compare(choice.cond, choice.lhs.clone(), choice.rhs.clone());
+        match ask(&choice.otherwise) {
+            Test::Always => not(both(when, not(own))),
+            Test::Never => both(when, own),
+            other => {
+                let bit = |test: Test| test.select(Expr::constant(1), Expr::constant(0));
+                let (Some(own), Some(other)) = (bit(own), bit(other)) else {
+                    return Test::Unknown;
+                };
+                // Where the count is zero comes first.
+                let chosen = if choice.cond == Cond::Ne {
+                    not(when).select(other, own)
+                } else {
+                    when.select(own, other)
+                };
+                chosen.map_or(Test::Unknown, |chosen| nonzero(&chosen))
+            }
         }
     }
 
@@ -221,11 +276,145 @@ impl Flags {
         )
     }
 
-    pub fn clearing_low(self) -> Self {
-        Self {
-            low_cleared: true,
-            ..self
+    /// The carry a bit test leaves; it keeps the zero flag.
+    pub fn bit_tested(bit: Expr, earlier: Option<&Flags>) -> Self {
+        Self::carry(bit)
+            .without(ALL & !(CARRY | ZERO))
+            .keeping(ZERO, earlier)
+    }
+
+    /// The carry and overflow of a multiplication, one where the product lost its high part.
+    pub fn product(lost: Expr) -> Self {
+        Self::carry_overflow(lost).without(ALL & !(CARRY | OVERFLOW))
+    }
+
+    pub fn carry_if_known(carry: Option<Expr>) -> Self {
+        match carry {
+            Some(carry) => Self::carry(carry),
+            None => Self::carry(Expr::constant(0)).lacking(CARRY, 0),
         }
+    }
+
+    /// The overflow alone, one or zero.
+    pub fn overflow(bit: Expr) -> Self {
+        Self::stored(Expr::constant(0), Some(bit)).without(ALL & !OVERFLOW)
+    }
+
+    /// These flags but `undefined`, which the manual says the instruction leaves so.
+    pub fn without(self, undefined: u16) -> Self {
+        self.lacking(undefined, undefined)
+    }
+
+    /// These flags but `unknown`, of which the manual leaves `undefined` undefined.
+    pub fn lacking(mut self, unknown: u16, undefined: u16) -> Self {
+        let rest = self.rest.get_or_insert(Rest {
+            unknown: 0,
+            undefined: 0,
+            kept: 0,
+            from: None,
+        });
+        rest.unknown |= unknown;
+        rest.undefined |= undefined;
+        self
+    }
+
+    /// The flags the manual leaves undefined.
+    pub fn undefined(&self) -> u16 {
+        let source = match self.source {
+            Source::Logic | Source::Shift => ADJUST,
+            _ => 0,
+        };
+        let own = self
+            .rest
+            .as_ref()
+            .map_or(source, |rest| source & !rest.kept | rest.undefined);
+        self.chosen
+            .as_ref()
+            .map_or(own, |choice| own & choice.otherwise.undefined())
+    }
+
+    /// These flags but `kept`, which stay as `earlier` has them: unknown where it does
+    /// not decide them.
+    pub fn keeping(self, kept: u16, earlier: Option<&Flags>) -> Self {
+        let (known, from) = earlier.and_then(|flags| flags.only(kept)).unzip();
+        let known = known.unwrap_or(0);
+        let lost = kept & !known;
+        let undefined = lost & earlier.map_or(0, Flags::undefined);
+        let mut flags = self.lacking(lost, undefined);
+        if let Some(rest) = &mut flags.rest {
+            debug_assert!(
+                rest.from.is_none(),
+                "flags of one instruction are kept once"
+            );
+            rest.kept = known;
+            rest.from = from.map(Box::new);
+        }
+        flags
+    }
+
+    /// These flags unless `count` is zero, where they stay as `earlier` has them.
+    pub fn unless_zero(self, count: Expr, earlier: Option<&Flags>) -> Option<Self> {
+        Some(Self {
+            chosen: Some(Choice {
+                cond: Cond::Ne,
+                lhs: count,
+                rhs: Expr::constant(0),
+                otherwise: Box::new(earlier?.clone()),
+            }),
+            ..self
+        })
+    }
+
+    /// The least of these flags that decides what they decide of `flags`, and which
+    /// those are.
+    fn only(&self, flags: u16) -> Option<(u16, Flags)> {
+        if self.chosen.is_some() {
+            return Some((flags, self.clone()));
+        }
+        let (unknown, undefined, kept) = match &self.rest {
+            Some(rest) => (rest.unknown, rest.undefined, rest.kept),
+            None => (0, 0, 0),
+        };
+        let own = flags & self.source.decides() & !(unknown | kept);
+        let from = self
+            .rest
+            .as_ref()
+            .and_then(|rest| rest.from.as_ref()?.only(flags & rest.kept));
+        if own == 0 {
+            return from;
+        }
+        let (known, from) = from.unzip();
+        let known = known.unwrap_or(0);
+        let rest = Rest {
+            unknown: unknown | kept & !known,
+            undefined,
+            kept: known,
+            from: from.map(Box::new),
+        };
+        let least = Flags {
+            rest: (rest.unknown | rest.kept != 0).then_some(rest),
+            ..self.clone()
+        };
+        Some((own | known, least))
+    }
+
+    /// The same x86 flags as a stored byte and overflow.
+    pub fn settled(&self) -> Self {
+        let isa = Isa::X86_64;
+        let (mut byte, mut unknown) = (Expr::constant(0), 0);
+        for (test, bit) in self.byte_tests(isa) {
+            match test.select(Expr::constant(1 << bit), Expr::constant(0)) {
+                Some(value) => byte = Expr::bin(BinOp::Or, byte, value),
+                None => unknown |= 1 << bit,
+            }
+        }
+        let overflow = self
+            .test(Cond::Vs, isa)
+            .select(Expr::constant(1), Expr::constant(0));
+        if overflow.is_none() {
+            unknown |= OVERFLOW;
+        }
+        Self::stored(byte, overflow).lacking(unknown, self.undefined())
     }
 
     pub fn carry(bit: Expr) -> Self {
@@ -245,9 +434,8 @@ impl Flags {
             source,
             lhs,
             rhs,
-            carry: true,
-            low_cleared: false,
             chosen: None,
+            rest: None,
             width: None,
             kept_overflow: None,
             carry_in: None,
@@ -265,7 +453,7 @@ impl Flags {
                     cond,
                     lhs,
                     rhs,
-                    otherwise,
+                    otherwise: Box::new(Self::fixed(otherwise)),
                 }),
                 ..self
             }),
@@ -278,60 +466,80 @@ impl Flags {
     pub fn carried(&self) -> (Flags, Vec<Expr>) {
         let mut template = self.clone();
         let mut values = Vec::new();
-        for (slot, operand) in vlk_ir::ir::FLAG_CARRIED
+        for (slot, (operand, width)) in vlk_ir::ir::FLAG_CARRIED
             .into_iter()
             .zip(template.operands_mut())
         {
-            let width = match vlk_ir::ir::semantics::width(operand) {
-                0 => 64,
-                bits => bits as u8,
-            };
             values.push(std::mem::replace(operand, Expr::reg(slot, width)));
         }
         (template, values)
     }
 
-    /// Every expression the flags read, in the order of `FLAG_OPERANDS`.
-    pub fn operands_mut(&mut self) -> Vec<&mut Expr> {
-        let mut operands = vec![&mut self.lhs, &mut self.rhs];
+    /// Every expression the flags read, with its width: a constant has that of the
+    /// operation, or else of what it is compared with.
+    pub fn operands_mut(&mut self) -> Vec<(&mut Expr, u8)> {
+        fn pair<'a>(
+            lhs: &'a mut Expr,
+            rhs: &'a mut Expr,
+            operation: Option<u32>,
+        ) -> [(&'a mut Expr, u8); 2] {
+            let both = operation.unwrap_or_else(|| operand_width(lhs, rhs));
+            [lhs, rhs].map(|operand| {
+                let width = match vlk_ir::ir::semantics::width(operand) {
+                    0 => both,
+                    width => width,
+                };
+                (operand, width as u8)
+            })
+        }
+        let mut operands = Vec::new();
+        if !matches!(self.source, Source::Fixed(_)) {
+            operands.extend(pair(&mut self.lhs, &mut self.rhs, self.width));
+        }
         if let Some(choice) = &mut self.chosen {
-            operands.push(&mut choice.lhs);
-            operands.push(&mut choice.rhs);
+            operands.extend(pair(&mut choice.lhs, &mut choice.rhs, None));
+            operands.extend(choice.otherwise.operands_mut());
         }
-        operands.extend(&mut self.kept_overflow);
-        operands.extend(&mut self.carry_in);
-        debug_assert!(operands.len() <= vlk_ir::ir::FLAG_CARRIED.len());
+        // A flag is zero or one.
+        let kept = self.kept_overflow.iter_mut().chain(&mut self.carry_in);
+        operands.extend(kept.map(|flag| (flag, 64)));
+        if let Some(from) = self.rest.as_mut().and_then(|rest| rest.from.as_mut()) {
+            operands.extend(from.operands_mut());
+        }
         operands
-    }
-
-    pub fn keeping_carry(self) -> Self {
-        Self {
-            carry: false,
-            ..self
-        }
     }
 
     /// `cond` under these flags. Conditions are named as after a compare,
     /// so on x86, whose carry is a borrow, `Cs` is "above or equal".
     pub fn test(&self, cond: Cond, isa: Isa) -> Test {
-        let own = self.own_test(cond, isa);
-        let Some(choice) = &self.chosen else {
-            return own;
+        let read = flags_read(cond);
+        if let Some(choice) = &self.chosen
+            && read.count_ones() > 1
+            && read & choice.otherwise.undefined() != 0
+        {
+            return of_single_flags(cond, &|cond| self.test(cond, isa));
+        }
+        self.choose(read, self.under_rest(cond, isa), &|flags| {
+            flags.test(cond, isa)
+        })
+    }
+
+    /// `cond` under the source's flags and the rest.
+    fn under_rest(&self, cond: Cond, isa: Isa) -> Test {
+        let Some(rest) = &self.rest else {
+            return self.own_test(cond, isa);
         };
-        let when = Test::Compare(choice.cond, choice.lhs.clone(), choice.rhs.clone());
-        if fixed_holds(cond, choice.otherwise) {
-            not(both(when, not(own)))
-        } else {
-            both(when, own)
+        let read = flags_read(cond);
+        match &rest.from {
+            _ if read & (rest.unknown | rest.kept) == 0 => self.own_test(cond, isa),
+            Some(from) if read & !rest.kept == 0 => from.test(cond, isa),
+            _ if read.count_ones() == 1 => Test::Unknown,
+            _ => of_single_flags(cond, &|cond| self.under_rest(cond, isa)),
         }
     }
 
     fn own_test(&self, cond: Cond, isa: Isa) -> Test {
         let (a, b) = (&self.lhs, &self.rhs);
-        let reads_carry = matches!(cond, Cond::Cs | Cond::Cc | Cond::Hi | Cond::Ls);
-        if reads_carry && !self.carry {
-            return Test::Unknown;
-        }
         let bits = operand_width(a, b);
         let compare = |cond, lhs: &Expr, rhs: &Expr| Test::Compare(cond, lhs.clone(), rhs.clone());
         let zero = Expr::constant(0);
@@ -452,6 +660,52 @@ impl Flags {
     }
 }
 
+impl Source {
+    /// The x86 flags this decides.
+    fn decides(self) -> u16 {
+        match self {
+            Source::Difference | Source::Sum | Source::FloatCompare(_) => ALL,
+            Source::Stored { overflow: true } => ALL,
+            Source::Stored { overflow: false } => ALL & !OVERFLOW,
+            Source::Logic => ALL & !ADJUST,
+            Source::Shift => CARRY | PARITY | ZERO | SIGN,
+            Source::Result => ZERO | SIGN,
+            Source::Zero => ZERO,
+            Source::Carry => CARRY,
+            Source::CarryOverflow => CARRY | OVERFLOW,
+            Source::SubtractWithCarry | Source::Fixed(_) => 0,
+        }
+    }
+}
+
+/// `cond`, which reads several flags, from the test `flag` of each.
+fn of_single_flags(cond: Cond, flag: &dyn Fn(Cond) -> Test) -> Test {
+    let above = || both(not(flag(Cond::Cc)), not(flag(Cond::Eq)));
+    let not_less = || same(flag(Cond::Mi), flag(Cond::Vs));
+    let greater = || both(not(flag(Cond::Eq)), not_less());
+    match cond {
+        Cond::Hi => above(),
+        Cond::Ls => not(above()),
+        Cond::Ge => not_less(),
+        Cond::Lt => not(not_less()),
+        Cond::Gt => greater(),
+        _ => not(greater()),
+    }
+}
+
+/// The x86 flags `cond` reads.
+fn flags_read(cond: Cond) -> u16 {
+    match cond {
+        Cond::Eq | Cond::Ne => ZERO,
+        Cond::Cs | Cond::Cc => CARRY,
+        Cond::Mi | Cond::Pl => SIGN,
+        Cond::Vs | Cond::Vc => OVERFLOW,
+        Cond::Hi | Cond::Ls => CARRY | ZERO,
+        Cond::Ge | Cond::Lt => SIGN | OVERFLOW,
+        Cond::Gt | Cond::Le => ZERO | SIGN | OVERFLOW,
+    }
+}
+
 /// Whether a subtraction leaves a borrow in the carry flag, as on x86, so
 /// that the conditions, named as after a compare, read it inverted; Arm
 /// sets it on no borrow.
@@ -464,11 +718,15 @@ fn bit_set(value: &Expr, bit: u64) -> Test {
         0 => value.clone(),
         _ => Expr::bin(BinOp::Shr, value.clone(), Expr::constant(bit)),
     };
-    Test::Compare(
-        Cond::Ne,
-        Expr::bin(BinOp::And, shifted, Expr::constant(1)),
-        Expr::constant(0),
-    )
+    nonzero(&Expr::bin(BinOp::And, shifted, Expr::constant(1)))
+}
+
+fn nonzero(value: &Expr) -> Test {
+    match value {
+        Expr::Const(0) => Test::Never,
+        Expr::Const(_) => Test::Always,
+        _ => Test::Compare(Cond::Ne, value.clone(), Expr::constant(0)),
+    }
 }
 
 /// `cond` after `a - b - 1 + carry` at `bits`, for a carry of one or zero.
@@ -601,8 +859,8 @@ fn stored_test(byte: &Expr, overflow: &Expr, known: bool, cond: Cond) -> Test {
         Cond::Hi => above,
         Cond::Ls => not(above),
         _ if !known => Test::Unknown,
-        Cond::Vs => Test::Compare(Cond::Ne, overflow.clone(), zero()),
-        Cond::Vc => Test::Compare(Cond::Eq, overflow.clone(), zero()),
+        Cond::Vs => nonzero(overflow),
+        Cond::Vc => not(nonzero(overflow)),
         Cond::Ge => sign_is_overflow(),
         Cond::Lt => not(sign_is_overflow()),
         Cond::Gt => greater(),
@@ -833,6 +1091,16 @@ fn both(first: Test, second: Test) -> Test {
             };
             Test::Compare(Cond::Ne, outer, Expr::constant(0))
         }
+    }
+}
+
+/// Whether both hold or neither does.
+fn same(first: Test, second: Test) -> Test {
+    match (first, second) {
+        (Test::Unknown, _) | (_, Test::Unknown) => Test::Unknown,
+        (Test::Always, other) | (other, Test::Always) => other,
+        (Test::Never, other) | (other, Test::Never) => not(other),
+        (first, second) => Test::Compare(Cond::Eq, truth(first), truth(second)),
     }
 }
 

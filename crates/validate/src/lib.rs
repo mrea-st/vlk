@@ -388,7 +388,7 @@ fn skip(site: &'static str, application: ApplicationKey, reason: String) {
 
 /// What the whole-function check reads of a function besides its blocks, each side
 /// from its own function.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq, Hash)]
 struct Meaning<'f> {
     isa: vlk_base::target::Isa,
     big_endian: bool,
@@ -442,15 +442,21 @@ impl<'f> Meaning<'f> {
 
 fn fingerprint(before: &FunctionIr, after: &FunctionIr) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
-    format!(
-        "{:?}{:?}{:?}{:?}",
-        before.blocks,
-        after.blocks,
-        Meaning::of(before),
-        Meaning::of(after)
-    )
-    .hash(&mut hasher);
+    for ir in [before, after] {
+        for block in &ir.blocks {
+            (block.start, &block.stmts).hash(&mut hasher);
+        }
+        Meaning::of(ir).hash(&mut hasher);
+    }
     hasher.finish()
+}
+
+fn same_blocks(before: &[vlk_ir::ir::Block], after: &[vlk_ir::ir::Block]) -> bool {
+    before.len() == after.len()
+        && before
+            .iter()
+            .zip(after)
+            .all(|(before, after)| before.start == after.start && before.stmts == after.stmts)
 }
 
 /// `ir` with each `va_start` and `va_arg` in the statements it stands for,
@@ -483,8 +489,7 @@ fn changed(before: &FunctionIr, after: &FunctionIr) -> bool {
 }
 
 fn differ(before: &FunctionIr, after: &FunctionIr) -> bool {
-    format!("{:?}", before.blocks) != format!("{:?}", after.blocks)
-        || Meaning::of(before) != Meaning::of(after)
+    !same_blocks(&before.blocks, &after.blocks) || Meaning::of(before) != Meaning::of(after)
 }
 
 /// Why the rewrites of the passes that make a function ready to print are not checked,
@@ -541,13 +546,7 @@ fn applied(
     let before = plain(&before).unwrap_or(before);
     let expanded = plain(ir);
     let ir = expanded.as_ref().unwrap_or(ir);
-    // Only a pass that replaces loads by the bytes they read needs them;
-    // other checks stay as fast without.
-    let reads = if matches!(site, "analysis::fold_constant_data" | "lift::fold_literals") {
-        constant_reads(before.blocks.iter().chain(&ir.blocks))
-    } else {
-        BTreeMap::new()
-    };
+    let reads = constant_reads(before.blocks.iter().chain(&ir.blocks));
     constants::with(&reads, || {
         let application = ApplicationKey {
             function: before.addr,
@@ -560,7 +559,7 @@ fn applied(
             ir,
             callees,
             variable_arguments,
-            reads.clone(),
+            &reads,
         );
     });
 }
@@ -848,7 +847,7 @@ fn record(
     ir: &FunctionIr,
     callees: &vlk_analysis::passes::Callees,
     variable_arguments: BTreeSet<u16>,
-    constant_reads: BTreeMap<u64, u8>,
+    constant_reads: &BTreeMap<u64, u8>,
 ) {
     let changed = differ(&before, ir);
     // The checks see what the architecture does where the IR leaves it
@@ -916,12 +915,12 @@ fn record(
                     (original, ir),
                     unmodeled,
                     callees,
-                    &constant_reads,
+                    constant_reads,
                     &boundary,
                 )
             };
             let mut whole = of(original, ir);
-            // A pass that drops callee saves or overwritten stores among other changes is
+            // A pass that drops stores to its frame among other changes is
             // checked as one that drops them and one that makes the others.
             let thinned = unreached
                 .is_empty()
@@ -956,9 +955,7 @@ fn record(
         skip(site, application, reason.to_owned());
         return;
     }
-    if meaning.returned != after_meaning.returned
-        || format!("{before:?}") == format!("{:?}", ir.blocks)
-    {
+    if meaning.returned != after_meaning.returned || same_blocks(before, &ir.blocks) {
         skip(
             site,
             application,
@@ -984,7 +981,7 @@ fn record(
         {
             // Statements dropped, added, moved or changed in kind: a
             // statement-by-statement comparison does not apply.
-            if format!("{:?}", original.stmts) != format!("{:?}", block.stmts) {
+            if original.stmts != block.stmts {
                 skip(
                     site,
                     application,
@@ -1091,7 +1088,7 @@ fn guard_divisions(expr: &mut Expr, zero: ZeroDivisor) {
 
 /// What a statement does, with its expressions taken out: two statements of
 /// the same shape differ only in the values they compute.
-fn shape(stmt: &Stmt) -> String {
+fn shape(stmt: &Stmt) -> Stmt {
     let mut shaped = stmt.clone();
     for expr in shaped.operands_mut() {
         *expr = Expr::Const(0);
@@ -1099,7 +1096,7 @@ fn shape(stmt: &Stmt) -> String {
     if let StmtKind::Brif { cond, .. } = &mut shaped.kind {
         *cond = Cond::Eq;
     }
-    format!("{:?}", shaped.with_origin(None))
+    shaped.with_origin(None)
 }
 
 /// The size in bytes up to which the term of an expression is written without naming
@@ -1736,9 +1733,7 @@ impl Block {
         if !enabled() {
             return;
         }
-        let before_text = format!("{before:?}");
-        let after_text = format!("{after:?}");
-        if before_text == after_text {
+        if before == after {
             STATE.lock().expect("validation state").unchanged += 1;
             return;
         }
@@ -1813,8 +1808,8 @@ impl Block {
             state.obligations.push(Obligation {
                 site,
                 tag,
-                before: before_text,
-                after: after_text,
+                before: format!("{before:?}"),
+                after: format!("{after:?}"),
                 query,
                 symbols,
                 application,

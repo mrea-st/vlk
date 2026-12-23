@@ -153,7 +153,7 @@ pub const TARGETS: &[Target] = &[
 /// reason. One that comes right fails its test until its line is removed.
 const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
     (
-        "two words",
+        "two words through a pointer",
         &["x86_64", "aarch64", "mips64", "powerpc64", "riscv64"],
         &["uncalled"],
         "the second result of a function nothing calls is dropped",
@@ -181,12 +181,6 @@ const KNOWN: &[(&str, &[&str], &[&str], &str)] = &[
         &["arm32", "thumb", "riscv32"],
         &["mmany"],
         "the arguments on the stack are not found where integers and doubles mix there",
-    ),
-    (
-        "further",
-        &["powerpc"],
-        &["dmany"],
-        "the callee keeps the address of its list, so whether it takes integers is not known",
     ),
     (
         "further",
@@ -653,10 +647,10 @@ fn arguments(code: &str) -> Vec<String> {
     }
     let code = code.as_str();
     let call = code
-        .split_once("(say(")
-        .or_else(|| code.split_once("= say("))
-        .unwrap_or_else(|| panic!("{code}"))
-        .1;
+        .lines()
+        .filter(|line| line.starts_with(' '))
+        .find_map(|line| Some(line.split_once("say(")?.1))
+        .unwrap_or_else(|| panic!("{code}"));
     let mut depth = 1;
     let end = call
         .find(|character| {
@@ -1233,7 +1227,7 @@ struct two uncalled(struct two (**f)(long long), long long x) {
 struct two { int64_t first, second; };
 static struct two callee(int64_t x) { return (struct two){ x & 1, x * 5 }; }
 ";
-    let scratch = common::scratch("two-words");
+    let scratch = common::scratch("two-words-through-a-pointer");
     let source = scratch.join("two.c");
     std::fs::write(&source, SOURCE).expect("the source is written");
     let targets: Vec<&Target> = TARGETS
@@ -1243,7 +1237,13 @@ static struct two callee(int64_t x) { return (struct two){ x & 1, x * 5 }; }
         })
         .collect();
     let outcomes = common::in_parallel(&targets, |target| {
-        let Some(mut binary) = build(target, "two words", &source, &["-O2"], true) else {
+        let Some(mut binary) = build(
+            target,
+            "two words through a pointer",
+            &source,
+            &["-O2"],
+            true,
+        ) else {
             return Vec::new();
         };
         let mut run = |case: &'static str, names: &[&str], main: &str| {
@@ -1282,7 +1282,7 @@ int main(void) {
         );
         vec![called, uncalled]
     });
-    assert_only_known_fail("two words", outcomes.concat());
+    assert_only_known_fail("two words through a pointer", outcomes.concat());
 }
 
 const CASES: &str = "\
@@ -1497,11 +1497,16 @@ enum Finds {
     Words,
 }
 
+/// Whether `line` of printed code declares `callee`.
+fn declares(line: &str, callee: &str) -> bool {
+    !line.starts_with(' ') && line.ends_with(';') && line.contains(&format!(" {callee}("))
+}
+
 /// The arguments of the first call of `callee` in `code`.
 fn call_of<'a>(code: &'a str, callee: &str) -> &'a str {
     let call = code
         .lines()
-        .filter(|line| !line.ends_with("();"))
+        .filter(|line| !declares(line, callee))
         .find_map(|line| line.split_once(&format!("{callee}(")));
     let Some((_, rest)) = call else {
         return "";
@@ -1650,7 +1655,7 @@ fn calls_pass_every_further_argument() {
                     // The callee's own definition stands for its declaration.
                     let calls: String = code
                         .lines()
-                        .filter(|line| !line.ends_with(&format!("{callee}();")))
+                        .filter(|line| !declares(line, callee))
                         .map(|line| format!("{line}\n"))
                         .collect();
                     check(

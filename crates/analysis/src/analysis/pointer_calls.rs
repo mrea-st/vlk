@@ -1,6 +1,7 @@
 //! The arguments of calls through pointers whose type the debug information
 //! declares, on the targets that pass a 64-bit value as two words.
 
+use crate::lift::pairs32::Declared;
 use std::collections::BTreeSet;
 
 use rustc_hash::FxHashMap;
@@ -10,7 +11,6 @@ use crate::passes::frame_slots::{Stack, Step};
 use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
-use vlk_loader::loader::dwarf::FunctionTypes;
 use vlk_types::types::{CType, CallKind, Convention};
 
 /// What a register or a word of the stack holds.
@@ -70,7 +70,7 @@ struct Site {
 struct Pointers<'a> {
     ir: &'a FunctionIr,
     image: &'a Image,
-    types: &'a FunctionTypes,
+    declared: &'a Declared,
     stack: Stack,
     /// The convention of a type that names none. Not every i386 compiler
     /// records one that is not the default.
@@ -97,14 +97,21 @@ impl Pointers<'_> {
             stack: FxHashMap::default(),
             stored: BTreeSet::new(),
         };
-        let params: Option<Vec<CType>> = (!super::abi::has_aggregate(self.types))
-            .then(|| self.types.params.iter().map(|(_, ty)| ty.clone()).collect())
+        let params: Option<Vec<CType>> = (!super::abi::has_aggregate(&self.declared.types))
+            .then(|| {
+                self.declared
+                    .types
+                    .params
+                    .iter()
+                    .map(|(_, ty)| ty.clone())
+                    .collect()
+            })
             .flatten();
         let places = params.and_then(|params| {
             let places = pairs32::locations(
                 self.ir.isa,
                 self.ir.convention,
-                super::pairs32::named_float_abi(self.ir, self.types.variadic),
+                super::pairs32::named_float_abi(self.ir, self.declared.types.variadic),
                 &params,
                 self.ir.stack_removed,
             )?;
@@ -176,7 +183,7 @@ impl Pointers<'_> {
     fn loaded(&self, address: &Expr, state: &State) -> Option<Held> {
         if let Some(Held::Frame(slot)) = self.eval(address, state) {
             return state.stack.get(&slot).cloned().or_else(|| {
-                let mut locals = self.types.locals.iter().filter(|local| {
+                let mut locals = self.declared.types.locals.iter().filter(|local| {
                     (local.slot..local.slot.saturating_add_unsigned(local.size)).contains(&slot)
                 });
                 let local = locals.next().filter(|_| locals.next().is_none())?;
@@ -184,7 +191,7 @@ impl Pointers<'_> {
             });
         }
         if let Expr::Const(address) = unmasked(address) {
-            let (start, ty, _) = self.types.globals.iter().find(|(start, _, size)| {
+            let (start, ty, _) = self.declared.unit.globals.iter().find(|(start, _, size)| {
                 address
                     .checked_sub(*start)
                     .is_some_and(|offset| offset < *size)
@@ -236,10 +243,11 @@ impl Pointers<'_> {
             CType::Named(name) => {
                 let offset = offset?;
                 let mut members = self
-                    .types
+                    .declared
+                    .unit
                     .members
                     .iter()
-                    .chain(&self.types.embedded_members);
+                    .chain(&self.declared.unit.embedded_members);
                 let declared = name
                     .strip_prefix("struct ")
                     .and_then(|structure| {
@@ -425,9 +433,9 @@ impl Pointers<'_> {
 
 /// Gives each call through a pointer to a declared function its arguments,
 /// its result and the bytes the callee removes from the stack.
-pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<&FunctionTypes>) {
-    let Some(types) =
-        types.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.blocks.is_empty())
+pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, declared: Option<&Declared>) {
+    let Some(declared) =
+        declared.filter(|_| vlk_arch::arch::register_pairs(ir.isa) && !ir.blocks.is_empty())
     else {
         return;
     };
@@ -454,7 +462,7 @@ pub(super) fn place_arguments(ir: &mut FunctionIr, image: &Image, types: Option<
         Pointers {
             ir,
             image,
-            types,
+            declared,
             stack: Stack::of(ir),
             unnamed,
             abi,

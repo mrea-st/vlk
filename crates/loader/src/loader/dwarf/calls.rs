@@ -240,7 +240,6 @@ fn call_function_types(
     }
     let function = source_id(unit, entry.offset()).ok_or(AbiIssue::UnknownLayout)?;
     Ok(FunctionTypes {
-        globals: Vec::new(),
         param_function_results: Vec::new(),
         params,
         ret,
@@ -249,10 +248,6 @@ fn call_function_types(
         variadic,
         locals: Vec::new(),
         registers: Vec::new(),
-        members: Vec::new(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
-        definitions: Vec::new(),
         param_layouts,
         ret_layout,
         abi: Ok(abi),

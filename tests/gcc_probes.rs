@@ -21,6 +21,18 @@ pub struct Target {
     narrow: bool,
 }
 
+impl Target {
+    /// The name under which the compiler is installed here.
+    pub fn compiler(&self) -> Option<&'static str> {
+        self.compilers.iter().copied().find(|compiler| {
+            Command::new(compiler)
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        })
+    }
+}
+
 pub const TARGETS: &[Target] = &[
     Target {
         name: "i686",
@@ -342,21 +354,25 @@ fn optimized_code_of_gcc_does_what_its_source_does() {
         .collect();
     let outcomes = common::in_parallel(&builds, |(target, level)| {
         let object = scratch.join(format!("{}{level}.o", target.name));
-        let built = target.compilers.iter().any(|compiler| {
-            Command::new(compiler)
-                .args(target.flags)
-                // A distribution may turn on a check of the stack that the source does
-                // not have, against a value only the target's own library holds.
-                .args([level, "-g", "-fno-stack-protector", "-c", "-o"])
-                .arg(&object)
-                .arg(&source)
-                .output()
-                .is_ok_and(|output| output.status.success())
-        });
-        if !built {
+        let Some(compiler) = target.compiler() else {
             vlk_base::skip_test(format!("GCC's code for {}: no compiler", target.name));
             return None;
-        }
+        };
+        let built = Command::new(compiler)
+            .args(target.flags)
+            // A distribution may turn on a check of the stack that the source does
+            // not have, against a value only the target's own library holds.
+            .args([level, "-g", "-fno-stack-protector", "-c", "-o"])
+            .arg(&object)
+            .arg(&source)
+            .output()
+            .expect("the compiler runs");
+        assert!(
+            built.status.success(),
+            "{} {level}: {}",
+            target.name,
+            String::from_utf8_lossy(&built.stderr)
+        );
         Some(compare(target, &object))
     });
     let mut unexpected = String::new();

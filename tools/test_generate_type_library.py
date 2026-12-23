@@ -14,7 +14,7 @@ class FunctionPointerFields(unittest.TestCase):
 DEFINE_GUID(IID_TypeTest, 0x81234567, 0xabcd, 0xef01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xff);
 typedef long HRESULT;
 typedef struct Object Object;
-union Position { long long value; };
+typedef union Position { long long value; } POSITION;
 typedef HRESULT (__attribute__((stdcall)) *Query)(Object *, const int *const, void **);
 struct Vtable {
     Query QueryInterface;
@@ -29,6 +29,7 @@ struct Vtable {
 struct Object { struct Vtable *lpVtbl; };
 struct __attribute__((packed)) Packed { char tag; Query method; };
 int named_parameters(int count, const void *buffer);
+void take_position(const POSITION *where);
 """
         for target, width in [("i686-w64-mingw32", 4), ("x86_64-w64-mingw32", 8)]:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as temp:
@@ -42,6 +43,7 @@ int named_parameters(int count, const void *buffer);
                     type_library["parameter_names"]["named_parameters"],
                     ["count", "buffer"],
                 )
+                self.assertIn("(const union Position *)", type_library["functions"]["take_position"])
                 self.assertEqual(type_library["guids"]["IID_TypeTest"], list(bytes.fromhex("67452381cdab01ef23456789abcdefff")))
                 fields = type_library["records"]["struct Vtable"]["fields"]
                 self.assertEqual([field[1] for field in fields],

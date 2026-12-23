@@ -84,7 +84,9 @@ fn printed_vector_extractions_select_lanes_and_zero_extend_registers() {
                 "{name}((uintptr_t)a, ({output})(out + 1)); if (out[0] != 0xa5 || memcmp(out + 1, a + {lane} * {bytes}, {bytes}) || out[{bytes} + 1] != 0xa5) return 1;"
             )
         } else {
-            format!("if ((uint64_t){name}((uintptr_t)a) != expected) return 1;")
+            // The ABI leaves what is above a 32-bit result open.
+            let register = if *bytes == 8 { "uint64_t" } else { "uint32_t" };
+            format!("if (({register}){name}((uintptr_t)a) != expected) return 1;")
         };
         checked.add(
             name,

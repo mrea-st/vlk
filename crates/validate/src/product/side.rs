@@ -33,6 +33,9 @@ pub(super) struct Side {
     /// What the registers and memory hold of the frame, where the side's
     /// frame addresses are followed.
     pub(super) frame: Option<FrameAddresses>,
+    /// The stack pointer with the pointers' width, and what each side's was on entry to the
+    /// function, where both are known.
+    pub(super) stacks: Option<((u16, u8), (String, String))>,
     /// The registers that take variable arguments, which lie apart from the list they are
     /// read through.
     pub(super) arguments: Rc<BTreeSet<u16>>,
@@ -173,6 +176,7 @@ impl Side {
             defined: "true".to_owned(),
             layers: Rc::clone(layers),
             frame: None,
+            stacks: None,
             arguments: Rc::default(),
         }
     }
@@ -184,65 +188,92 @@ impl Side {
         expr: &Expr,
         resolved: &[(&Expr, &str)],
     ) -> Value {
-        let layers = self.layers.borrow();
         let mut read = |addr: &Expr, address: &str, width: u8| {
-            let address = script.define(BITS, wrapped(address, self.pointer_bits));
-            let (base, offset) = script.offset(&address, self.pointer_bits);
-            let base = base.to_owned();
-            let load = Load {
-                addr,
-                base: script.define(BITS, base),
-                offset,
-                frame: self.frame.as_ref().and_then(|frame| frame.offset(addr)),
-                address,
-                width,
-            };
-            let mut found = Vec::new();
-            let mut pending = Vec::new();
-            for byte in 0..width {
-                let held = match addr {
-                    Expr::Const(at) => crate::constants::byte(
-                        at.wrapping_add(u64::from(byte)) & mask(self.pointer_bits),
-                    ),
-                    _ => None,
-                };
-                match held {
-                    Some(value) => found.push((byte, format!("#x{value:02x}"))),
-                    None => pending.push(byte),
-                }
-            }
-            let walk = |script: &mut Script, budget: &mut Option<usize>| {
-                (!pending.is_empty()).then(|| {
-                    self.held(
-                        script,
-                        &layers,
-                        &load,
-                        (&self.memory, layers.len()),
-                        pending.clone(),
-                        budget,
-                    )
-                })
-            };
-            let mut budget = Some(COMPARED);
-            let mut held = walk(script, &mut budget);
-            let compared = match budget {
-                Some(left) => COMPARED - left,
-                None => {
-                    held = walk(script, &mut Some(0));
-                    0
-                }
-            };
-            let value = self.assemble(script, &load, &found, held);
-            let name = script.define(BITS, value);
-            if compared > 0 {
-                let read = self.selected(script, &load, &self.memory, &pending);
-                let read = self.assemble(script, &load, &found, Some(read));
-                script.horn_body(&name, read);
-            }
-            name
+            let place = self.place(script, addr, address, width);
+            self.loaded(script, &place)
         };
         let value = memory_value_read(expr, &self.registers, &mut read, resolved);
         script.normal_value(value)
+    }
+
+    /// The `width` bytes at `addr`, whose value is `address`.
+    pub(super) fn place(
+        &self,
+        script: &mut Script,
+        addr: &Expr,
+        address: &str,
+        width: u8,
+    ) -> Place {
+        let address = script.define(BITS, wrapped(address, self.pointer_bits));
+        let (base, offset) = script.offset(&address, self.pointer_bits);
+        let base = base.to_owned();
+        let frame = self.frame.as_ref();
+        let through = match vlk_ir::ir::memory::split_offset(addr).0 {
+            &Expr::Reg { index, width } => Some((index, width)),
+            _ => None,
+        };
+        Place {
+            constant: match addr {
+                Expr::Const(at) => Some(*at),
+                _ => None,
+            },
+            base: script.define(BITS, base),
+            offset,
+            frame: frame.and_then(|frame| frame.offset(addr)),
+            outside: frame.is_some_and(|frame| frame.outside(addr)),
+            through,
+            based: through.is_some_and(|(index, width)| {
+                frame.is_some_and(|frame| frame.offset(&Expr::reg(index, width)).is_some())
+            }),
+            address,
+            width,
+        }
+    }
+
+    /// What memory holds at `place`, read through the changes of memory so far.
+    pub(super) fn loaded(&self, script: &mut Script, place: &Place) -> String {
+        let layers = self.layers.borrow();
+        let mut found = Vec::new();
+        let mut pending = Vec::new();
+        for byte in 0..place.width {
+            let held = place.constant.and_then(|at| {
+                let at = at.wrapping_add(u64::from(byte)) & mask(self.pointer_bits);
+                crate::constants::byte(at)
+            });
+            match held {
+                Some(value) => found.push((byte, format!("#x{value:02x}"))),
+                None => pending.push(byte),
+            }
+        }
+        let walk = |script: &mut Script, budget: &mut Option<usize>| {
+            (!pending.is_empty()).then(|| {
+                self.held(
+                    script,
+                    &layers,
+                    place,
+                    (&self.memory, layers.len()),
+                    pending.clone(),
+                    budget,
+                )
+            })
+        };
+        let mut budget = Some(COMPARED);
+        let mut held = walk(script, &mut budget);
+        let compared = match budget {
+            Some(left) => COMPARED - left,
+            None => {
+                held = walk(script, &mut Some(0));
+                0
+            }
+        };
+        let value = self.assemble(script, place, &found, held);
+        let name = script.define(BITS, value);
+        if compared > 0 {
+            let read = self.selected(script, place, &self.memory, &pending);
+            let read = self.assemble(script, place, &found, Some(read));
+            script.horn_body(&name, read);
+        }
+        name
     }
 
     /// The bytes `pending` of `load` as memory holds them at the load, the others zero, read
@@ -258,7 +289,7 @@ impl Side {
         &self,
         script: &mut Script,
         layers: &[Layer],
-        load: &Load,
+        load: &Place,
         (mut memory, mut end): (&str, usize),
         mut pending: Vec<u8>,
         budget: &mut Option<usize>,
@@ -312,7 +343,7 @@ impl Side {
                 let mut tests = Vec::new();
                 for &byte in &pending {
                     let at = self.byte_address(&load.address, byte, load.width);
-                    match self.keeps(writes, load.addr, byte, &at).as_str() {
+                    match self.keeps(writes, load, byte, &at).as_str() {
                         "true" => left.push(byte),
                         "false" => found.push((byte, self.select(&layer.memory, load, byte))),
                         kept => {
@@ -345,7 +376,7 @@ impl Side {
     /// the entry stack pointer place them.
     fn placed(
         &self,
-        load: &Load,
+        load: &Place,
         stored: &Stored,
         writes: Option<&Writes>,
         byte: u8,
@@ -367,7 +398,7 @@ impl Side {
             )),
             (writes, _) => (self.keeps(
                 writes,
-                load.addr,
+                load,
                 byte,
                 &self.byte_address(&load.address, byte, load.width),
             ) == "true")
@@ -384,7 +415,7 @@ impl Side {
     fn compared(
         &self,
         script: &mut Script,
-        load: &Load,
+        load: &Place,
         stored: &Stored,
         pending: &[u8],
         before: String,
@@ -435,7 +466,7 @@ impl Side {
     }
 
     /// The bytes `pending` of `load` as `memory` holds them, the others zero.
-    fn selected(&self, script: &mut Script, load: &Load, memory: &str, pending: &[u8]) -> String {
+    fn selected(&self, script: &mut Script, load: &Place, memory: &str, pending: &[u8]) -> String {
         let bytes: Vec<(u8, String)> = pending
             .iter()
             .map(|&byte| (byte, self.select(memory, load, byte)))
@@ -451,7 +482,7 @@ impl Side {
     fn assemble(
         &self,
         script: &mut Script,
-        load: &Load,
+        load: &Place,
         found: &[(u8, String)],
         rest: Option<String>,
     ) -> String {
@@ -506,23 +537,17 @@ impl Side {
         format!("(ite (bvule {address} {}) {at} {turned})", constant(last))
     }
 
-    fn select(&self, memory: &str, load: &Load, byte: u8) -> String {
+    fn select(&self, memory: &str, load: &Place, byte: u8) -> String {
         let at = self.byte_address(&load.address, byte, load.width);
         format!("(select {memory} {at})")
     }
 
-    /// Whether a change of memory that `writes` keeps the byte `byte` past `addr`, at `at`.
-    fn keeps(&self, writes: &Writes, addr: &Expr, byte: u8, at: &str) -> String {
-        let offset = self
-            .frame
-            .as_ref()
-            .and_then(|frame| frame.offset(addr))
-            .map(|offset| offset + i64::from(byte));
+    /// Whether a change of memory that `writes` keeps the byte `byte` of `load`, at `at`.
+    fn keeps(&self, writes: &Writes, load: &Place, byte: u8, at: &str) -> String {
+        let offset = load.frame.map(|offset| offset + i64::from(byte));
         let kept = match (writes, offset) {
             (Writes::Frame(start, end), Some(offset)) => offset < *start || offset >= *end,
-            (Writes::Frame(_, end), None) => {
-                *end <= 0 && self.frame.as_ref().is_some_and(|frame| frame.outside(addr))
-            }
+            (Writes::Frame(_, end), None) => *end <= 0 && load.outside,
             (
                 Writes::Keeps {
                     origin: [Some(old), Some(new)],
@@ -537,16 +562,10 @@ impl Side {
                 },
                 _,
             ) => {
-                let through_frame = match vlk_ir::ir::memory::split_offset(addr).0 {
-                    base @ Expr::Reg { index, width } => {
-                        (*index == sp.0 && *width >= sp.1)
-                            || self
-                                .frame
-                                .as_ref()
-                                .is_some_and(|frame| frame.offset(base).is_some())
-                    }
-                    _ => false,
-                };
+                let through_frame = load.based
+                    || load
+                        .through
+                        .is_some_and(|(index, width)| index == sp.0 && width >= sp.1);
                 if !through_frame {
                     return "false".to_owned();
                 }
@@ -712,31 +731,31 @@ impl Side {
         }
     }
 
-    /// Stores `value` at `addr` and adds the store to the layers.
-    pub(super) fn store(&mut self, script: &mut Script, addr: &str, value: &str, width: u8) {
-        let address = script.define(BITS, wrapped(addr, self.pointer_bits));
+    /// Stores `value` at `place` and adds the store to the layers.
+    pub(super) fn store(&mut self, script: &mut Script, place: &Place, value: &str) {
+        let (address, width) = (&place.address, place.width);
         let stored = script.define(BITS, value.to_owned());
         let inner = self.memory.clone();
         let mut memory = self.memory.clone();
         let mut within = vec![None; usize::from(width)];
         for byte in 0..width {
             let first = u32::from(byte) * 8;
-            let place = if self.big_endian {
+            let nth = if self.big_endian {
                 width - 1 - byte
             } else {
                 byte
             };
             // Written as the loads' addresses are.
             let at = if self.pointer_bits == 64 {
-                format!("(bvadd {address} {})", constant(u64::from(place)))
+                format!("(bvadd {address} {})", constant(u64::from(nth)))
             } else {
-                self.byte_address(&address, place, width)
+                self.byte_address(address, nth, width)
             };
             let at = script.normalized(at);
             let value = format!("((_ extract {} {first}) {stored})", first + 7);
             memory = match crate::constants::within("at") {
                 Some(inside) => {
-                    within[usize::from(place)] =
+                    within[usize::from(nth)] =
                         crate::constants::within(&at).map(|inside| script.define("Bool", inside));
                     let before = script.define(MEMORY, memory);
                     format!("(let ((at {at})) (ite {inside} {before} (store {before} at {value})))")
@@ -745,15 +764,24 @@ impl Side {
             };
         }
         self.memory = script.define(MEMORY, memory);
-        let (base, offset) = script.offset(&address, self.pointer_bits);
-        let base = script.define(BITS, base.to_owned());
+        // In a frame only its bases reach, the bytes a store may write are told from others.
+        let writes = match (&self.stacks, place.frame) {
+            (Some(_), Some(start)) => Some(Writes::Frame(start, start + i64::from(width))),
+            (Some((sp, stack)), None) if place.outside => Some(Writes::Keeps {
+                sp: *sp,
+                stack: stack.clone(),
+                origin: [Some(0); 2],
+                kept: Kept::Below,
+            }),
+            _ => None,
+        };
         self.layers.borrow_mut().push(Layer {
             memory: self.memory.clone(),
             inner,
-            writes: None,
+            writes,
             stored: Some(Stored {
-                base,
-                offset,
+                base: place.base.clone(),
+                offset: place.offset,
                 value: stored,
                 width,
                 within,
@@ -762,16 +790,32 @@ impl Side {
     }
 }
 
-/// A load: its address expression, the term defining its address, that term as a base
-/// plus a constant, its offset from the entry stack pointer where frame addresses are
-/// followed, and its width.
-struct Load<'a> {
-    addr: &'a Expr,
+/// The bytes an access reaches: its address, as a whole and as a base term plus a
+/// constant, its width, and what the side it is made on knows of where it lies.
+pub(super) struct Place {
     address: String,
     base: String,
     offset: u64,
-    frame: Option<i64>,
     width: u8,
+    constant: Option<u64>,
+    /// How far past the entry stack pointer it lies, where frame addresses are followed.
+    frame: Option<i64>,
+    /// Whether it is known to lie outside the frame.
+    outside: bool,
+    /// The register the address is a constant from, and whether that holds a frame address.
+    through: Option<(u16, u8)>,
+    based: bool,
+}
+
+impl Place {
+    pub(super) fn span(&self) -> (&str, u8) {
+        (&self.address, self.width)
+    }
+
+    /// Whether the two places start a known distance other than zero from each other.
+    pub(super) fn apart(&self, other: &Self) -> bool {
+        self.base == other.base && self.offset != other.offset
+    }
 }
 
 /// Takes one of the comparisons left in `budget`, or, when none is left, marks it passed.

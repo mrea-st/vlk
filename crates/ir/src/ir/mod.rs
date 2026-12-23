@@ -356,9 +356,10 @@ pub enum LaneOp {
 pub enum StringFunction {
     /// The number of bytes before the terminating zero.
     Length,
-    /// A signed number whose sign orders two strings, of which a third argument limits the
-    /// bytes compared.
+    /// A signed number whose sign orders two strings.
     Compare,
+    /// The same of no more bytes than the third argument says.
+    CompareCounted,
     /// The address of the first byte equal to the second argument, or zero where the string
     /// ends before one.
     Find,
@@ -640,7 +641,7 @@ impl Operation {
             Operation::Compress { parts, .. } => 2 + usize::from(parts),
             Operation::Undefined => 0,
             Operation::String(StringFunction::Length) => 1,
-            Operation::FloatMulAdd(_) => 3,
+            Operation::FloatMulAdd(_) | Operation::String(StringFunction::CompareCounted) => 3,
             Operation::Aes { .. } => 4,
             Operation::WideDivide { .. } => 3,
             Operation::Extended(op) => match op {
@@ -1194,13 +1195,13 @@ impl Ordering {
 }
 
 /// A statement, and the instruction that performs it, when known.
-#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Stmt {
     pub at: Option<u64>,
     pub kind: StmtKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum StmtKind {
     /// An indivisible machine operation. Outputs are simultaneous writes.
     Machine {
@@ -1261,7 +1262,7 @@ pub enum StmtKind {
     ExceptionReturn,
 }
 
-#[derive(Debug, Clone, PartialEq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Call {
     pub kind: CallKind,
     pub target: Option<u64>,

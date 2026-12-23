@@ -1339,11 +1339,6 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         loaded: true,
         read_only: true,
     });
-    program
-        .facts()
-        .addressed
-        .set([0x1010, 0x1028].into_iter().collect())
-        .expect("nothing has asked yet");
     let function = |addr, size| Function {
         addr,
         size: Some(size),
@@ -1359,6 +1354,12 @@ fn virtual_call_candidates_follow_the_functions_added_and_removed() {
         .functions
         .insert(0x20, function(0x20, 1));
     let candidates = |program: &vlk_program::program::Program| {
+        // A change of the image drops the facts.
+        program
+            .facts()
+            .addressed
+            .set([0x1010, 0x1028].into_iter().collect())
+            .expect("nothing has asked yet");
         let blocks = crate::lift::lift_shared(program, 0, 6, &|_| Default::default())
             .expect("the caller lifts");
         let mut blocks = std::sync::Arc::unwrap_or_clone(blocks);

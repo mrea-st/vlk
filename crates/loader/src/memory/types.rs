@@ -301,25 +301,24 @@ pub fn read(
                 if !units.insert((types.source.function.unit, types.abi.is_ok())) {
                     continue;
                 }
-                reader
-                    .definitions
-                    .extend(types.definitions.into_iter().filter(|definition| {
-                        definitions.insert((
-                            definition.name.clone(),
-                            definition.size,
-                            definition.members.clone(),
-                        ))
-                    }));
-                reader
-                    .members
-                    .extend(types.members.into_iter().filter(|member| {
-                        members.insert((
-                            member.structure.clone(),
-                            member.offset,
-                            member.name.clone(),
-                            member.ty.to_string(),
-                        ))
-                    }));
+                let unit = crate::loader::dwarf::unit_types(image, &types);
+                let new_definitions = unit.definitions.iter().filter(|definition| {
+                    definitions.insert((
+                        definition.name.clone(),
+                        definition.size,
+                        definition.members.clone(),
+                    ))
+                });
+                reader.definitions.extend(new_definitions.cloned());
+                let new_members = unit.members.iter().filter(|member| {
+                    members.insert((
+                        member.structure.clone(),
+                        member.offset,
+                        member.name.clone(),
+                        member.ty.to_string(),
+                    ))
+                });
+                reader.members.extend(new_members.cloned());
                 if reader.definitions.len() > MAX_VALUES as usize
                     || reader.members.len() > MAX_VALUES as usize
                 {

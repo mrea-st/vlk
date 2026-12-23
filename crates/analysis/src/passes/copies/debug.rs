@@ -1,17 +1,17 @@
+use rustc_hash::FxHashSet;
 use vlk_ir::ir::visit::collect_reads;
 use vlk_ir::ir::{Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 
 /// Uses an integer stack variable in place of the register copied into it,
-/// only when every read sees the same complete value in the slot.
-pub fn fold_stack_locals(ir: &mut FunctionIr) -> bool {
-    crate::passes::checked(
-        "passes::copies::fold_stack_locals",
-        ir,
-        fold_stack_locals_unchecked,
-    )
+/// only when every read sees the same complete value in the slot. The
+/// registers in `declared` stay: the printed declarations give their values.
+pub fn fold_stack_locals(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
+    crate::passes::checked("passes::copies::fold_stack_locals", ir, |ir| {
+        fold_stack_locals_unchecked(ir, declared)
+    })
 }
 
-fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
+fn fold_stack_locals_unchecked(ir: &mut FunctionIr, declared: &FxHashSet<u16>) -> bool {
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     if !crate::passes::memory::fixed_private_frame(ir, sp) {
         return false;
@@ -74,9 +74,10 @@ fn fold_stack_locals_unchecked(ir: &mut FunctionIr) -> bool {
                                     < i128::from(other.slot) + i128::from(other.size)
                         })
                 });
-            let mut sources = rustc_hash::FxHashSet::default();
+            let mut sources = FxHashSet::default();
             collect_reads(&value, &mut sources);
             if !integer
+                || declared.contains(&dest.index)
                 || !matches!(width, 1 | 2 | 4 | 8)
                 || dest.index < VARIABLE_BASE
                 || u32::from(width) * 8 > u32::from(dest.width)

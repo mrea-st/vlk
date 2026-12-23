@@ -627,6 +627,47 @@ fn copies_of_one_call_share_the_results_that_are_read() {
 }
 
 #[test]
+fn a_call_that_stands_for_two_gives_only_the_results_that_are_read() {
+    // if (a0) sub_3000(); then on either path *0x5000 = sub_1000(); return 0;
+    let ends = |at| {
+        let mut call = call(0x1000, vec![]).with_origin(Some(at));
+        if let StmtKind::Call(Call { outputs, .. }) = &mut call.kind {
+            *outputs = vec![output(0, 0, 64), output(2, 2, 64), output(1, 1, 64)];
+        }
+        [
+            call,
+            Stmt::store(Expr::Const(0x5000), Expr::reg(0, 64), 8).with_origin(Some(at + 1)),
+            Stmt::ret(Expr::Const(0)).with_origin(Some(at + 2)),
+        ]
+    };
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![Stmt {
+            at: Some(0),
+            kind: StmtKind::Brif {
+                cond: vlk_ir::ir::Cond::Eq,
+                lhs: Expr::reg(7, 64),
+                rhs: Expr::Const(0),
+                target: 0x20,
+            },
+        }],
+    );
+    let mut taken = vec![call(0x3000, vec![]).with_origin(Some(0x10))];
+    taken.extend(ends(0x11));
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x10,
+        stmts: taken,
+    });
+    ir.blocks.push(vlk_ir::ir::Block {
+        start: 0x20,
+        stmts: ends(0x20).to_vec(),
+    });
+    let text = crate::render::render(&ir, &[], &Default::default(), &[]);
+    assert!(text.contains("= sub_1000();"), "{text}");
+    assert!(!text.contains("also returned by the call"), "{text}");
+}
+
+#[test]
 fn canonical_physical_outputs_keep_definitions_without_identity_moves() {
     for width in [32, 64] {
         let mut call = call(0x1000, vec![]);

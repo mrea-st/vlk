@@ -233,7 +233,8 @@ def extract(clang, sdk, target, source, extensions=True):
                 public = [name for name, target in aliased.items()
                           if target == pointee and not name.startswith("_")]
                 pointee = public[0] if len(public) == 1 else pointee
-            if unprintable and pointee in typedefs and not pointee.startswith("_"):
+            # Code printed for Windows includes no header: it names a record by its tag.
+            if unprintable and "mingw" not in target and pointee in typedefs and not pointee.startswith("_"):
                 # A public typedef of a type without a printable layout, such
                 # as sigset_t or DIR, is named as its header names it.
                 used_typedefs.add(pointee)

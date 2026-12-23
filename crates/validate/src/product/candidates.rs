@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::run::observable;
 use super::{Application, Candidate};
 use crate::{registers_read, shape, unmodeled};
+use rustc_hash::FxHashSet;
+use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{Block, Expr, Stmt, StmtKind};
 
 /// The statements of the two sides that come from the same instruction, in
@@ -155,7 +157,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         found.push((difference.clone(), Expr::Const(0)));
         found.push((Expr::Const(0), difference));
     }
-    let mut seen: BTreeSet<String> = found.iter().map(|pair| format!("{pair:?}")).collect();
+    let mut seen: FxHashSet<Candidate> = found.iter().cloned().collect();
     // A partial write keeps the register's bits under a mask, which may agree
     // on the two sides where the bits it writes do not.
     for stmt in application
@@ -172,7 +174,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                     rhs: Box::new(Expr::Const(mask)),
                 };
                 let pair = (kept.clone(), kept);
-                if seen.insert(format!("{pair:?}")) {
+                if seen.insert(pair.clone()) {
                     found.push(pair);
                 }
             }
@@ -198,7 +200,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             rhs: Box::new(Expr::Const(u64::from(bits))),
         };
         for pair in [(high.clone(), Expr::Const(0)), (Expr::Const(0), high)] {
-            if seen.insert(format!("{pair:?}")) {
+            if seen.insert(pair.clone()) {
                 found.push(pair);
             }
         }
@@ -263,7 +265,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 ) => {
                     if a.index != b.index {
                         let pair = (Expr::reg(a.index, 64), Expr::reg(b.index, 64));
-                        if seen.insert(format!("{pair:?}")) {
+                        if seen.insert(pair.clone()) {
                             found.push(pair);
                         }
                     }
@@ -289,7 +291,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                             && a.dest.index != b.dest.index
                         {
                             let pair = (Expr::reg(a.dest.index, 64), Expr::reg(b.dest.index, 64));
-                            if seen.insert(format!("{pair:?}")) {
+                            if seen.insert(pair.clone()) {
                                 found.push(pair);
                             }
                         }
@@ -301,13 +303,13 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             if assignments || shape(old_stmt) == shape(new_stmt) {
                 for (a, b) in old_stmt.operands().into_iter().zip(new_stmt.operands()) {
                     differences(a, b, &written, &mut |pair| {
-                        if seen.insert(format!("{pair:?}")) {
+                        if seen.insert(pair.clone()) {
                             found.push(pair);
                         }
                     });
                     if unpaired {
                         differences(a, b, &every, &mut |pair| {
-                            if seen.insert(format!("{pair:?}")) {
+                            if seen.insert(pair.clone()) {
                                 found.push(pair);
                             }
                         });
@@ -337,7 +339,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 && unmodeled(b).is_none()
             {
                 let pair = (kept(a.clone(), width * 8), kept(b.clone(), width * 8));
-                if seen.insert(format!("{pair:?}")) {
+                if seen.insert(pair.clone()) {
                     found.push(pair);
                 }
             }
@@ -358,9 +360,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         })
         .collect();
     let mut push = |pair: Candidate| {
-        if unmodeled(&pair.0).is_none()
-            && unmodeled(&pair.1).is_none()
-            && seen.insert(format!("{pair:?}"))
+        if unmodeled(&pair.0).is_none() && unmodeled(&pair.1).is_none() && seen.insert(pair.clone())
         {
             found.push(pair);
         }
@@ -383,11 +383,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // side may hold what its expression computes on the other.
     let mut copies: Vec<(u16, u16)> = Vec::new();
     for (old, new) in application.before.iter().zip(&application.after) {
-        let texts = |block: &Block| -> BTreeSet<String> {
-            block.stmts.iter().map(|stmt| format!("{stmt:?}")).collect()
-        };
-        let (old_texts, new_texts) = (texts(old), texts(new));
-        for (block, others, original) in [(old, &new_texts, true), (new, &old_texts, false)] {
+        for (block, others, original) in [(old, new, true), (new, old, false)] {
+            let others: FxHashSet<&Stmt> = others.stmts.iter().collect();
             for stmt in &block.stmts {
                 let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                     continue;
@@ -407,7 +404,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                     }
                     _ => {}
                 }
-                if others.contains(&format!("{stmt:?}")) {
+                if others.contains(stmt) {
                     continue;
                 }
                 let register = Expr::reg(dest.index, 64);
@@ -499,16 +496,16 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
     // a register that holds a byte keeps it within a byte, and a register the
     // rewrite also uses for a wider value keeps its narrow range on the side
     // that does not.
-    let texts = |blocks: &[Block]| -> BTreeSet<String> {
+    let stmts = |blocks: &[Block]| -> FxHashSet<Stmt> {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .map(|stmt| format!("{stmt:?}"))
+            .cloned()
             .collect()
     };
     let sides = [
-        (&application.before, texts(&application.after)),
-        (&application.after, texts(&application.before)),
+        (&application.before, stmts(&application.after)),
+        (&application.after, stmts(&application.before)),
     ];
     // A register read under a mask only one side applies, as when a rewrite drops a
     // 32-bit copy of a counter that already fits, may keep within the bits its own
@@ -526,7 +523,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 ..
             } = &stmt.kind
                 && let (Expr::Reg { index, .. }, Expr::Const(mask)) = (lhs.as_ref(), rhs.as_ref())
-                && !others.contains(&format!("{stmt:?}"))
+                && !others.contains(stmt)
             {
                 sources.insert((*index, *mask));
             }
@@ -555,7 +552,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 let StmtKind::Assign { dest, value, .. } = &stmt.kind else {
                     continue;
                 };
-                let only_here = !others.contains(&format!("{stmt:?}"));
+                let only_here = !others.contains(stmt);
                 let masked = match value {
                     Expr::Bin {
                         op: vlk_ir::ir::BinOp::And,
@@ -623,7 +620,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         .into_iter()
         .flatten()
         {
-            if seen.insert(format!("{pair:?}")) {
+            if seen.insert(pair.clone()) {
                 found.push(pair);
             }
         }
@@ -736,9 +733,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
         }
     }
     for pair in super::loops::candidates(&application.before, &application.after) {
-        if unmodeled(&pair.0).is_none()
-            && unmodeled(&pair.1).is_none()
-            && seen.insert(format!("{pair:?}"))
+        if unmodeled(&pair.0).is_none() && unmodeled(&pair.1).is_none() && seen.insert(pair.clone())
         {
             found.push(pair);
         }
@@ -767,7 +762,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
                 } else {
                     (address, Expr::reg(register, 64))
                 };
-                if seen.insert(format!("{pair:?}")) {
+                if seen.insert(pair.clone()) {
                     found.push(pair);
                 }
             }
@@ -794,7 +789,7 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
             els: Box::new(Expr::Const(0)),
         };
         for pair in [(within(), Expr::Const(1)), (Expr::Const(1), within())] {
-            if seen.insert(format!("{pair:?}")) {
+            if seen.insert(pair.clone()) {
                 found.push(pair);
             }
         }
@@ -803,8 +798,8 @@ pub(super) fn candidates(application: &Application, every: bool) -> (Vec<Candida
 }
 
 /// What may say why a branch goes the one way the rewritten side leaves it: the registers it
-/// compares may stay a constant apart from others, and other branches on any of these may
-/// have gone either way.
+/// compares may be copies of others or stay a constant apart from them, and other branches on
+/// any of these may have gone either way.
 fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate)) {
     let constant = |stmt: &&Stmt| {
         matches!(
@@ -837,6 +832,25 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
     }
     let sp = application.stack_entries.0;
     let stmts = || application.before.iter().flat_map(|block| &block.stmts);
+    // An earlier branch may have compared the register one of these is a copy of.
+    loop {
+        let known = compared.len();
+        for stmt in stmts() {
+            if let StmtKind::Assign {
+                dest,
+                value: Expr::Reg { index, width: 64 },
+                ..
+            } = &stmt.kind
+                && dest.width == 64
+                && compared.contains(&dest.index)
+            {
+                compared.insert(*index);
+            }
+        }
+        if compared.len() == known {
+            break;
+        }
+    }
     let mut related = compared.clone();
     for stmt in stmts() {
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind
@@ -862,10 +876,7 @@ fn decided_branches(application: &Application, push: &mut impl FnMut(Candidate))
         let mut read = BTreeSet::new();
         registers_read(lhs, &mut read);
         registers_read(rhs, &mut read);
-        if vlk_ir::ir::visit::reads_memory(lhs)
-            || vlk_ir::ir::visit::reads_memory(rhs)
-            || read.is_disjoint(&related)
-        {
+        if reads_memory(lhs) || reads_memory(rhs) || read.is_disjoint(&related) {
             continue;
         }
         for cond in [*cond, cond.invert()] {
@@ -1137,7 +1148,7 @@ impl Written {
     /// Whether each load of `expr`, whose registers are unwritten, reads
     /// bytes no store since the block's entry wrote.
     fn loads_kept(&self, expr: &Expr) -> bool {
-        !vlk_ir::ir::visit::reads_memory(expr)
+        !reads_memory(expr)
             || (!self.memory
                 && self
                     .stores
@@ -1258,14 +1269,14 @@ pub(super) fn read(
     let reads = |expr: &Expr, live: &BTreeSet<u16>| {
         let mut read = BTreeSet::new();
         registers_read(expr, &mut read);
-        vlk_ir::ir::visit::reads_memory(expr)
+        reads_memory(expr)
             || read
                 .into_iter()
                 .any(|register| read_anywhere(register) || live.contains(&register))
     };
     let mut addressing = BTreeSet::new();
     for (a, b) in candidates {
-        if vlk_ir::ir::visit::reads_memory(a) || vlk_ir::ir::visit::reads_memory(b) {
+        if reads_memory(a) || reads_memory(b) {
             registers_read(a, &mut addressing);
             registers_read(b, &mut addressing);
         }

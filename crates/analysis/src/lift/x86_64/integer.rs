@@ -1,8 +1,9 @@
 use super::{
     BinOp, Cond, ConditionCode, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, Operation, RAX,
-    RDX, RSP, Stmt, Test, gpr, load_at, memory_address, operand, operand_width, write_destination,
+    RDX, RSP, Stmt, gpr, load_at, memory_address, operand, operand_width, write_destination,
     write_operand,
 };
+use crate::lift::flags::{ADJUST, ALL, CARRY, OVERFLOW, PARITY, SIGN, ZERO};
 use vlk_base::target::Isa;
 use vlk_ir::ir::semantics::mask;
 
@@ -147,14 +148,23 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         // A rotate through the carry: the operand and the carry rotate together as one
         // value a bit wider.
         Mnemonic::Rcl | Mnemonic::Rcr => {
-            let amount = operand(instruction, 1)?;
+            let amount = shift_count(operand(instruction, 1)?, width);
+            if amount == Expr::constant(0) {
+                return shifted_by_zero(lifter, instruction, value);
+            }
             let Some(carry) = lifter.carry() else {
                 return unknown_flags(lifter, instruction, "a carry");
             };
-            // The carry may read registers that keep the earlier flags'
-            // operands, which keeping the new flags' operands overwrites.
             let carry = hold(lifter, carry);
-            let count = match shift_count(amount, width) {
+            let left = instruction.mnemonic() == Mnemonic::Rcl;
+            let next = if left {
+                bit_at(&value, Expr::constant(bits - 2))
+            } else {
+                carry.clone()
+            };
+            let overflow = (amount == Expr::constant(1))
+                .then(|| Expr::bin(BinOp::Xor, top_bit(&value, width), next));
+            let count = match amount {
                 Expr::Const(count) if width < 32 => Expr::constant(count % (bits + 1)),
                 count if width < 32 => Expr::bin(BinOp::ModU, count, Expr::constant(bits + 1)),
                 count => count,
@@ -163,7 +173,7 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             let sub =
                 |a: u64, count: &Expr| Expr::bin(BinOp::Sub, Expr::constant(a), count.clone());
             let one = || Expr::constant(1);
-            let (towards, from) = if instruction.mnemonic() == Mnemonic::Rcl {
+            let (towards, from) = if left {
                 (BinOp::Shl, BinOp::Shr)
             } else {
                 (BinOp::Shr, BinOp::Shl)
@@ -191,32 +201,58 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
             } else {
                 Expr::bin(BinOp::Sub, count.clone(), one())
             };
-            let out = Expr::bin(
-                BinOp::And,
-                shifted(BinOp::Shr, value.clone(), out_at),
-                one(),
-            );
+            let out = bit_at(&value, out_at);
             let (rotated, out) = match count {
                 Expr::Const(0) => (value, carry),
                 Expr::Const(_) => (rotated, out),
-                count => {
-                    let unless_zero = |then: Expr, els: Expr| Expr::Select {
-                        cond: Cond::Eq,
-                        lhs: Box::new(count.clone()),
-                        rhs: Box::new(Expr::constant(0)),
-                        then: Box::new(then),
-                        els: Box::new(els),
-                    };
-                    (unless_zero(value, rotated), unless_zero(carry, out))
-                }
+                count => (
+                    unless_zero(&count, rotated, value),
+                    unless_zero(&count, out, carry),
+                ),
             };
-            lifter.set_flags(Flags::carry(out));
+            rotated_flags(lifter, Some(out), overflow);
             write_destination(lifter, instruction, rotated)?;
         }
         Mnemonic::Rol | Mnemonic::Ror => {
-            let amount = operand(instruction, 1)?;
-            let amount = shift_count(amount, width);
+            let amount = shift_count(operand(instruction, 1)?, width);
+            if amount == Expr::constant(0) {
+                return shifted_by_zero(lifter, instruction, value);
+            }
             let right = instruction.mnemonic() == Mnemonic::Ror;
+            // The carry is the last bit that went round: the top one of the result to
+            // the right, the lowest to the left.
+            let from = if right {
+                minus(amount.clone(), Expr::constant(1))
+            } else {
+                minus(Expr::constant(bits), amount.clone())
+            };
+            let out = bit_at(
+                &value,
+                Expr::bin(BinOp::And, from, Expr::constant(bits - 1)),
+            );
+            let next = if right { 0 } else { bits - 2 };
+            let overflow = (amount == Expr::constant(1)).then(|| {
+                let next = bit_at(&value, Expr::constant(next));
+                Expr::bin(BinOp::Xor, top_bit(&value, width), next)
+            });
+            let carry = match &amount {
+                Expr::Const(_) => Some(out),
+                _ if lifter
+                    .earlier()
+                    .is_some_and(|flags| flags.undefined() & CARRY != 0) =>
+                {
+                    Some(out)
+                }
+                // Passing the earlier carry on is no use of it.
+                count => lifter
+                    .earlier()
+                    .and_then(|flags| {
+                        let carry = flags.test(Cond::Cc, Isa::X86_64);
+                        carry.select(Expr::constant(1), Expr::constant(0))
+                    })
+                    .map(|carry| unless_zero(count, out, carry)),
+            };
+            rotated_flags(lifter, carry, overflow);
             write_destination(
                 lifter,
                 instruction,
@@ -236,12 +272,8 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
                 .clone()
                 .map_or(value, |address| load_at(address, width / 8));
             let bit = Expr::bin(BinOp::And, bit, Expr::constant(bits - 1));
-            let flag = Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Shr, value.clone(), bit.clone()),
-                Expr::constant(1),
-            );
-            lifter.set_flags(Flags::carry(flag));
+            let tested = bit_at(&value, bit.clone());
+            lifter.set_flags(Flags::bit_tested(tested, lifter.earlier()));
             let single = Expr::bin(BinOp::Shl, Expr::constant(1), bit);
             let changed = match instruction.mnemonic() {
                 Mnemonic::Bts => Expr::bin(BinOp::Or, value, single),
@@ -260,8 +292,11 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
         }
         _ => {
             let (source, count) = (operand(instruction, 1)?, operand(instruction, 2)?);
-            // A count above the width leaves the result undefined.
             let count = shift_count(count, width);
+            if count == Expr::constant(0) {
+                return shifted_by_zero(lifter, instruction, value);
+            }
+            // A count above the width leaves the result undefined.
             if matches!(count, Expr::Const(count) if count > bits) {
                 return None;
             }
@@ -276,22 +311,32 @@ pub(super) fn lift_bits(lifter: &mut Lifter, instruction: &Instruction) -> Optio
                     Expr::bin(from, source.clone(), back),
                 )
             };
-            lifter.out.flags.pending = None;
-            let value = match count {
-                Expr::Const(0) => return Some(()),
-                Expr::Const(count) => shifted(Expr::constant(count), Expr::constant(bits - count)),
-                count => Expr::Select {
-                    cond: Cond::Eq,
-                    lhs: Box::new(count.clone()),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(value.clone()),
-                    els: Box::new(shifted(
-                        count.clone(),
-                        Expr::bin(BinOp::Sub, Expr::constant(bits), count),
-                    )),
-                },
+            let back = minus(Expr::constant(bits), count.clone());
+            let joined = shifted(count.clone(), back.clone());
+            let out = if towards == BinOp::Shl {
+                back
+            } else {
+                minus(count.clone(), Expr::constant(1))
             };
-            write_destination(lifter, instruction, value)?;
+            let flags = Flags::shift(truncated(joined.clone(), width), bit_at(&value, out));
+            let (result, flags) = match &count {
+                Expr::Const(1) => {
+                    let changed =
+                        Expr::bin(BinOp::Xor, top_bit(&value, width), top_bit(&joined, width));
+                    let overflow = Flags::overflow(changed);
+                    (joined, Some(flags.keeping(OVERFLOW, Some(&overflow))))
+                }
+                Expr::Const(_) => (joined, Some(flags.without(OVERFLOW))),
+                count => (
+                    unless_zero(count, joined, value),
+                    // A count above the width leaves these undefined too.
+                    (width >= 32)
+                        .then(|| flags.unless_zero(count.clone(), lifter.earlier()))
+                        .flatten(),
+                ),
+            };
+            lifter.out.set_flags(flags);
+            write_destination(lifter, instruction, result)?;
         }
     }
     Some(())
@@ -321,7 +366,7 @@ pub(super) fn lift_mul_high(
             Expr::bin(high_op, multiplicand.clone(), source.clone()),
         );
         lifter.assign(RAX, 64, Expr::bin(BinOp::Mul, multiplicand, source));
-        lifter.set_flags(Flags::carry_overflow(lost_high(RDX, RAX, 64, signed)));
+        lifter.set_flags(Flags::product(lost_high(RDX, RAX, 64, signed)));
         return Some(());
     }
     let widen = |value: Expr| {
@@ -353,7 +398,7 @@ pub(super) fn lift_mul_high(
             Expr::bin(BinOp::Xor, ax, expected),
             Expr::constant(0xffff),
         );
-        lifter.set_flags(Flags::carry_overflow(lost));
+        lifter.set_flags(Flags::product(lost));
         return Some(());
     }
     let product = hold(lifter, product);
@@ -367,7 +412,7 @@ pub(super) fn lift_mul_high(
         ),
     );
     lifter.assign(RAX, width, product);
-    lifter.set_flags(Flags::carry_overflow(lost_high(RDX, RAX, width, signed)));
+    lifter.set_flags(Flags::product(lost_high(RDX, RAX, width, signed)));
     Some(())
 }
 
@@ -447,48 +492,104 @@ pub(super) fn shift(lifter: &mut Lifter, instruction: &Instruction, op: BinOp) -
     );
     let amount = shift_count(amount, width);
     let shifted = Expr::bin(op, value.clone(), amount.clone());
-    // A shift by zero leaves the flags as they were. The carry holds the
-    // last bit shifted out, which a count of the width or more leaves
-    // undefined.
-    match amount {
-        Expr::Const(count) if count != 0 && count < u64::from(width) => {
-            let out = if op == BinOp::Shl {
-                u64::from(width) - count
-            } else {
-                count - 1
-            };
-            let carry = Expr::bin(
-                BinOp::And,
-                Expr::bin(BinOp::Shr, value, Expr::constant(out)),
-                Expr::constant(1),
-            );
-            lifter.set_flags(Flags::shift(shifted.clone(), carry));
-        }
-        Expr::Const(count) if count != 0 => lifter.set_flags(Flags::result(shifted.clone())),
-        Expr::Const(_) => {
-            if let Some(flags) = lifter.out.flags.pending.clone() {
-                lifter.set_flags(flags);
-            }
-        }
-        amount => {
-            let pending = lifter.out.flags.pending.as_ref();
-            if let Some(old) = pending
-                .map_or(Test::Unknown, |flags| flags.test(Cond::Eq, Isa::X86_64))
-                .select(Expr::constant(1), Expr::constant(0))
-            {
-                let result = truncated(shifted.clone(), width);
-                let zero = Expr::truth(Cond::Eq, result, Expr::constant(0));
-                lifter.set_flags(Flags::zero(Expr::Select {
-                    cond: Cond::Eq,
-                    lhs: Box::new(amount),
-                    rhs: Box::new(Expr::constant(0)),
-                    then: Box::new(old),
-                    els: Box::new(zero),
-                }));
-            }
-        }
+    if amount == Expr::constant(0) {
+        return shifted_by_zero(lifter, instruction, shifted);
     }
+    let bits = u64::from(width);
+    // The carry is the last bit shifted out, which `shl` and `shr` leave undefined for a
+    // count of the width or more.
+    let carry = if op == BinOp::Sar {
+        Some(match &amount {
+            Expr::Const(count) => bit_at(&value, Expr::constant((count - 1).min(bits - 1))),
+            count => {
+                let extended = Expr::SignExtend {
+                    value: Box::new(value.clone()),
+                    width: width / 8,
+                };
+                bit_at(&extended, minus(count.clone(), Expr::constant(1)))
+            }
+        })
+    } else {
+        let within = match &amount {
+            Expr::Const(count) => *count < bits,
+            _ => width >= 32,
+        };
+        within.then(|| {
+            let last = if op == BinOp::Shl {
+                minus(Expr::constant(bits), amount.clone())
+            } else {
+                minus(amount.clone(), Expr::constant(1))
+            };
+            bit_at(&value, last)
+        })
+    };
+    let flags = match carry {
+        Some(carry) => Flags::shift(shifted.clone(), carry),
+        None => {
+            let defined_below = !matches!(amount, Expr::Const(_));
+            let undefined = if defined_below { 0 } else { CARRY };
+            Flags::shift(shifted.clone(), Expr::constant(0)).lacking(CARRY, undefined)
+        }
+    };
+    let flags = match &amount {
+        Expr::Const(1) => {
+            let overflow = match op {
+                BinOp::Shl => {
+                    let next = bit_at(&value, Expr::constant(bits - 2));
+                    Expr::bin(BinOp::Xor, top_bit(&value, width), next)
+                }
+                BinOp::Shr => top_bit(&value, width),
+                _ => Expr::constant(0),
+            };
+            Some(flags.keeping(OVERFLOW, Some(&Flags::overflow(overflow))))
+        }
+        Expr::Const(_) => Some(flags.without(OVERFLOW)),
+        count => flags.unless_zero(count.clone(), lifter.earlier()),
+    };
+    lifter.out.set_flags(flags);
     write_destination(lifter, instruction, shifted)
+}
+
+/// A shift or rotate that counts zero: it writes its destination and changes no flag.
+fn shifted_by_zero(lifter: &mut Lifter, instruction: &Instruction, value: Expr) -> Option<()> {
+    let earlier = lifter.out.flags.pending.take();
+    lifter.out.set_flags(earlier);
+    write_destination(lifter, instruction, value)
+}
+
+/// A rotate sets the carry and, by one bit, the overflow; the overflow of any other count
+/// is undefined.
+fn rotated_flags(lifter: &mut Lifter, carry: Option<Expr>, overflow: Option<Expr>) {
+    let flags = match (carry, overflow) {
+        (Some(carry), Some(overflow)) => Flags::stored(carry, Some(overflow)),
+        (carry, _) => Flags::carry_if_known(carry),
+    };
+    let kept = ZERO | SIGN | PARITY | ADJUST;
+    lifter.set_flags(flags.keeping(kept, lifter.earlier()));
+}
+
+fn bit_at(value: &Expr, index: Expr) -> Expr {
+    let shifted = Expr::bin(BinOp::Shr, value.clone(), index);
+    Expr::bin(BinOp::And, shifted, Expr::constant(1))
+}
+
+fn top_bit(value: &Expr, width: u8) -> Expr {
+    bit_at(value, Expr::constant(u64::from(width) - 1))
+}
+
+fn minus(value: Expr, less: Expr) -> Expr {
+    Expr::bin(BinOp::Sub, value, less)
+}
+
+/// `then`, or `els` where `count` is zero.
+fn unless_zero(count: &Expr, then: Expr, els: Expr) -> Expr {
+    Expr::Select {
+        cond: Cond::Eq,
+        lhs: Box::new(count.clone()),
+        rhs: Box::new(Expr::constant(0)),
+        then: Box::new(els),
+        els: Box::new(then),
+    }
 }
 
 /// Leaves the destination as it was for a zero source (as processors do, though Intel
@@ -500,22 +601,24 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
     let zero = || Expr::constant(0);
     let empty = Expr::truth(Cond::Eq, source.clone(), zero());
     let (value, flags) = match instruction.mnemonic() {
-        Mnemonic::Tzcnt => (
-            count(Operation::CountTrailingZeros(width)),
-            Flags::carry(empty),
-        ),
-        Mnemonic::Lzcnt => (
-            count(Operation::CountLeadingZeros(width)),
-            Flags::carry(empty),
-        ),
+        Mnemonic::Tzcnt | Mnemonic::Lzcnt => {
+            let value = count(if instruction.mnemonic() == Mnemonic::Tzcnt {
+                Operation::CountTrailingZeros(width)
+            } else {
+                Operation::CountLeadingZeros(width)
+            });
+            let flags = Flags::shift(value.clone(), empty).without(ALL & !(CARRY | ZERO));
+            (value, flags)
+        }
         // Zero follows the source; carry, sign and overflow are clear, as
         // after comparing the small count with zero, and so are parity and
         // adjust.
         Mnemonic::Popcnt => {
             let value = count(Operation::PopCount(width));
+            let clear = Flags::stored(zero(), None);
             (
                 value.clone(),
-                Flags::difference(value, zero()).clearing_low(),
+                Flags::difference(value, zero()).keeping(PARITY | ADJUST, Some(&clear)),
             )
         }
         _ => {
@@ -542,7 +645,7 @@ pub(super) fn lift_count(lifter: &mut Lifter, instruction: &Instruction) -> Opti
                 then: Box::new(old),
                 els: Box::new(found),
             };
-            lifter.set_flags(Flags::result(source.clone()));
+            lifter.set_flags(Flags::result(source.clone()).without(ALL & !ZERO));
             match whole {
                 Some(index) => lifter.assign(index, 64, value),
                 None => write_destination(lifter, instruction, value)?,

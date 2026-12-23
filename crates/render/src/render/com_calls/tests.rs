@@ -8,8 +8,9 @@ fn com_vtable_target_substitution_smt() {
     }
     let mut proofs = Proofs::default();
     for arch in ["x86_64", "i686"] {
-        let (program, before) =
+        let (program, joined) =
             crate::render::tests::fixture_function(&format!("com_{arch}.dll"), "com_release");
+        let before = crate::render::tests::with_table_loaded_apart(joined);
         let mut after = before.clone();
         vlk_analysis::passes::call_targets::inline_com_tables(
             &mut after,

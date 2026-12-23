@@ -104,7 +104,6 @@ pub struct DwarfFunction {
 
 #[derive(Debug, Clone)]
 pub struct FunctionTypes {
-    pub globals: Vec<(u64, CType, u64)>,
     pub locals: Vec<vlk_types::types::DebugLocal>,
     pub registers: Vec<(u16, String)>,
     /// Parameter names and types; either may be absent from the debug info.
@@ -119,14 +118,6 @@ pub struct FunctionTypes {
     pub param_aggregate_sizes: Vec<Option<u64>>,
     /// Further, variadic, parameters follow the declared ones.
     pub variadic: bool,
-    pub members: Vec<Member>,
-    /// The structures and unions held by value inside another, each by its
-    /// path and offset in the outermost.
-    pub embedded_members: Vec<Member>,
-    /// The members of a union, at whatever depth, that `members` leaves out for
-    /// another at the same offset.
-    pub union_members: Vec<Member>,
-    pub definitions: Vec<Definition>,
     pub param_layouts: Vec<Result<TypeLayout, AbiIssue>>,
     pub ret_layout: Result<Option<TypeLayout>, AbiIssue>,
     /// The convention the function follows, where its values have places.
@@ -435,51 +426,50 @@ fn describes_types(unit: &Unit<EndianSlice<'_, RunTimeEndian>>) -> bool {
     false
 }
 
+/// What the debug information declares of the function at `addr`.
+///
 /// # Panics
 ///
 /// Panics if the function types lock was poisoned by another thread.
-pub fn function_types(image: &Image, addr: u64) -> Option<FunctionTypes> {
-    let cache = &image.function_types;
-    let known = cache
-        .functions
-        .lock()
-        .expect("function types lock")
-        .get(&addr)
-        .cloned();
-    let types = known.unwrap_or_else(|| {
+pub fn function_types(image: &Image, addr: u64) -> Option<Arc<FunctionTypes>> {
+    let functions = || {
+        let functions = &image.function_types.functions;
+        functions.lock().expect("function types lock")
+    };
+    let known = functions().get(&addr).cloned();
+    known.unwrap_or_else(|| {
         let types = image
             .codeview
             .function_types(image, addr)
             .or_else(|| read_function_types(image, addr, TypeDetails::Complete))
             .map(Arc::new);
-        cache
-            .functions
-            .lock()
-            .expect("function types lock")
-            .insert(addr, types.clone());
+        functions().insert(addr, types.clone());
         types
-    });
-    let mut types = types.as_deref()?.clone();
+    })
+}
+
+/// What the unit of the function that `types` declares defines, read when first asked for.
+///
+/// # Panics
+///
+/// Panics if the unit types lock was poisoned by another thread.
+pub fn unit_types(image: &Image, types: &FunctionTypes) -> Arc<UnitTypes> {
     let unit = types.source.function.unit;
     if unit == super::codeview::SOURCE {
-        return Some(types);
+        return image.codeview.unit_types();
     }
     let abi = types.abi.ok();
-    let shared = cache
+    let shared = image
+        .function_types
         .units
         .lock()
         .expect("unit types lock")
         .entry((unit, abi.is_some()))
         .or_default()
         .clone();
-    if let Some(shared) = shared.get_or_init(|| UnitTypes::read(image, unit, abi)) {
-        types.globals.clone_from(&shared.globals);
-        types.members.clone_from(&shared.members);
-        types.embedded_members.clone_from(&shared.embedded_members);
-        types.union_members.clone_from(&shared.union_members);
-        types.definitions.clone_from(&shared.definitions);
-    }
-    Some(types)
+    shared
+        .get_or_init(|| Arc::new(UnitTypes::read(image, unit, abi).unwrap_or_default()))
+        .clone()
 }
 
 pub fn has_promoted_parameters(image: &Image, addr: u64) -> bool {
@@ -761,7 +751,6 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             continue;
         }
         return Some(FunctionTypes {
-            globals: Vec::new(),
             locals,
             registers,
             params,
@@ -770,10 +759,6 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
             ret_aggregate_size,
             param_aggregate_sizes,
             variadic,
-            members: Vec::new(),
-            embedded_members: Vec::new(),
-            union_members: Vec::new(),
-            definitions: Vec::new(),
             param_layouts,
             ret_layout,
             abi,
@@ -787,14 +772,18 @@ fn read_function_types(image: &Image, addr: u64, details: TypeDetails) -> Option
     None
 }
 
-/// What the types of every function of a unit include.
-#[derive(Debug)]
-struct UnitTypes {
-    globals: Vec<(u64, CType, u64)>,
-    members: Vec<Member>,
-    embedded_members: Vec<Member>,
-    union_members: Vec<Member>,
-    definitions: Vec<Definition>,
+/// What the types of a unit's functions have in common.
+#[derive(Debug, Default)]
+pub struct UnitTypes {
+    pub globals: Vec<(u64, CType, u64)>,
+    pub members: Vec<Member>,
+    /// The structures and unions held by value inside another, each by its
+    /// path and offset in the outermost.
+    pub embedded_members: Vec<Member>,
+    /// The members of a union, at whatever depth, that `members` leaves out for
+    /// another at the same offset.
+    pub union_members: Vec<Member>,
+    pub definitions: Vec<Definition>,
 }
 
 impl UnitTypes {
@@ -826,7 +815,7 @@ pub struct TypeCache {
     units: Mutex<FxHashMap<(u64, bool), UnitCell>>,
 }
 
-type UnitCell = Arc<OnceLock<Option<UnitTypes>>>;
+type UnitCell = Arc<OnceLock<Arc<UnitTypes>>>;
 
 /// The entries `entry` takes what it does not say from: the abstract instance an
 /// out-of-line copy of an inlined function refers to, or the declaration a

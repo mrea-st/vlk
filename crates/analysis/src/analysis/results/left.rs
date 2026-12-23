@@ -6,7 +6,7 @@ use vlk_ir::ir::visit::statement_writes_register;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Function;
 use vlk_program::program::{Program, Returned, Summary};
-use vlk_types::types::CType;
+use vlk_types::types::{CType, Param};
 
 use crate::analysis::signature::Signature;
 use crate::lift::pairs32;
@@ -64,7 +64,7 @@ fn stated(program: &Program, addr: u64) -> Option<CType> {
         return Some(declaration.signature.ret.clone());
     }
     vlk_loader::loader::dwarf::function_types(image, addr)
-        .and_then(|types| types.ret)
+        .and_then(|types| types.ret.clone())
         .or_else(|| pairs32::types(program, addr).map(|(_, ret)| ret))
 }
 
@@ -175,14 +175,14 @@ fn returns_pointer(
     program: &Program,
     function: &Function,
     blocks: &[Block],
-    signature: &Signature,
+    params: &[Param],
 ) -> bool {
     let image = program.image();
     let mut ir = FunctionIr::single_block(image.isa, Vec::new());
     ir.convention = crate::lift::convention_of(program, function.addr);
     ir.ret_type = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
     ir.big_endian = image.byte_order() == Some(object::Endianness::Big);
-    ir.params.clone_from(&signature.params);
+    ir.params = params.to_vec();
     ir.blocks = blocks.to_vec();
     crate::passes::memory::promote_frame_slots(&mut ir);
     crate::analysis::typing::apply_pointer_return_with(&mut ir, &|stmt| {
@@ -192,12 +192,14 @@ fn returns_pointer(
 }
 
 /// What the function at `function`, lifted as `blocks`, leaves in the return register.
-/// `summary` is the rest of what is known of it.
+/// `summary` is the rest of what is known of it, and `typed` gives its parameters with
+/// the types the body shows, which `signature` may lack.
 pub(crate) fn left(
     program: &Program,
     function: &Function,
     blocks: &[Block],
     signature: &Signature,
+    typed: impl FnOnce() -> Vec<Param>,
     summary: &Summary,
 ) -> Left {
     let image = program.image();
@@ -290,12 +292,13 @@ pub(crate) fn left(
         Returned::Integer(bytes)
     } else if summary.narrow_return {
         Returned::Integer(4)
-    } else if (signature.params.iter().any(|param| param.ty.is_pointer())
-        || sources
-            .iter()
-            .any(|source| matches!(source, Source::Call(_))))
-        && values().all(|value| may_be_pointer(value, frame))
-        && returns_pointer(program, function, blocks, signature)
+    } else if values().all(|value| may_be_pointer(value, frame))
+        && let params = typed()
+        && (params.iter().any(|param| param.ty.is_pointer())
+            || sources
+                .iter()
+                .any(|source| matches!(source, Source::Call(_))))
+        && returns_pointer(program, function, blocks, &params)
     {
         Returned::Pointer
     } else {

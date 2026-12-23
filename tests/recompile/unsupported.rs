@@ -289,7 +289,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             1,
             "uint64_t data = 41;",
             "data == 41 && status == 41",
-            "ldapr",
+            "__atomic_load_n",
         ),
         (
             "acquire_offset",
@@ -297,7 +297,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             1,
             "uint64_t data = UINT64_C(0x12345678ffffffff);",
             "status == 0x12345678",
-            "ldapr",
+            "__atomic_load_n",
         ),
         (
             "acquire_low_word",
@@ -305,7 +305,7 @@ fn printed_arm64_exclusive_and_system_operations_preserve_memory() {
             1,
             "uint64_t data = UINT64_C(0x1234567887654321);",
             "status == UINT64_C(0x87654321) && data == UINT64_C(0x1234567887654321)",
-            "ldapr %x0",
+            "__atomic_load_n",
         ),
         (
             "exclusive_low_word",

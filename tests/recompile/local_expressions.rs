@@ -433,11 +433,18 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
     let candidate = printed_candidate(
         synthetic_ir(
             "masked_float_assignment",
-            vec![Param {
-                index: 7,
-                name: "p".into(),
-                ty: CType::pointer_to(CType::U64),
-            }],
+            vec![
+                Param {
+                    index: 7,
+                    name: "p".into(),
+                    ty: CType::pointer_to(CType::U64),
+                },
+                Param {
+                    index: 6,
+                    name: "bits".into(),
+                    ty: CType::U64,
+                },
+            ],
             CType::U64,
             vec![
                 Stmt::assign(
@@ -449,7 +456,7 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
                         BinOp::And,
                         Expr::Apply {
                             op: Operation::FloatAdd(Precision::Single),
-                            args: vec![Expr::Const(0x3f80_0000), Expr::Const(0xbf80_0000)],
+                            args: vec![Expr::Const(0x3f80_0000), Expr::reg(6, 64)],
                         },
                         Expr::Const(0xffff_ffff),
                     ),
@@ -458,7 +465,7 @@ fn printed_masked_float_expressions_keep_their_assignment_conversion() {
                 Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
             ],
         ),
-        vec![vec![REGION]],
+        vec![vec![REGION, 0xbf80_0000], vec![REGION, 0x4000_0000]],
     );
     assert!(
         common::unnumbered(&candidate.code).contains("uint32_t v ="),

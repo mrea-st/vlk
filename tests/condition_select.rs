@@ -349,31 +349,16 @@ fn pc_load_modes() {
                 "{code}\nstatic uint32_t table[2];\n\
                  static uint32_t destination(uint32_t a, uint32_t b) {{ (void)a; return b; }}\n\
                  int main(void) {{ table[1] = (uint32_t)(uintptr_t)destination; \
-                 return pc_load_{mode}(0, (uint32_t)(uintptr_t)table) != \
+                 return (uint32_t)pc_load_{mode}(0, (uint32_t)(uintptr_t)table) != \
                  (uint32_t)(uintptr_t)&table[1]; }}\n"
             );
-            let source_path = out.join(format!("pc-{mode}.c"));
-            let binary_path = out.join(format!("pc-{mode}"));
-            std::fs::write(&source_path, source).unwrap();
-            assert!(
-                Command::new("clang")
-                    .args([
-                        "-std=c11",
-                        "-O2",
-                        "-Werror",
-                        "-Wno-int-to-pointer-cast",
-                        "-Wno-deprecated-non-prototype",
-                        "-fno-pie",
-                        "-no-pie",
-                    ])
-                    .arg(source_path)
-                    .arg("-o")
-                    .arg(&binary_path)
-                    .status()
-                    .unwrap()
-                    .success()
+            // Whether the word that holds the address of the table prints as a
+            // pointer is not what this checks.
+            common::compiler::run_c_with(
+                &format!("pc-load-{mode}"),
+                &["-Wno-int-conversion", "-fno-pie", "-no-pie"],
+                &source,
             );
-            assert!(Command::new(binary_path).status().unwrap().success());
         }
     }
 }

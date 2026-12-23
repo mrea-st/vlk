@@ -235,7 +235,7 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
             });
     }
     if n.is_none() {
-        out.statement(depth, &render_stmt(init, ctx), init.origin());
+        out.statement(depth, render_stmt(init, ctx), init.origin());
     }
     let inner = if n.is_none() {
         let count = render_expr(&Expr::reg(count.index, 64), ctx);
@@ -251,14 +251,14 @@ fn print_replacement(replacement: Replacement<'_>, depth: usize, ctx: &Ctx<'_>) 
                 pointer,
                 Expr::bin(BinOp::Add, Expr::reg(pointer.index, 64), bytes.clone()),
             );
-            out.statement(inner, &render_stmt(&stmt, ctx), None);
+            out.statement(inner, render_stmt(&stmt, ctx), None);
         }
     }
     if n.is_none() {
         out.line(depth, "}", None);
     }
     let last = Stmt::assign(count, Expr::Const(0));
-    out.statement(depth, &render_stmt(&last, ctx), None);
+    out.statement(depth, render_stmt(&last, ctx), None);
     out
 }
 

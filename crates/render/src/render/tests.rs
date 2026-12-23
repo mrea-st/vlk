@@ -687,6 +687,7 @@ fn variables_are_declared_with_the_types_their_uses_give() {
                 count,
                 Expr::bin(BinOp::Shr, Expr::reg(6, 64), Expr::Const(1)),
             ),
+            Stmt::store(Expr::Const(0x5000), Expr::reg(count, 64), 8),
             assign(
                 pointer,
                 Expr::bin(BinOp::Add, Expr::reg(pointer, 64), Expr::reg(count, 64)),
@@ -818,13 +819,13 @@ fn a_counter_kept_to_32_bits_is_a_32_bit_variable() {
     }];
     let text = rendered(&ir);
     assert!(text.contains("    int32_t result = 0;\n"), "{text}");
-    assert!(text.contains("result = (uint32_t)result + 1;"), "{text}");
+    assert!(text.contains("result += 1U;"), "{text}");
     assert!(text.contains("*a0 = result;"), "{text}");
     ir.variable_registers.insert(counter, 0);
     ir.debug_registers.push((0, "total".to_owned()));
     let text = rendered(&ir);
     assert!(text.contains("    int32_t total = 0;\n"), "{text}");
-    assert!(text.contains("total = (uint32_t)total + 1;"), "{text}");
+    assert!(text.contains("total += 1U;"), "{text}");
     assert!(text.contains("*a0 = total;"), "{text}");
 }
 
@@ -1522,7 +1523,7 @@ fn a_go_callee_takes_its_float_arguments_as_numbers() {
     ir.callee_mut(0x1000).floats = Some(1);
     let text = rendered(&ir);
     assert!(
-        text.contains(", -(((union { uint64_t bits; double value; }){ .bits = v2 }).value));")
+        text.contains(", -((union { uint64_t bits; double value; }){ .bits = v2 }).value);")
             && !text.contains(".bits);"),
         "{text}"
     );
@@ -3095,6 +3096,36 @@ fn runtime_type_names_cannot_start_a_c_identifier_with_a_digit() {
 
 /// The analysed body of the function named `name`, or a C++ function of that name with
 /// any parameters, in `tests/fixtures/{fixture}`.
+/// `ir` with the table its indirect call reads the target from loaded on its own, as
+/// where something kept the analysis from joining the two.
+pub(super) fn with_table_loaded_apart(mut ir: FunctionIr) -> FunctionIr {
+    fn take(value: &mut Expr, register: Expr) -> Option<Expr> {
+        match value {
+            Expr::Load { .. } => Some(std::mem::replace(value, register)),
+            Expr::Bin { lhs, .. } => take(lhs, register),
+            _ => None,
+        }
+    }
+    let table = RegRef {
+        index: VARIABLE_BASE + 100,
+        width: 64,
+    };
+    let stmts = &mut ir.blocks[0].stmts;
+    let (position, load) = stmts
+        .iter_mut()
+        .enumerate()
+        .find_map(|(position, stmt)| match &mut stmt.kind {
+            StmtKind::Call(Call {
+                through: Some(Expr::Load { addr, .. }),
+                ..
+            }) => Some((position, take(addr, Expr::reg(table.index, 64))?)),
+            _ => None,
+        })
+        .expect("a call through a table");
+    stmts.insert(position, Stmt::assign(table, load));
+    ir
+}
+
 pub(super) fn fixture_function(
     fixture: &str,
     name: &str,
@@ -3634,7 +3665,7 @@ fn a_call_leaves_the_address_of_its_result_only_where_the_abi_says_so() {
         });
         let code = rendered(&ir);
         assert_eq!(
-            code.contains("(uint64_t)call_values"),
+            code.contains(")call_values;"),
             returned_pointer.is_some(),
             "{code}"
         );

@@ -9,11 +9,13 @@ mod types;
 #[cfg(test)]
 use inputs::type_stream;
 
-use crate::loader::{Image, dwarf::FunctionTypes};
+use crate::loader::Image;
+use crate::loader::dwarf::{FunctionTypes, UnitTypes};
 use object::{Object, ObjectSection, SectionIndex};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 pub(super) const SOURCE: u64 = u64::MAX;
 
@@ -24,10 +26,7 @@ pub struct CodeViewData {
     pub procedures: Vec<Procedure>,
     /// The procedure at each address, none where several begin there.
     by_address: std::sync::OnceLock<FxHashMap<u64, Option<usize>>>,
-    definitions: std::sync::OnceLock<(
-        Vec<vlk_types::types::Definition>,
-        Vec<vlk_types::types::Member>,
-    )>,
+    unit: std::sync::OnceLock<Arc<UnitTypes>>,
 }
 
 #[derive(Debug)]
@@ -36,7 +35,7 @@ pub struct Procedure {
     size: u64,
     name: String,
     signature: Option<FunctionTypes>,
-    /// None where the unwind information does not tell it.
+    /// None where neither the unwind information nor the debug information tells it.
     frame: Option<locations::Frame>,
     variables: Vec<(String, u32, u16, i64)>,
 }
@@ -66,7 +65,7 @@ impl CodeViewData {
         });
         let procedure = &self.procedures[by_address.get(&addr).copied().flatten()?];
         let mut signature = procedure.signature.clone()?;
-        let (definitions, members) = self.definitions.get_or_init(|| self.types.definitions());
+        let unit = self.unit_types();
         for ty in signature
             .params
             .iter_mut()
@@ -77,7 +76,8 @@ impl CodeViewData {
             while let vlk_types::types::CType::Pointer(inner) = target {
                 if let vlk_types::types::CType::Named(name) = inner.as_ref()
                     && name.starts_with("struct ")
-                    && !definitions
+                    && !unit
+                        .definitions
                         .iter()
                         .any(|definition| definition.name == *name)
                 {
@@ -87,10 +87,20 @@ impl CodeViewData {
                 target = inner;
             }
         }
-        signature.definitions = definitions.clone();
-        signature.members = members.clone();
         signature.locals = symbols::locals(self, image, procedure);
         Some(signature)
+    }
+
+    pub(super) fn unit_types(&self) -> Arc<UnitTypes> {
+        let read = || {
+            let (definitions, members) = self.types.definitions();
+            Arc::new(UnitTypes {
+                definitions,
+                members,
+                ..UnitTypes::default()
+            })
+        };
+        self.unit.get_or_init(read).clone()
     }
 }
 
@@ -123,10 +133,9 @@ pub fn read(
     };
     let frames = locations::frames(file, bases);
     for procedure in &mut data.procedures {
-        procedure.frame = match frames.get(&procedure.addr) {
-            Some(frame) => frame.clone(),
-            None => Some(locations::Frame::default()),
-        };
+        if let Some(frame) = frames.get(&procedure.addr) {
+            procedure.frame.clone_from(frame);
+        }
     }
     data
 }

@@ -1,4 +1,4 @@
-mod declarations;
+pub(super) mod declarations;
 mod definitions;
 mod layouts;
 mod output;
@@ -398,6 +398,7 @@ impl Prepared {
             .precision();
         let variable_types =
             vlk_analysis::passes::printed_variables::types(&mut split, &prototypes, returned);
+        let split_from_nodes = split_locations.is_some();
         if let Some(locations) = split_locations {
             super::structure::lower::coalesce_render_variables(
                 &mut split,
@@ -407,6 +408,7 @@ impl Prepared {
             );
         }
         let ir = &split;
+        let printed = (!split_from_nodes).then(|| super::structure::lower::printed(ir, &nodes));
         let roles = naming::roles::infer_with_nodes(ir, symbols, &nodes);
         if let Some(logical) = &mut logical {
             resolve_logical_names(logical, ir, &locals, &variable_types);
@@ -430,6 +432,7 @@ impl Prepared {
             },
             PreparedBody {
                 nodes,
+                printed,
                 roles,
                 block_addresses: self.block_addresses.clone(),
                 landing_pads: self.folded.landing_pads.clone(),
@@ -448,6 +451,8 @@ struct EntryStorage<'a> {
 
 struct PreparedBody {
     nodes: Vec<Node>,
+    /// The nodes as blocks, where the function rendered was not made from them.
+    printed: Option<FunctionIr>,
     block_addresses: rustc_hash::FxHashSet<u64>,
     landing_pads: Vec<(u64, Vec<(u64, u64)>)>,
     roles: naming::roles::Roles,
@@ -464,6 +469,7 @@ fn render_with(
 ) -> Rendered {
     let PreparedBody {
         mut nodes,
+        printed,
         roles,
         block_addresses,
         landing_pads,
@@ -652,7 +658,8 @@ fn render_with(
         names.insert(*index, snapshot);
     }
     let mut call_reserved = super::names::Names::over(shared_all, reserved.iter().cloned());
-    let mut call_outputs = calls::Outputs::new(ir, &machine, &mut call_reserved);
+    let mut call_outputs =
+        calls::Outputs::new(printed.as_ref().unwrap_or(ir), &machine, &mut call_reserved);
     if !symbols.objc_selectors.is_empty() {
         call_outputs.find_selector_slots(ir);
     }
@@ -730,7 +737,11 @@ fn render_with(
         declared_bindings: incoming
             .iter()
             .map(|incoming| incoming.register())
-            .chain(logical.iter().flat_map(|logical| logical.bound_registers()))
+            .chain(
+                logical
+                    .iter()
+                    .flat_map(|logical| logical.declared.iter().copied()),
+            )
             .collect(),
         symbols,
         globals: {
@@ -886,10 +897,7 @@ fn render_with(
             .site_results()
             .filter(|count| body.contains(&super::results::type_name(*count))),
     );
-    let declarations::Declarations {
-        text: mut declarations,
-        candidates,
-    } = declarations::emit(declarations::Input {
+    let mut declarations = declarations::emit(declarations::Input {
         ctx: &ctx,
         mentions: &mentions,
         variadic,
@@ -906,19 +914,13 @@ fn render_with(
         variable_types: &variable_types,
         decls: &decls,
     });
-    super::initializers::fold(&mut declarations, &mut lines, candidates.into_iter());
-    for group in &vector_groups {
-        let declared = format!("struct vlk_vector {} = ", group.name);
-        for line in &mut lines.lines {
-            if let Some(value) = line.text.strip_prefix(&declared)
-                && let Some(value) = value.strip_prefix("(struct vlk_vector)")
-            {
-                line.text = format!("{declared}{value}");
-            }
-        }
-    }
-    if !declarations.trim().is_empty() {
-        output.declarations = declarations;
+    super::initializers::fold(&mut declarations, &mut lines);
+    if !declarations.is_empty() {
+        output.declarations = declarations
+            .iter()
+            .map(|declaration| declaration.line())
+            .collect();
+        output.declarations.push('\n');
     }
     output.body = lines.text();
     output.drop_unused_structures();
@@ -1173,7 +1175,7 @@ fn render_body(
         }
         if candidate.casts() <= body.casts()
             && candidate.lines.len() <= body.lines.len()
-            && candidate.gotos() <= body.gotos()
+            && candidate.jumps() <= body.jumps()
         {
             body = candidate;
         } else {
@@ -1204,6 +1206,12 @@ pub fn code_mentions(text: &str, name: &str) -> bool {
 }
 
 pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
+    identifiers(text).filter_map(|(member, name)| (!member).then_some(name))
+}
+
+/// The identifiers of `text` outside comments and literals, and whether each is that
+/// of a member.
+fn identifiers(text: &str) -> impl Iterator<Item = (bool, &str)> {
     let bytes = text.as_bytes();
     let mut at = 0;
     let mut member = false;
@@ -1240,11 +1248,7 @@ pub(super) fn code_names(text: &str) -> impl Iterator<Item = &str> {
                 while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
                     at += 1;
                 }
-                let is_member = member;
-                member = false;
-                if !is_member {
-                    return Some(&text[start..at]);
-                }
+                return Some((std::mem::take(&mut member), &text[start..at]));
             } else {
                 if !bytes[at].is_ascii_whitespace() {
                     member = bytes[at] == b'.';

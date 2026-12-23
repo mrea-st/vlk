@@ -216,7 +216,7 @@ pub(crate) fn callee_results(
             .map(|prototype| (prototype.ret.clone(), prototype.variadic))
     } else {
         vlk_loader::loader::dwarf::function_types(image, target)
-            .and_then(|types| types.ret.map(|ret| (ret, types.variadic)))
+            .and_then(|types| types.ret.clone().map(|ret| (ret, types.variadic)))
             .or_else(|| {
                 function
                     .name

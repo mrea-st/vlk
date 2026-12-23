@@ -5,6 +5,7 @@ use super::{
     BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, Operation, RDX, hold, operand,
     operand_width, write_operand,
 };
+use crate::lift::flags::{ADJUST, OVERFLOW, PARITY, SIGN};
 use vlk_ir::ir::semantics::mask;
 
 pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()> {
@@ -18,7 +19,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             let (kept, source) = (operand(instruction, 1)?, operand(instruction, 2)?);
             let inverted = Expr::bin(BinOp::Xor, kept, Expr::constant(mask(u32::from(width))));
             let value = Expr::bin(BinOp::And, inverted, source);
-            lifter.set_flags(Flags::logic_at(value.clone(), u32::from(width)));
+            let flags = Flags::logic_at(value.clone(), u32::from(width));
+            lifter.set_flags(flags.without(PARITY | ADJUST));
             value
         }
         // The lowest one alone, everything up to it, and all but it. Only `blsi` sets
@@ -54,7 +56,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
             );
             let shifted = below(&start, bits, binary(BinOp::Shr, &source, &start), zero());
             let field = low_bits(shifted, &length, bits);
-            lifter.set_flags(Flags::logic_at(field.clone(), u32::from(width)));
+            let flags = Flags::logic_at(field.clone(), u32::from(width));
+            lifter.set_flags(flags.without(SIGN | PARITY | ADJUST));
             field
         }
         Mnemonic::Bzhi => {
@@ -114,8 +117,8 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
     Some(())
 }
 
-/// Writes `value` with the zero and sign flags of it and the carry given. The overflow,
-/// which is clear, stays unknown.
+/// Writes `value` with the zero and sign flags of it, the carry given and the overflow
+/// clear.
 fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Expr) {
     let width = operand_width(instruction, 0).map_or(64, u32::from);
     let value = if width < 64 {
@@ -123,7 +126,9 @@ fn result(lifter: &mut Lifter, instruction: &Instruction, value: Expr, carry: Ex
     } else {
         value
     };
-    lifter.set_flags(Flags::shift(value.clone(), carry));
+    let clear = Flags::overflow(Expr::constant(0));
+    let flags = Flags::shift(value.clone(), carry).without(PARITY | ADJUST);
+    lifter.set_flags(flags.keeping(OVERFLOW, Some(&clear)));
     write_operand(lifter, instruction, 0, value);
 }
 

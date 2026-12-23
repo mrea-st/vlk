@@ -1,6 +1,7 @@
 mod loops;
 
-use super::lines::Body;
+use super::lines::{Body, Code};
+use super::stmt::Assignment;
 use super::{
     Call, Ctx, Expr, Node, Stmt, StmtKind, calls, condition, conformed, expr, int, narrow_write,
     render_stmt, type_of,
@@ -91,7 +92,7 @@ pub(super) fn render_nodes(nodes: &[Node], depth: usize, out: &mut Body, ctx: &C
             .or_else(|| super::transfers::render(&nodes[index..], ctx))
         {
             let origin = merged_effect_origin(&nodes[index..index + count]);
-            out.statement(depth, &text, origin);
+            out.statement(depth, Body::of_text(&text), origin);
             index += count;
             continue;
         }
@@ -200,17 +201,17 @@ fn compare_exchange(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
         13,
     );
     let pointer = ctx.pointer_types.get(&dest.index);
-    let text = format!(
-        "{} = {};",
-        ctx.register(dest.index, dest.width),
-        narrow_write(
-            dest.index,
-            dest.width,
-            conformed(loaded, call, pointer, ctx).text,
-            ctx
-        )
+    let value = narrow_write(
+        dest.index,
+        dest.width,
+        conformed(loaded, call, pointer, ctx).text,
+        ctx,
     );
-    out.line(depth, text, merged_effect_origin(&nodes[..2]));
+    let assignment = Assignment::plain(
+        ctx.register(dest.index, dest.width),
+        int::Printed::opaque(value, 0),
+    );
+    out.line(depth, assignment, merged_effect_origin(&nodes[..2]));
     Some(2)
 }
 
@@ -304,7 +305,7 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
         )),
         Some(Node::Stmt(next)),
     ) = (nodes.first(), nodes.get(1))
-        && let Some(text) = fused_call(call, next, ctx)
+        && let Some(code) = fused_call(call, next, ctx)
     {
         let at = match next {
             Stmt {
@@ -334,17 +335,17 @@ fn call_with_reader(nodes: &[Node], depth: usize, out: &mut Body, ctx: &Ctx<'_>)
             } => *at,
             _ => None,
         };
-        out.statement(depth, &text, at);
+        out.line(depth, code, at);
         out.commented.extend(call.origin());
         return Some(2);
     }
     None
 }
 
-fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
+fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<Code> {
     if let StmtKind::Ret { value, .. } = &next.kind {
         return calls::returned(call, value, ctx)
-            .map(|text| format!("{text}{}", via_comment(call, ctx)));
+            .map(|text| format!("{text}{}", via_comment(call, ctx)).into());
     }
     let Some(result) = calls::scalar_fusion(call, ctx) else {
         return None;
@@ -371,7 +372,10 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
             && takes(value) =>
         {
             let target = super::stmt::assignment(next, ctx)?.target;
-            Some(format!("{target} = {};{comment}", call_text.text))
+            Some(Code::Assignment(
+                Assignment::plain(target, call_text),
+                comment,
+            ))
         }
         StmtKind::Assign { value, dest, .. }
             if result.index < vlk_ir::ir::VARIABLE_BASE
@@ -380,7 +384,10 @@ fn fused_call(call: &Stmt, next: &Stmt, ctx: &Ctx<'_>) -> Option<String> {
                 && takes(value) =>
         {
             let target = super::stmt::assignment(next, ctx)?.target;
-            Some(format!("{target} = {};{comment}", call_text.text))
+            Some(Code::Assignment(
+                Assignment::plain(target, call_text),
+                comment,
+            ))
         }
         _ => None,
     }
@@ -452,12 +459,8 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
     match node {
         Node::Stmt(stmt) => {
             // A call's own line is the first: what else it returns follows.
-            let mut text = render_stmt(stmt, ctx);
-            text.insert_str(
-                text.find('\n').unwrap_or(text.len()),
-                &via_comment(stmt, ctx),
-            );
-            out.statement(depth, &text, stmt.origin());
+            let statement = render_stmt(stmt, ctx).with_comment(&via_comment(stmt, ctx));
+            out.statement(depth, statement, stmt.origin());
             if stmt.call().is_some() {
                 out.commented.extend(stmt.origin());
             }
@@ -477,7 +480,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                     None,
                 );
             }
-            out.line(depth.saturating_sub(1), format!("L_{address:x}:"), None);
+            out.line(depth.saturating_sub(1), Code::Label(*address), None);
         }
         Node::If {
             cond,
@@ -564,7 +567,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
             out.line(depth, format!("switch ({}) {{", printed.text), *at);
             for (values, body) in arms {
                 for label in case_labels(values, printed.ty) {
-                    out.line(depth, format!("{label}:"), None);
+                    out.line(depth, Code::Case(label), None);
                 }
                 render_nodes(body, depth + 1, out, ctx);
                 if !super::structure::ends(body) {
@@ -598,7 +601,7 @@ pub(super) fn render_node(node: &Node, depth: usize, out: &mut Body, ctx: &Ctx<'
                 _ => false,
             };
             if default.is_some() || !covered {
-                out.line(depth, "default:", None);
+                out.line(depth, Code::Case("default".to_owned()), None);
             }
             match default {
                 Some(body) => render_nodes(body, depth + 1, out, ctx),

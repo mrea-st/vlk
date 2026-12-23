@@ -32,7 +32,7 @@ pub(crate) fn declared_result(program: &Program, addr: u64) -> Option<CType> {
         vlk_prototypes::prototypes::runtime(function.name.as_deref()?)
     };
     types
-        .and_then(|types| types.ret)
+        .and_then(|types| types.ret.clone())
         .or_else(typed)
         .or_else(|| {
             if debugged {

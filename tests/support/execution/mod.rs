@@ -161,22 +161,22 @@ static uint64_t vlk_hash(uint64_t seed, uint64_t key) {
     value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
     return value ^ (value >> 31);
 }
-static float vlk_f32(uint64_t bits) {
+static float vlk_float(uint64_t bits) {
     float value;
     __builtin_memcpy(&value, &bits, sizeof value);
     return value;
 }
-static double vlk_f64(uint64_t bits) {
+static double vlk_double(uint64_t bits) {
     double value;
     __builtin_memcpy(&value, &bits, sizeof value);
     return value;
 }
-static uint64_t vlk_f32_bits(float value) {
+static uint64_t vlk_float_bits(float value) {
     uint64_t bits = 0;
     __builtin_memcpy(&bits, &value, sizeof value);
     return bits;
 }
-static uint64_t vlk_f64_bits(double value) {
+static uint64_t vlk_double_bits(double value) {
     uint64_t bits;
     __builtin_memcpy(&bits, &value, sizeof value);
     return bits;
@@ -2707,8 +2707,8 @@ pub fn program(
             .iter()
             .enumerate()
             .map(|(position, ty)| match mode {
-                _ if ty == "float" => format!("vlk_f32(a[{position}])"),
-                _ if ty == "double" => format!("vlk_f64(a[{position}])"),
+                _ if ty == "float" => format!("vlk_float(a[{position}])"),
+                _ if ty == "double" => format!("vlk_double(a[{position}])"),
                 Mode::Registers => format!("a[{position}]"),
                 Mode::Memory if ty.trim_end().ends_with('*') => {
                     format!("(void *)(uintptr_t)a[{position}]")
@@ -2729,8 +2729,8 @@ pub fn program(
             )
         } else {
             let convert = match candidate.ir.ret_type.precision() {
-                Some(Precision::Single) => "vlk_f32_bits",
-                Some(Precision::Double) => "vlk_f64_bits",
+                Some(Precision::Single) => "vlk_float_bits",
+                Some(Precision::Double) => "vlk_double_bits",
                 None => "(uint64_t)",
             };
             writeln!(text, "    case {index}: return {convert}({call});")

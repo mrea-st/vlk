@@ -77,7 +77,8 @@ fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
         let Some(types) = vlk::loader::dwarf::function_types(binary.image(), address) else {
             continue;
         };
-        for definition in &types.definitions {
+        let unit = vlk::loader::dwarf::unit_types(binary.image(), &types);
+        for definition in &unit.definitions {
             let Some(text) = definitions.get(definition.name.as_str()) else {
                 continue;
             };
@@ -89,7 +90,7 @@ fn wrong_layouts(path: &Path, scratch: &Path) -> (String, usize) {
                 &format!("sizeof({})", definition.name),
                 definition.size,
             );
-            for member in types.members.iter().chain(&types.embedded_members) {
+            for member in unit.members.iter().chain(&unit.embedded_members) {
                 let first = member.name.split('.').next().expect("a name");
                 if definition.name.split_once(' ').expect("a tag").1 != member.structure
                     || !definition.fields.iter().any(|field| field == first)

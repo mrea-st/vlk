@@ -1,7 +1,7 @@
 use rustc_hash::FxHashSet;
 
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::{collect_reads, reads_memory};
+use vlk_ir::ir::visit::{collect_reads, reads_memory, reads_register};
 use vlk_ir::ir::{Block, Cond, Expr, FLAG_OPERANDS, MachineInstruction, RegRef, Stmt, StmtKind};
 
 use super::{carry, constants, flags};
@@ -184,6 +184,46 @@ impl Emitter {
     pub(super) fn set_flags(&mut self, flags: Option<flags::Flags>) {
         self.flags.pending = flags;
         self.flags.written = true;
+        // Flags of more instructions than their operands' registers can keep.
+        if let Some(flags) = &mut self.flags.pending
+            && flags.operands_mut().len() > FLAG_OPERANDS.len()
+        {
+            *flags = flags.settled();
+            for position in 0..flags.operands_mut().len() {
+                self.save_operand(position);
+            }
+        }
+    }
+
+    /// Moves an operand of the pending flags into a register none of the others reads:
+    /// without one the flags are unknown.
+    fn save_operand(&mut self, position: usize) {
+        let Some(flags) = &mut self.flags.pending else {
+            return;
+        };
+        let mut operands = flags.operands_mut();
+        let read = |slot| {
+            operands
+                .iter()
+                .enumerate()
+                .any(|(other, (operand, _))| other != position && reads_register(operand, slot))
+        };
+        let Some(slot) = std::iter::once(FLAG_OPERANDS[position])
+            .chain(FLAG_OPERANDS)
+            .find(|slot| !read(*slot))
+        else {
+            self.flags.pending = None;
+            return;
+        };
+        let (operand, width) = &mut operands[position];
+        let value = std::mem::replace(*operand, Expr::reg(slot, *width));
+        self.stmts.push(Stmt::assign(
+            RegRef {
+                index: slot,
+                width: 64,
+            },
+            value,
+        ));
     }
 
     /// Says in `note` that the instruction whose statements begin at `from` is not
@@ -237,29 +277,26 @@ impl Emitter {
     /// Before a write, keeps the pending compare testing the values its flags were set from:
     /// an operand overwritten is recovered from the result or moved into a register of its own.
     pub(super) fn preserve(&mut self, write: Write<'_>) {
-        let Some(flags) = &mut self.flags.pending else {
-            return;
-        };
         let clobbered = |expr: &Expr| match write {
-            Write::Register(index, _) => {
-                let mut reads = FxHashSet::default();
-                collect_reads(expr, &mut reads);
-                reads.contains(&index)
-            }
+            Write::Register(index, _) => reads_register(expr, index),
             Write::Memory => reads_memory(expr),
         };
-        for (slot, operand) in FLAG_OPERANDS.into_iter().zip(flags.operands_mut()) {
+        for position in 0..FLAG_OPERANDS.len() {
+            let Some(flags) = &mut self.flags.pending else {
+                return;
+            };
+            let mut operands = flags.operands_mut();
+            let Some((operand, width)) = operands.get_mut(position) else {
+                return;
+            };
+            let (operand, width) = (&mut **operand, *width);
             if !clobbered(operand) {
                 continue;
             }
-            let width = match vlk_ir::ir::semantics::width(operand) {
-                0 => 64,
-                bits => bits as u8,
-            };
             if let Write::Register(index, Some(value)) = write
                 && !self.conditional
             {
-                if operand == value {
+                if *operand == *value {
                     *operand = Expr::reg(index, width);
                     continue;
                 }
@@ -268,14 +305,7 @@ impl Emitter {
                     continue;
                 }
             }
-            self.stmts.push(Stmt::assign(
-                RegRef {
-                    index: slot,
-                    width: 64,
-                },
-                operand.clone(),
-            ));
-            *operand = Expr::reg(slot, width);
+            self.save_operand(position);
         }
     }
 }

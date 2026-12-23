@@ -652,9 +652,10 @@ fn print_copy(
     if !intervening_statements.is_empty() {
         let statements = intervening_statements
             .iter()
-            .map(|stmt| super::render_stmt(stmt, ctx))
-            .collect::<Vec<_>>()
-            .join("\n    ");
+            .map(|stmt| super::render_stmt(stmt, ctx).text())
+            .collect::<String>()
+            .trim_end()
+            .replace('\n', "\n    ");
         let expressions = format!("{source} {destination} {statements}");
         let mut reserved: rustc_hash::FxHashSet<String> = expressions
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')

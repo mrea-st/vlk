@@ -3,6 +3,7 @@ use rustc_hash::FxHashSet;
 use super::{expression, identity_output, return_type, scalar_fusion, scalar_output};
 use crate::render::expr::{self, Ctx};
 use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
+use crate::render::lines::{Body, Code};
 use crate::render::stmt::Assignment;
 use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::{Call, CallOutput, Expr, Stmt, StmtKind, VARIABLE_BASE};
@@ -120,12 +121,11 @@ fn assigned_value(output: &CallOutput, value: Printed, ctx: &Ctx<'_>) -> Printed
     }
 }
 
-fn render_assignment(output: &CallOutput, value: Printed, ctx: &Ctx<'_>) -> String {
+fn assignment(output: &CallOutput, value: Printed, ctx: &Ctx<'_>) -> Assignment {
     Assignment::plain(
         ctx.register(output.dest.index, output.dest.width),
         assigned_value(output, value, ctx),
     )
-    .statement()
 }
 
 /// The call as the value of its scalar result: the first member when the
@@ -167,6 +167,8 @@ fn value(call: &Stmt, ctx: &Ctx<'_>) -> Printed {
     integer(text, bits, signed, exact)
 }
 
+const ALSO_RETURNED: &str = " /* also returned by the call */";
+
 /// The lines that take what a callee returning a structure returns into
 /// the destinations of `used`, when each is a member of it.
 fn members(
@@ -174,7 +176,7 @@ fn members(
     used: &[(usize, &CallOutput)],
     preserved: &[(usize, u16)],
     ctx: &Ctx<'_>,
-) -> Option<String> {
+) -> Option<Body> {
     let Some(count) = super::results(call, ctx) else {
         return None;
     };
@@ -195,28 +197,30 @@ fn members(
         return None;
     }
     let text = expression(call, ctx);
-    let mut lines = Vec::new();
+    let mut lines = Body::default();
     if let [(output, position)] = positions.as_slice() {
-        lines.push(render_assignment(output, member(&text, *position), ctx));
+        lines.line(0, assignment(output, member(&text, *position), ctx), None);
     } else {
         let Some(name) = ctx.call_outputs.results.get(&count) else {
             return None;
         };
-        lines.push(format!("{name} = {text};"));
+        lines.line(0, format!("{name} = {text};"), None);
         for (output, position) in positions {
-            lines.push(render_assignment(output, member(name, position), ctx));
+            lines.line(0, assignment(output, member(name, position), ctx), None);
         }
     }
     for output in past {
         let Some(source) = ctx.call_outputs.sources.get(&output.register) else {
             return None;
         };
-        lines.push(format!(
-            "{} /* also returned by the call */",
-            render_assignment(output, Printed::word(source.clone()), ctx)
-        ));
+        let value = Printed::word(source.clone());
+        lines.line(
+            0,
+            Code::Assignment(assignment(output, value, ctx), ALSO_RETURNED.to_owned()),
+            None,
+        );
     }
-    Some(lines.join("\n"))
+    Some(lines)
 }
 
 /// The call as it is read in place of the variable it is assigned to.
@@ -332,7 +336,7 @@ pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> O
         .then(|| format!("return {text};"))
 }
 
-pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
+pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> Body {
     let used: Vec<_> = call
         .call_outputs()
         .iter()
@@ -347,7 +351,7 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = expression(call, ctx);
     if let Some(signature) = super::composites::signature(call, ctx) {
         let outputs: Vec<_> = used.iter().map(|(_, output)| *output).collect();
-        let assign = |output: &CallOutput, value: Printed| render_assignment(output, value, ctx);
+        let assign = |output: &CallOutput, value: Printed| assignment(output, value, ctx);
         if let Some(lines) =
             super::composites::returned(call, signature, &text, &outputs, &assign, ctx)
         {
@@ -355,7 +359,7 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
         }
     }
     if used.is_empty() {
-        return format!("{text};");
+        return Body::of(format!("{text};"));
     }
     let scalar = scalar_output(call, ctx);
     let preserved = call.preserved_output_sources();
@@ -367,7 +371,7 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
         && scalar == Some(*output)
         && !preserved.iter().any(|(preserved, _)| preserved == index)
     {
-        return render_assignment(output, scalar_value, ctx);
+        return Body::of(assignment(output, scalar_value, ctx));
     }
     let mut reads = vlk_ir::ir::visit::statement_reads(call);
     reads.extend(
@@ -390,29 +394,31 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
                 .any(|(index, used)| used == output && !preserved.iter().any(|(at, _)| at == index))
         });
         let mut lines = match primary {
-            Some(output) => vec![render_assignment(output, scalar_value, ctx)],
-            None => vec![format!("{text};")],
+            Some(output) => Body::of(assignment(output, scalar_value, ctx)),
+            None => Body::of(format!("{text};")),
         };
         for (index, output) in &used {
             if primary == Some(*output) {
                 continue;
             }
-            let source = match preserved.iter().find(|(at, _)| at == index) {
+            let kept = preserved.iter().find(|(at, _)| at == index);
+            let source = match kept {
                 Some((_, source)) if ctx.names.contains_key(source) => held(*source, ctx),
                 None if void => Printed::word(undefined.clone()),
                 _ => Printed::word(ctx.call_outputs.sources[&output.register].clone()),
             };
-            lines.push(format!(
-                "{}{}",
-                render_assignment(output, source, ctx),
-                if void || preserved.iter().any(|(at, _)| at == index) {
-                    ""
-                } else {
-                    " /* also returned by the call */"
-                },
-            ));
+            let comment = if void || kept.is_some() {
+                ""
+            } else {
+                ALSO_RETURNED
+            };
+            lines.line(
+                0,
+                Code::Assignment(assignment(output, source, ctx), comment.to_owned()),
+                None,
+            );
         }
-        return lines.join("\n");
+        return lines;
     }
     let temporary = &ctx.call_outputs.temporary;
     let most = &ctx.call_outputs.most_held;
@@ -446,7 +452,7 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
         } else {
             (
                 ctx.call_outputs.sources[&output.register].clone(),
-                " /* also returned by the call */",
+                ALSO_RETURNED,
             )
         };
         lines.push(format!("    {temporary}[{at}] = {source};{comment}"));
@@ -454,9 +460,9 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> String {
     for (at, (_, output)) in used.iter().enumerate() {
         lines.push(format!(
             "    {}",
-            render_assignment(output, Printed::word(format!("{temporary}[{at}]")), ctx)
+            assignment(output, Printed::word(format!("{temporary}[{at}]")), ctx).statement()
         ));
     }
     lines.push("}".to_owned());
-    lines.join("\n")
+    Body::of_text(&lines.join("\n"))
 }

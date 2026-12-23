@@ -13,10 +13,10 @@ mod assumption;
 mod block_sets;
 mod candidates;
 mod dead_stores;
+mod entry;
 mod facts;
 mod hints;
 mod horn;
-mod joined_stores;
 mod loops;
 mod poison;
 mod run;
@@ -24,26 +24,23 @@ mod samples;
 mod side;
 pub mod slots;
 mod solver;
-mod state_reads;
-mod store_order;
 #[cfg(test)]
 mod tests;
 mod undefined;
 
 use candidates::{candidates, read};
+use dead_stores::Reread;
 use horn::horn;
-use joined_stores::stores_split;
-use run::{Run, left_on_entry, run, start, starting};
+use run::{Run, Start, left_on_entry, run, start, starting};
 use solver::Stats;
 pub(super) use solver::{Reply, Solver, recalled};
-use store_order::stores_in_order;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Script, Strategy};
+use super::Strategy;
 use vlk_ir::ir::{Block, Expr};
-use vlk_smt::smt::constant;
 
 /// How far each statement of each side finds the stack pointer from its
 /// value on entry; none in a block no edge from the entry reaches.
@@ -170,7 +167,7 @@ pub struct Application {
     /// The slots of the private frame the blocks read and write as registers, which
     /// [`slots::separated`] gives; none in an application as a pass made it.
     pub separated: Option<slots::Separated>,
-    /// The removal of the callee saves and overwritten stores the rewritten side lacks from
+    /// The removal of the stores to the frame the rewritten side lacks from
     /// the function the pass was given, where `before` is what it leaves, as [`thinned`]
     /// gives it.
     pub first: Option<Box<Application>>,
@@ -276,73 +273,12 @@ impl Application {
             Assumption::AlignedStack
         }
     }
-
-    /// The value register `index` enters the function with, in terms of the
-    /// entry symbols `r{index}`: a parameter in two registers joins them,
-    /// one in half a register is that half.
-    fn entry(&self, index: u16) -> String {
-        if let Some((register, shift)) = self.entry_halves.get(&index) {
-            return half(&format!("r{register}"), *shift);
-        }
-        match self.entry_pairs.get(&index) {
-            Some((low, high)) => format!(
-                "(bvor (bvshl r{high} {}) (bvand r{low} {}))",
-                constant(32),
-                constant(0xffff_ffff)
-            ),
-            None => format!("r{index}"),
-        }
-    }
-
-    fn entry_facts<'a>(&self, registers: impl Iterator<Item = &'a u16>) -> Vec<String> {
-        let mut facts = Vec::new();
-        for register in registers {
-            let name = format!("r{register}");
-            if self.narrow_registers.contains(register) {
-                facts.push(format!("(bvult {name} {})", constant(1 << 32)));
-            }
-            if let Some(extension) = self.entry_extensions.get(register) {
-                facts.push(format!("(= {name} {})", extended(&name, *extension)));
-            }
-        }
-        facts
-    }
-}
-
-/// The 64-bit term of `value` with its low bits extended as `extension`
-/// says, and the bits above the extension's width kept.
-fn extended(value: &str, extension: vlk_types::types::Extension) -> String {
-    let (bits, width) = (u32::from(extension.bits), u32::from(extension.width));
-    let low = format!(
-        "((_ {} {}) ((_ extract {} 0) {value}))",
-        if extension.signed {
-            "sign_extend"
-        } else {
-            "zero_extend"
-        },
-        width - bits,
-        bits - 1
-    );
-    if width == 64 {
-        low
-    } else {
-        format!("(concat ((_ extract 63 {width}) {value}) {low})")
-    }
 }
 
 impl Application {
     fn pointer_bits(&self) -> u32 {
         if self.narrow_stack.is_some() { 32 } else { 64 }
     }
-}
-
-/// The 32-bit half of `register` at `shift`.
-fn half(register: &str, shift: u32) -> String {
-    format!(
-        "(bvand (bvlshr {register} {}) {})",
-        constant(u64::from(shift)),
-        constant(0xffff_ffff)
-    )
 }
 
 /// Where a 32-bit architecture's stack pointer is when a function starts:
@@ -476,12 +412,6 @@ fn check_with(
     rlimit: u64,
     bounded_rlimit: u64,
 ) -> Verdict {
-    let read = state_reads::without_unread(application);
-    let application = read.as_ref().unwrap_or(application);
-    let split = stores_split(application);
-    let application = split.as_ref().unwrap_or(application);
-    let ordered = stores_in_order(application);
-    let application = ordered.as_ref().unwrap_or(application);
     let verdict = crate::constants::with(&application.constant_reads, || {
         check_result(application, solver, rlimit, bounded_rlimit)
     });
@@ -605,6 +535,14 @@ fn check_reading(
     {
         verdict =
             verdict.unsure("the walk does not follow whether the function gives a register back");
+    }
+    // Bytes of the frame that differ may be ones no path reads again.
+    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FRAME_LEFT)) {
+        let reason = "bytes of the frame that differ may not be read again";
+        verdict = match walked {
+            Some(Err(reason)) => Verdict::Unchecked(reason),
+            _ => verdict.unsure(reason),
+        };
     }
     match (verdict, walked) {
         (Verdict::Unchecked(_), Some(Err(reason))) => Verdict::Unchecked(reason),
@@ -913,12 +851,14 @@ fn loads(blocks: &[Block]) -> Vec<usize> {
 /// Both sides of every block, run from the entry states, with the
 /// candidate invariants and what holds when the function starts.
 struct Product {
-    blocks: rustc_hash::FxHashMap<u64, usize>,
+    blocks: FxHashMap<u64, usize>,
+    /// What the rewritten side reads of its frame, once two stores need it.
+    reread: OnceCell<Option<Reread>>,
     candidates: Vec<Candidate>,
     /// The registers a candidate makes equal on the two sides.
     registers: Vec<u16>,
     runs: Vec<Run>,
-    start: (Script, Vec<String>),
+    start: Start,
     reached: Vec<bool>,
     entered_again: bool,
     /// The registers each block enters holding what a call left, on the
@@ -993,6 +933,7 @@ impl Product {
             return Err("blocks were added, removed or reordered");
         }
         let blocks = vlk_ir::ir::cfg::index(before);
+        let reread = OnceCell::new();
         let masked = poison::registers(before).ok_or("a register past the masks' registers")?;
         let (mut candidates, all) = candidates(application, every);
         candidates.extend(masked.iter().map(|&register| poison::candidate(register)));
@@ -1030,7 +971,7 @@ impl Product {
                 run(
                     application,
                     index,
-                    &blocks,
+                    (&blocks, &reread),
                     (&candidates, &none),
                     &registers,
                     &Shared::default(),
@@ -1069,6 +1010,7 @@ impl Product {
             .any(|(block, run)| reached[block] && run.edges.iter().any(|edge| edge.target == 0));
         Ok(Self {
             blocks,
+            reread,
             candidates,
             registers,
             runs,
@@ -1089,15 +1031,13 @@ impl Product {
 
     /// What the blocks' runs and the application take on trust.
     fn trusted(&self, application: &Application) -> BTreeSet<Assumption> {
-        let mut assumed = self.start.0.assumed.clone();
-        let mut entered = Script::default();
-        starting(
-            application,
-            &self.registers,
-            &Shared::default(),
-            &mut entered,
+        let mut assumed = self.start.script.assumed.clone();
+        let entered = self.registers.iter().copied().collect();
+        assumed.extend(
+            entry::facts(application, &entered)
+                .iter()
+                .filter_map(|fact| fact.assumption(application)),
         );
-        assumed.extend(entered.assumed);
         for (run, _) in self
             .runs
             .iter()
@@ -1155,17 +1095,13 @@ impl Product {
         if !every.all {
             return false;
         }
-        let numbers: rustc_hash::FxHashMap<String, usize> = every
+        let numbers: FxHashMap<&Candidate, usize> = every
             .candidates
             .iter()
             .enumerate()
-            .map(|(number, candidate)| (format!("{candidate:?}"), number))
+            .map(|(number, candidate)| (candidate, number))
             .collect();
-        let number = |old: &usize| {
-            numbers
-                .get(&format!("{:?}", self.candidates[*old]))
-                .copied()
-        };
+        let number = |old: &usize| numbers.get(&self.candidates[*old]).copied();
         // Those settled prove one another only all together.
         let settled: Option<Vec<BTreeSet<usize>>> = self
             .settled
@@ -1268,10 +1204,10 @@ impl Product {
             for (source, edge) in edges {
                 let (script, assumed, path, holds, target) = match source {
                     None => (
-                        &self.start.0,
-                        String::from("true"),
+                        &self.start.script,
+                        self.start.assumed.clone(),
                         "true",
-                        &self.start.1,
+                        &self.start.holds,
                         0,
                     ),
                     Some(source) => {
@@ -1614,7 +1550,7 @@ impl Product {
         // A register of each side equal to one expression of the other side's registers,
         // as a frame pointer is to the stack pointer plus its offset, when the two sides
         // read each register of the expression as one symbol: the two registers are equal.
-        let mut through: [BTreeMap<String, (&Expr, Vec<u16>)>; 2] = Default::default();
+        let mut through: [FxHashMap<&Expr, Vec<u16>>; 2] = Default::default();
         for &candidate in invariant {
             let (side, register, value) = match &self.candidates[candidate] {
                 (Expr::Reg { .. }, Expr::Reg { .. }) => continue,
@@ -1622,14 +1558,10 @@ impl Product {
                 (value, Expr::Reg { index, width: 64 }) => (1, *index, value),
                 _ => continue,
             };
-            through[side]
-                .entry(format!("{value:?}"))
-                .or_insert_with(|| (value, Vec::new()))
-                .1
-                .push(register);
+            through[side].entry(value).or_default().push(register);
         }
-        for (key, (value, firsts)) in &through[0] {
-            let Some((_, seconds)) = through[1].get(key) else {
+        for (value, firsts) in &through[0] {
+            let Some(seconds) = through[1].get(value) else {
                 continue;
             };
             let mut read = BTreeSet::new();
@@ -1675,7 +1607,7 @@ impl Product {
         run(
             application,
             index,
-            &self.blocks,
+            (&self.blocks, &self.reread),
             (&self.candidates, &self.kept),
             &self.registers,
             shared,

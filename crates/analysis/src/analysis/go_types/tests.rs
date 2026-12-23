@@ -55,10 +55,14 @@ fn an_allocated_slice_keeps_its_type_whatever_the_code_does_with_it() {
         .join("tests/fixtures/go_stripped");
     let image = crate::lift::load(&path).unwrap();
     let types = vlk_loader::loader::go::types::read(&image);
-    let (descriptor, _) = types
-        .layouts
-        .iter()
-        .find(|(_, layout)| layout.definition.name == "struct go_slice")
+    let descriptor = types
+        .names
+        .keys()
+        .find(|descriptor| {
+            types
+                .layout(&image, **descriptor)
+                .is_some_and(|layout| layout.definition.name == "struct go_slice")
+        })
         .expect("a slice descriptor");
     let target = image
         .functions

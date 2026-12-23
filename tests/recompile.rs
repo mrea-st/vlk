@@ -4327,7 +4327,10 @@ static int32_t address_signed(uint64_t value) { ++address_calls; return (int32_t
             );
             ir.value_types.insert(dest, stored.clone());
             let printed = vlk::render::render(&ir, &[], &symbols, &[]);
-            assert!(!printed.contains("uintptr_t"), "{printed}");
+            // Only a pointer that becomes an integer is converted by way of one.
+            let converts =
+                mode == "snapshot" || matches!(name, "pointer_to_integer" | "narrow_pointer");
+            assert!(!printed.contains("uintptr_t") || converts, "{printed}");
             assert_eq!(
                 printed.contains("call_values"),
                 mode == "snapshot",

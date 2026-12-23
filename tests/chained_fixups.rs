@@ -155,7 +155,7 @@ fn chained_calls_and_names_print_as_compilable_c() {
 }
 
 #[test]
-fn fixup_load_errors_identify_the_invalid_pointer() {
+fn a_damaged_pointer_is_named_and_leaves_the_others_known() {
     let path = common::root().join("tests/metadata/chained/arm64.chained.dylib");
     let mut bytes = std::fs::read(&path).unwrap();
     let binary = Binary::open(&path).unwrap();
@@ -166,11 +166,22 @@ fn fixup_load_errors_identify_the_invalid_pointer() {
     let directory = common::scratch("chained-invalid-ordinal");
     let path = directory.join("invalid.dylib");
     std::fs::write(&path, bytes).unwrap();
-    let error = Binary::open(&path).err().unwrap().to_string();
-    assert!(
-        error.contains(&format!("pointer at {slot:#x}: invalid import ordinal")),
-        "{error}"
+    let damaged = Binary::open(&path).unwrap();
+    let unread: Vec<_> = damaged.image().unread.parts().collect();
+    let [(_, 1, cause)] = unread[..] else {
+        panic!("{unread:?}");
+    };
+    assert_eq!(
+        cause,
+        format!("pointer at {slot:#x}: invalid import ordinal")
     );
+    assert_eq!(damaged.image().read_vaddr(slot, 8), None);
+    let imports = |binary: &Binary| {
+        let mut imports = binary.image().imports.clone();
+        imports.remove(&slot);
+        imports
+    };
+    assert_eq!(imports(&damaged), imports(&binary));
 }
 
 #[test]

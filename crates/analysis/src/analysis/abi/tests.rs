@@ -22,7 +22,6 @@ fn aapcs32_types(params: &[(&str, u64)]) -> vlk_loader::loader::dwarf::FunctionT
     };
     let source = vlk_types::types::calls::TypeSource { unit: 0, die: 1 };
     vlk_loader::loader::dwarf::FunctionTypes {
-        globals: Vec::new(),
         locals: Vec::new(),
         registers: Vec::new(),
         params: params
@@ -39,10 +38,6 @@ fn aapcs32_types(params: &[(&str, u64)]) -> vlk_loader::loader::dwarf::FunctionT
         ret_aggregate_size: None,
         param_aggregate_sizes: vec![None; params.len()],
         variadic: false,
-        members: Vec::new(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
-        definitions: Vec::new(),
         param_layouts: params
             .iter()
             .map(|(name, size)| Ok(layout(name, *size)))

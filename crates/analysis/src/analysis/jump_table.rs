@@ -151,8 +151,14 @@ impl Tables<'_> {
     fn entries(&self, jump: &Jump) -> Option<(Expr, Entries)> {
         let entry = jump.entry()?;
         let read = jump.graph.memory.read_of(entry)?;
-        let ways = jump.indexed(&read.address);
         let width = u64::from(read.width);
+        // An index counts entries from where the table is; an address or a distance in
+        // bytes takes its place only where no such index is found.
+        let (mut ways, others): (Vec<_>, Vec<_>) = jump
+            .indexed(&read.address)
+            .into_iter()
+            .partition(|way| way.base != 0 && way.scale.is_multiple_of(width));
+        ways.extend(others);
         ways.iter()
             .find_map(|way| Some((way, self.limited(jump, entry, width, way)?)))
             .or_else(|| {

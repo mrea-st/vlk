@@ -432,7 +432,7 @@ fn string_function(function: StringFunction, args: &[Expr], ctx: &Ctx<'_>) -> Pr
             64,
             13,
         ),
-        (StringFunction::Compare, [left, right, count]) => Printed::new(
+        (StringFunction::CompareCounted, [left, right, count]) => Printed::new(
             format!(
                 "__builtin_strncmp({}, {}, {})",
                 string(left),

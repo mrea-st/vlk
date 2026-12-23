@@ -731,8 +731,8 @@ fn declared_registers(program: &Program, function: u64) -> Option<FxHashSet<u16>
     let abi = crate::lift::soft_float::float_abi_at(image, function);
     let params: Vec<CType> = types
         .params
-        .into_iter()
-        .map(|(_, ty)| ty)
+        .iter()
+        .map(|(_, ty)| ty.clone())
         .collect::<Option<_>>()?;
     let mut held = FxHashSet::default();
     for value in crate::lift::pairs32::scalar_places(

@@ -1,3 +1,4 @@
+use crate::lift::pairs32::Declared;
 use rustc_hash::FxHashSet;
 use std::time::Instant;
 use vlk_program::program::Program;
@@ -26,7 +27,7 @@ pub(super) fn optimize(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    let Lifted { mut ir, types } = lifted;
+    let Lifted { mut ir, declared } = lifted;
     passes::x87::read_floats(&mut ir);
     if !vlk_arch::arch::x87_registers(ir.isa).is_empty() {
         passes::checked("x87::drop_unread", &mut ir, |ir| {
@@ -36,19 +37,22 @@ pub(super) fn optimize(
     let consumed = passes::checked("analysis::call_arguments::consumed_writes", &mut ir, |ir| {
         super::call_arguments::consumed_writes(ir, Some(program))
     });
-    prepare_frame(&mut ir, image, types.as_ref());
-    let declared_return = types.as_ref().is_some_and(|types| types.ret.is_some())
+    prepare_frame(&mut ir, image, declared.as_ref());
+    let declared_return = declared
+        .as_ref()
+        .is_some_and(|declared| declared.types.ret.is_some())
         || go_types::runtime(program, ir.addr).is_some();
     let (uniform_32, returned, mut simplification) =
         simplify_registers(&mut ir, program, deadline)?;
-    if let Err(error) = split_into_variables(&mut ir, program, types.as_ref(), &consumed, deadline)
+    if let Err(error) =
+        split_into_variables(&mut ir, program, declared.as_ref(), &consumed, deadline)
     {
         return Err(error);
     }
     if let Err(error) = apply_types(
         &mut ir,
         program,
-        types,
+        declared,
         &uniform_32,
         returned.as_ref(),
         deadline,
@@ -96,10 +100,10 @@ pub(super) fn optimize(
 fn prepare_frame(
     ir: &mut FunctionIr,
     image: &vlk_loader::loader::Image,
-    types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    declared: Option<&Declared>,
 ) {
     passes::checked("analysis::pointer_calls::place_arguments", ir, |ir| {
-        super::pointer_calls::place_arguments(ir, image, types)
+        super::pointer_calls::place_arguments(ir, image, declared)
     });
     if ir.isa == vlk_base::target::Isa::I386 {
         passes::checked(
@@ -168,7 +172,7 @@ fn simplify_registers(
 fn split_into_variables(
     ir: &mut FunctionIr,
     program: &Program,
-    types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    declared: Option<&Declared>,
     consumed: &super::call_arguments::Consumed,
     deadline: Option<Instant>,
 ) -> Result<(), Error> {
@@ -180,7 +184,7 @@ fn split_into_variables(
         return Err(error);
     }
     passes::checked("analysis::set_up_arguments", ir, |ir| {
-        set_up_arguments(ir, Some(image), types, consumed)
+        set_up_arguments(ir, Some(image), declared, consumed)
     });
     if let Err(error) = passed(deadline) {
         return Err(error);
@@ -379,7 +383,7 @@ pub(super) fn registers_to_split(ir: &FunctionIr) -> Vec<u16> {
 fn apply_types(
     ir: &mut FunctionIr,
     program: &Program,
-    types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
+    declared: Option<Declared>,
     uniform_32: &FxHashSet<u16>,
     returned: Option<&super::returned_width::Returned>,
     deadline: Option<Instant>,
@@ -418,18 +422,18 @@ fn apply_types(
     if let Err(error) = passed(deadline) {
         return Err(error);
     }
-    let inferred = if types.is_none() {
+    let inferred = if declared.is_none() {
         crate::lift::pairs32::definition_types(program, ir.addr)
     } else {
         None
     };
-    let inferred_parameters = if types.is_none() && inferred.is_none() {
+    let inferred_parameters = if declared.is_none() && inferred.is_none() {
         crate::lift::pairs32::inference::parameters(program, ir.addr)
     } else {
         None
     };
     passes::checked("analysis::typing::apply_dwarf_types", ir, |ir| {
-        typing::apply_dwarf_types(types, ir)
+        typing::apply_dwarf_types(declared, ir)
     });
     passes::checked("analysis::go_types::apply_runtime_signature", ir, |ir| {
         go_types::apply_runtime_signature(ir, program)

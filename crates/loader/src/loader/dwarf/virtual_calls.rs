@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use gimli::AttributeValue;
 
 use crate::loader::Image;
 
 use super::FunctionTypes;
 
-pub fn function_types(image: &Image, address: u64) -> Option<FunctionTypes> {
+pub fn function_types(image: &Image, address: u64) -> Option<Arc<FunctionTypes>> {
     let mut types = super::function_types(image, address)?;
     if types.abi.is_ok() {
         return Some(types);
@@ -76,9 +78,10 @@ pub fn function_types(image: &Image, address: u64) -> Option<FunctionTypes> {
     let Ok(layout) = super::layout::read(&unit, result, 16) else {
         return None;
     };
-    types.ret = Some(ret);
-    types.ret_layout = Ok(Some(layout));
-    types.ret_aggregate_size = None;
-    types.abi = Ok(abi);
+    let changed = Arc::make_mut(&mut types);
+    changed.ret = Some(ret);
+    changed.ret_layout = Ok(Some(layout));
+    changed.ret_aggregate_size = None;
+    changed.abi = Ok(abi);
     Some(types)
 }

@@ -75,10 +75,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             if !applies_undefined(a) && !applies_undefined(b) {
                 continue;
             }
-            let (x, y): (Vec<_>, Vec<_>) = (
-                a.operands().into_iter().collect(),
-                b.operands().into_iter().collect(),
-            );
+            let [x, y] = [a, b].map(|stmt| stmt.operands().into_iter().collect::<Vec<_>>());
             if !same_kind(a, b) || x.len() != y.len() {
                 return None;
             }
@@ -114,7 +111,7 @@ pub(super) fn assigned(application: &Application) -> Option<Application> {
             for (at, mut stmt) in std::mem::take(&mut block.stmts).into_iter().enumerate() {
                 if let Some((_, operands)) = moved.next_if(|(moved, _)| *moved == at) {
                     let origin = stmt.origin();
-                    let mut values: Vec<_> = stmt.operands_mut().into_iter().collect();
+                    let mut values: Vec<&mut Expr> = stmt.operands_mut().into_iter().collect();
                     for (operand, register) in operands {
                         let value =
                             std::mem::replace(&mut *values[operand], Expr::reg(register, 64));

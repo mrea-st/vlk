@@ -113,6 +113,10 @@ fn invalid_local_location_does_not_hide_the_next_variable() {
     assert_eq!(types.locals[0].name, "value");
     assert_eq!(types.locals[0].slot, -8);
     assert_eq!(types.locals[0].size, 4);
+    let units = || image.function_types.units.lock().unwrap().len();
+    assert_eq!(units(), 0, "a declaration reads nothing else of its unit");
+    super::unit_types(&image, &types);
+    assert_eq!(units(), 1);
 }
 
 #[test]
@@ -180,7 +184,7 @@ fn call_index_keeps_duplicate_addresses_for_compatibility_checks() {
 /// A copy of `int f(int, int)` named `name`, whose first parameter is in the
 /// first register on entry, and its second in the next where `both` is set
 /// and in no place otherwise.
-fn copy(name: &str, both: bool) -> super::FunctionTypes {
+fn copy(name: &str, both: bool) -> std::sync::Arc<super::FunctionTypes> {
     use super::testing::{abbreviations, patch, reference};
     const HEADER: usize = 11;
     let mut dies = vec![1, 0x0c, 0];

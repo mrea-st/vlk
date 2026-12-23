@@ -119,10 +119,22 @@ pub const ALL: &[Temporary] = &[
     one("flag operand 1", FLAG_OPERANDS[1], EVERY),
     one("flag operand 2", FLAG_OPERANDS[2], EVERY),
     one("flag operand 3", FLAG_OPERANDS[3], EVERY),
+    Temporary {
+        name: "flag operands of earlier instructions",
+        first: FLAG_OPERANDS[4],
+        count: 4,
+        isas: EVERY,
+    },
     one("exchange", EXCHANGE, EVERY),
     Temporary {
         name: "flags carried",
         first: FLAG_CARRIED[0],
+        count: 4,
+        isas: EVERY,
+    },
+    Temporary {
+        name: "flags of earlier instructions carried",
+        first: FLAG_CARRIED[4],
         count: 4,
         isas: EVERY,
     },

@@ -1,4 +1,6 @@
+use crate::lift::pairs32::Declared;
 use crate::lift::pairs32::stack_word;
+use std::sync::Arc;
 use vlk_base::target::Isa;
 use vlk_ir::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
@@ -39,7 +41,6 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
             .chain(params.iter().cloned())
             .map(|ty| (None, Some(ty)))
             .collect(),
-        globals: Vec::new(),
         locals: Vec::new(),
         registers: Vec::new(),
         param_function_results: Vec::new(),
@@ -47,10 +48,6 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
         ret_aggregate_size: None,
         param_aggregate_sizes: Vec::new(),
         variadic: false,
-        members: Vec::new(),
-        embedded_members: Vec::new(),
-        union_members: Vec::new(),
-        definitions: Vec::new(),
         param_layouts: Vec::new(),
         ret_layout: Ok(None),
         abi: Err(AbiIssue::UnknownLayout),
@@ -61,7 +58,11 @@ fn placed(isa: Isa, convention: Convention, function: CType, code: Vec<u8>) -> V
         },
     };
     super::super::realigned::choose_alignment(&mut ir);
-    super::place_arguments(&mut ir, program.image(), Some(&types));
+    let declared = Declared {
+        types: Arc::new(types),
+        unit: Arc::default(),
+    };
+    super::place_arguments(&mut ir, program.image(), Some(&declared));
     ir.blocks
         .into_iter()
         .flat_map(|block| block.stmts)
@@ -224,7 +225,11 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     .unwrap();
     let methods = |ir: &FunctionIr, types: &FunctionTypes| {
         let mut ir = ir.clone();
-        super::place_arguments(&mut ir, program.image(), Some(types));
+        let declared = Declared {
+            types: Arc::new(types.clone()),
+            unit: vlk_loader::loader::dwarf::unit_types(program.image(), types),
+        };
+        super::place_arguments(&mut ir, program.image(), Some(&declared));
         ir.blocks
             .iter()
             .flat_map(|block| &block.stmts)
@@ -255,7 +260,7 @@ fn a_method_of_a_library_interface_takes_what_its_header_declares() {
     );
     assert_eq!(methods(&branching, &types), 1);
     for ty in [CType::pointer_to(CType::Void), CType::U32] {
-        let mut other = types.clone();
+        let mut other = FunctionTypes::clone(&types);
         other.params[0].1 = Some(ty);
         assert_eq!(methods(&lifted, &other), 0);
     }

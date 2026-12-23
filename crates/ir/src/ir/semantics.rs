@@ -74,7 +74,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::VaList
             | Operation::String(StringFunction::Length | StringFunction::Find)
             | Operation::ExtendSignificand(_) => 64,
-            Operation::String(StringFunction::Compare) => 32,
+            Operation::String(StringFunction::Compare | StringFunction::CompareCounted) => 32,
             Operation::SumLanesLong { bits, .. } => 2 * u32::from(*bits),
             Operation::Crc32 { .. } | Operation::ReciprocalEstimate { .. } => 32,
             Operation::HalfToFloat(precision) => u32::from(precision.bits()),

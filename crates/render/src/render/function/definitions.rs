@@ -158,15 +158,19 @@ pub(super) fn debug_definitions(
             !code[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
         })
     };
+    let accessed: rustc_hash::FxHashSet<&str> = super::identifiers(code)
+        .filter_map(|(member, name)| member.then_some(name))
+        .collect();
     let needed = |definition: &vlk_types::types::Definition| {
         named(&definition.name)
             && (definition
                 .name
                 .strip_prefix("struct ")
                 .is_some_and(|name| arrays.contains_key(name))
-                || definition.fields.iter().any(|field| {
-                    code.contains(&format!("->{field}")) || code.contains(&format!(".{field}"))
-                })
+                || definition
+                    .fields
+                    .iter()
+                    .any(|field| accessed.contains(field.as_str()))
                 || code
                     .match_indices(&format!("{} ", definition.name))
                     .any(|(at, _)| !code[at + definition.name.len() + 1..].starts_with('*')))
@@ -176,7 +180,7 @@ pub(super) fn debug_definitions(
         definition: &'a vlk_types::types::Definition,
         all: &'a [vlk_types::types::Definition],
         members: &[vlk_types::types::Member],
-        code: &str,
+        accessed: &rustc_hash::FxHashSet<&str>,
         ordered: &mut Vec<&'a vlk_types::types::Definition>,
         visited: &mut rustc_hash::FxHashSet<String>,
         depth: usize,
@@ -186,12 +190,12 @@ pub(super) fn debug_definitions(
         }
         for inner in &definition.contains {
             if let Some(inner) = all.iter().find(|candidate| candidate.name == *inner) {
-                place(inner, all, members, code, ordered, visited, depth + 1);
+                place(inner, all, members, accessed, ordered, visited, depth + 1);
             }
         }
         for member in members {
             if definition.name.strip_prefix("struct ") != Some(member.structure.as_str())
-                || !code.contains(&format!("->{}", member.name))
+                || !accessed.contains(member.name.as_str())
             {
                 continue;
             }
@@ -199,7 +203,7 @@ pub(super) fn debug_definitions(
                 continue;
             };
             if let Some(inner) = all.iter().find(|candidate| candidate.name == name) {
-                place(inner, all, members, code, ordered, visited, depth + 1);
+                place(inner, all, members, accessed, ordered, visited, depth + 1);
             }
         }
         ordered.push(definition);
@@ -214,7 +218,7 @@ pub(super) fn debug_definitions(
             definition,
             &ir.definitions,
             &ir.members,
-            code,
+            &accessed,
             &mut ordered,
             &mut visited,
             0,

@@ -52,10 +52,7 @@ fn branch_folding_preserves_unsigned_arithmetic_from_signed_parameters() {
     ir.value_types.insert(temp, CType::U32);
     vlk::passes::read_once::fold_values_read_once(&mut ir);
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(
-        code.contains("& 0xffffffff") || common::unnumbered(&code).contains("uint32_t v = input;"),
-        "{code}"
-    );
+    assert!(code.contains("return (uint32_t)input - 1;"), "{code}");
     check_candidates(
         "signed-parameter-copy",
         vec![printed_candidate(

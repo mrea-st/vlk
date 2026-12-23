@@ -71,9 +71,10 @@ fn powerpc64_object_files_are_relocated() {
 #[test]
 fn powerpc64_constant_search_reads_immediates() {
     let path = common::fixtures_dir().join("powerpc64/control.O2.elf");
-    let binary = Binary::open(&path).unwrap();
-    let found = vlk::xrefs::constants::search(binary.image(), 10000, None).unwrap();
-    assert!(!found.is_empty());
+    let found = common::script(&format!(
+        "vlk.open({path:?}).constants('0x2710').matches.length > 0"
+    ));
+    assert_eq!(found.trim(), "true");
 }
 
 /// Raw 64-bit PowerPC code is read in the byte order asked for.
@@ -102,20 +103,16 @@ fn powerpc64_raw_code_is_read_in_either_byte_order() {
             ByteOrder::Little => bytes.clone(),
         };
         std::fs::write(&path, ordered).unwrap();
-        let mut raw = Binary::open_input(
+        let mut raw = Binary::open_with(
             &path,
-            None,
             &OpenOptions {
-                cache: None,
-                arch: None,
-                member: None,
-                unpack: None,
                 raw: Some(RawOptions {
                     arch: RawArchitecture::PowerPc64,
                     base: function.addr,
                     entries: Vec::new(),
                     byte_order,
                 }),
+                ..Default::default()
             },
         )
         .unwrap();

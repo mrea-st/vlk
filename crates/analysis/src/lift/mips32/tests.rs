@@ -1395,3 +1395,29 @@ fn a_load_reads_the_table_only_through_the_global_pointer() {
         [(0x1004, 0x8020), (0x1010, 0x8020)]
     );
 }
+
+#[test]
+fn a_load_reads_the_table_through_the_sum_of_a_constant_and_the_entry_address() {
+    // lui $v0, 0; addiu $v0, $v0, 0; addu $s0, $v0, $t9; lw $t9, 0x20($s0); jalr $t9;
+    // nop; lw $t9, 0x20($s0); lw $a0, 0x20($v0); jr $ra; nop; lw $a0, 0x20($s0)
+    let words = [
+        0x3c02_0000,
+        0x2442_0000,
+        0x0059_8021,
+        0x8e19_0020,
+        0x0320_f809,
+        NOP,
+        0x8e19_0020,
+        0x8c44_0020,
+        RETURN,
+        NOP,
+        0x8e04_0020,
+    ];
+    let mut image = Image::from_code(Isa::Mips32, 0x1000, code(&words));
+    image.global_pointer = Some(0x8000);
+    image.imports.insert(0x8020, "puts".to_owned());
+    assert_eq!(
+        super::function_loads(&image),
+        [(0x100c, 0x8020), (0x1018, 0x8020)]
+    );
+}

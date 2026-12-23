@@ -1,6 +1,6 @@
 use rustc_hash::FxHashSet;
 
-use crate::lift::pairs32::{self, Location, Placed, Word};
+use crate::lift::pairs32::{self, Declared, Location, Placed, Word};
 use vlk_arch::arch::arm32::D0;
 use vlk_ir::ir::frame::{Address, Frame, State, Value};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, RegRef, Stmt, StmtKind};
@@ -29,7 +29,8 @@ pub(super) fn place_parameters(types: &FunctionTypes, ir: &mut FunctionIr) {
 /// Places the parameters of a declaration with composites as the ARM
 /// standard passes them: each register word of a composite is a parameter
 /// of its own, and the address of a result returned in memory comes first.
-pub(super) fn place_composites(types: &FunctionTypes, ir: &mut FunctionIr) {
+pub(super) fn place_composites(declared: &Declared, ir: &mut FunctionIr) {
+    let types = &*declared.types;
     let Some((placed, hidden)) = super::abi::arm32_arguments(types, ir.float_abi) else {
         return;
     };
@@ -55,7 +56,7 @@ pub(super) fn place_composites(types: &FunctionTypes, ir: &mut FunctionIr) {
     // A word holding one whole scalar of the composite takes its type.
     let whole = |position: usize, offset: u64, bytes: u64| {
         let ty = types.params.get(position)?.1.as_ref()?;
-        super::layouts::leaves(&types.members, ty, &[])?
+        super::layouts::leaves(&declared.unit.members, ty, &[])?
             .into_iter()
             .find(|leaf| leaf.offset == offset && leaf.width == bytes)
             .map(|leaf| leaf.ty)

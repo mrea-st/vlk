@@ -56,7 +56,7 @@ pub use function::{render, render_with_dependencies};
 use names::{vacant_name, variable_name};
 pub use prelude::project_section;
 pub use prelude::{Prelude, combine, combine_owned};
-pub(crate) use stmt::render_stmt;
+use stmt::render_stmt;
 use stmt::{argument, conformed, narrow_write, returned};
 pub use symbols::FunctionSymbols;
 pub use symbols::Symbols;

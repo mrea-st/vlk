@@ -1,6 +1,8 @@
 use super::expr::{Ctx, render_expr, render_word};
-use super::lines::Body;
-use vlk_ir::ir::{Expr, MachineInstruction, RegRef};
+use super::int::Printed;
+use super::lines::{Body, Code, Line};
+use super::stmt::Assignment;
+use vlk_ir::ir::{AtomicOp, Expr, MachineInstruction, Ordering, RegRef};
 use vlk_types::types::Precision;
 
 /// A generic authentication code, made with a key only the machine the
@@ -38,17 +40,7 @@ pub(super) fn render(
     inputs: &[Expr],
     outputs: &[RegRef],
     ctx: &Ctx<'_>,
-) -> String {
-    render_inner(instruction, inputs, outputs, ctx, false)
-}
-
-fn render_inner(
-    instruction: MachineInstruction,
-    inputs: &[Expr],
-    outputs: &[RegRef],
-    ctx: &Ctx<'_>,
-    tested: bool,
-) -> String {
+) -> Body {
     let input = |index| render_expr(&inputs[index], ctx);
     let word = |index| render_word(&inputs[index], ctx);
     let address = || match &inputs[0] {
@@ -67,7 +59,10 @@ fn render_inner(
                 .map(str::to_owned),
         );
     }
-    match instruction {
+    let assign = |index: usize, value: String| {
+        Body::of(Assignment::plain(output(index), Printed::opaque(value, 0)))
+    };
+    let text = match instruction {
         MachineInstruction::ArmExclusive {
             load,
             width,
@@ -250,10 +245,10 @@ fn render_inner(
             address()
         ),
         MachineInstruction::ArmPacGeneric => {
-            format!("{} = vlk_pacga({}, {});", output(0), word(0), word(1))
+            return assign(0, format!("vlk_pacga({}, {})", word(0), word(1)));
         }
         MachineInstruction::Atomic { .. } => {
-            render_atomic(instruction, inputs, outputs, ctx, tested, &mut reserved)
+            return render_atomic(instruction, inputs, outputs, ctx, &mut reserved);
         }
         MachineInstruction::Cpuid => {
             let a = super::vacant_name("a", &mut reserved);
@@ -276,8 +271,8 @@ fn render_inner(
             word = super::vacant_name("word", &mut reserved),
             mnemonic = if status { "fnstsw" } else { "fnstcw" },
         ),
-        MachineInstruction::Xgetbv => format!("{} = _xgetbv({});", output(0), input(0)),
-        MachineInstruction::Rdtsc => format!("{} = __rdtsc();", output(0)),
+        MachineInstruction::Xgetbv => return assign(0, format!("_xgetbv({})", input(0))),
+        MachineInstruction::Rdtsc => return assign(0, "__rdtsc()".to_owned()),
         MachineInstruction::Rdtscp => {
             let aux = super::vacant_name("aux", &mut reserved);
             format!(
@@ -286,20 +281,27 @@ fn render_inner(
                 output(1)
             )
         }
-        MachineInstruction::ReadFlags => format!(
-            "{} = (__builtin_ia32_readeflags_u64() & ~((uint64_t)({}) | 0x30000ULL)) | ({});",
-            output(0),
-            input(0),
-            input(1)
-        ),
+        MachineInstruction::ReadFlags => {
+            return assign(
+                0,
+                format!(
+                    "(__builtin_ia32_readeflags_u64() & ~((uint64_t)({}) | 0x30000ULL)) | ({})",
+                    input(0),
+                    input(1)
+                ),
+            );
+        }
         MachineInstruction::WriteFlags => format!(
             "__builtin_ia32_writeeflags_u64({}); {} = __builtin_ia32_readeflags_u64();",
             input(0),
             output(0)
         ),
-        MachineInstruction::VaStart(start) => super::variadic::restart(start, ctx),
-        MachineInstruction::VaArg(arg) => super::variadic::statement(arg, outputs[0], ctx),
-    }
+        MachineInstruction::VaStart(start) => return super::variadic::restart(start, ctx),
+        MachineInstruction::VaArg(arg) => {
+            return assign(0, super::variadic::read(arg, outputs[0], ctx));
+        }
+    };
+    Body::of_text(&text)
 }
 
 pub(super) fn in_condition(
@@ -308,9 +310,14 @@ pub(super) fn in_condition(
     depth: usize,
     ctx: &Ctx<'_>,
 ) -> Option<Body> {
-    use vlk_ir::ir::{AtomicOp, Cond, MachineInstruction, StmtKind};
+    use vlk_ir::ir::{Cond, StmtKind};
     let StmtKind::Machine {
-        instruction: instruction @ MachineInstruction::Atomic { op, width, .. },
+        instruction:
+            instruction @ MachineInstruction::Atomic {
+                op,
+                width,
+                ordering,
+            },
         inputs,
         outputs,
         ..
@@ -365,11 +372,11 @@ pub(super) fn in_condition(
         {
             return None;
         }
-        let expression = render_inner(*instruction, inputs, outputs, ctx, true);
+        let expression = tested_exchange(inputs, *result, *width, *ordering, ctx);
         let negate = if *cond == Cond::Ne { "!" } else { "" };
         let mut rendered = Body::default();
         super::render_node(next, depth, &mut rendered, ctx);
-        rendered.lines.first_mut()?.text = format!("if ({negate}{expression}) {{");
+        rendered.lines.first_mut()?.code = format!("if ({negate}{expression}) {{").into();
         return Some(rendered);
     }
     if *op == AtomicOp::Store || result.width != width.saturating_mul(8) {
@@ -377,63 +384,52 @@ pub(super) fn in_condition(
     }
     let statement = render(*instruction, inputs, outputs, ctx);
     let name = ctx.register(result.index, result.width);
-    let prefix = format!("{name} = ");
-    let Some(expression) = statement
-        .strip_prefix(&prefix)
-        .and_then(|text| text.strip_suffix(';'))
+    let [
+        Line {
+            code: Code::Assignment(assignment, _),
+            ..
+        },
+    ] = statement.lines.as_slice()
     else {
         return None;
     };
+    let expression = &assignment.value.text;
     let first = format!("if ({}) {{", super::condition(*cond, lhs, rhs, ctx));
     let Some(at) = super::calls::only_word(&first, &name) else {
         return None;
     };
     let expression = if ctx.read_once.contains(&result.index) {
-        expression.to_owned()
+        expression.clone()
     } else {
         format!("({name} = {expression})")
     };
     let mut rendered = Body::default();
     super::render_node(next, depth, &mut rendered, ctx);
-    rendered.lines.first_mut()?.text =
-        format!("{}{expression}{}", &first[..at], &first[at + name.len()..]);
+    rendered.lines.first_mut()?.code =
+        format!("{}{expression}{}", &first[..at], &first[at + name.len()..]).into();
     Some(rendered)
 }
 
-fn render_atomic(
-    instruction: MachineInstruction,
-    inputs: &[Expr],
-    outputs: &[RegRef],
-    ctx: &Ctx<'_>,
-    tested: bool,
-    reserved: &mut rustc_hash::FxHashSet<String>,
-) -> String {
-    let MachineInstruction::Atomic {
-        op,
-        width,
-        ordering,
-    } = instruction
-    else {
-        unreachable!("atomic rendering requires an atomic instruction");
-    };
-    let input = |index| render_expr(&inputs[index], ctx);
-    let output = |index: usize| ctx.register(outputs[index].index, outputs[index].width);
-    use vlk_ir::ir::{AtomicOp, Ordering};
-    let ty = match width {
+fn atomic_type(width: u8) -> &'static str {
+    match width {
         1 => "uint8_t",
         2 => "uint16_t",
         4 => "uint32_t",
         8 => "uint64_t",
         _ => "unsigned __int128",
-    };
+    }
+}
+
+fn atomic_address(address: &Expr, width: u8, ctx: &Ctx<'_>) -> String {
+    let ty = atomic_type(width);
     // Types are compared as C spells them: an integer type may also be held by name.
     let spelled = |target: &vlk_types::types::CType| target.to_string().trim_end() == ty;
-    let ptr = if super::expr::print(&inputs[0], ctx, 64).is_pointer()
-        && crate::render::naming::pointer_target(&inputs[0], ctx)
+    if super::expr::print(address, ctx, 64).is_pointer()
+        && crate::render::naming::pointer_target(address, ctx)
             .is_some_and(|target| spelled(&target))
     {
-        input(0)
-    } else if let Some(member) = crate::render::naming::member_access(&inputs[0], width, ctx)
+        render_expr(address, ctx)
+    } else if let Some(member) = crate::render::naming::member_access(address, width, ctx)
         && member
             .ty
             .integer()
@@ -445,28 +441,81 @@ fn render_atomic(
             format!("({ty} *)&{}", member.text)
         }
     } else {
-        super::expr::pointer_cast(ty, &inputs[0], ctx)
-    };
-    let operand = |index| {
-        let value = super::expr::print(&inputs[index], ctx, 64);
-        if value.is_pointer() {
-            value.address_integer().text
-        } else {
-            input(index)
-        }
-    };
-    let order = ordering.builtin();
+        super::expr::pointer_cast(ty, address, ctx)
+    }
+}
+
+fn atomic_operand(operand: &Expr, ctx: &Ctx<'_>) -> String {
+    let value = super::expr::print(operand, ctx, 64);
+    if value.is_pointer() {
+        value.address_integer().text
+    } else {
+        render_expr(operand, ctx)
+    }
+}
+
+/// The order of an operation, and that of a compare-and-exchange that fails.
+fn orders(ordering: Ordering) -> (&'static str, &'static str) {
     let failure = match ordering {
         Ordering::Release => Ordering::Relaxed,
         Ordering::AcqRel => Ordering::Acquire,
         other => other,
+    };
+    (ordering.builtin(), failure.builtin())
+}
+
+/// A compare-and-exchange as the value that tells whether it stored.
+fn tested_exchange(
+    inputs: &[Expr],
+    result: RegRef,
+    width: u8,
+    ordering: Ordering,
+    ctx: &Ctx<'_>,
+) -> String {
+    let ptr = atomic_address(&inputs[0], width, ctx);
+    let (order, failure) = orders(ordering);
+    let (new, expected) = (
+        atomic_operand(&inputs[1], ctx),
+        atomic_operand(&inputs[2], ctx),
+    );
+    if ctx.read_once.contains(&result.index) {
+        let ty = atomic_type(width);
+        return format!(
+            "__atomic_compare_exchange_n({ptr}, ({ty}[1]){{{expected}}}, {new}, 0, {order}, {failure})"
+        );
     }
-    .builtin();
+    let name = ctx.register(result.index, result.width);
+    format!(
+        "({name} = {expected}, __atomic_compare_exchange_n({ptr}, &{name}, {new}, 0, {order}, {failure}))"
+    )
+}
+
+fn render_atomic(
+    instruction: MachineInstruction,
+    inputs: &[Expr],
+    outputs: &[RegRef],
+    ctx: &Ctx<'_>,
+    reserved: &mut rustc_hash::FxHashSet<String>,
+) -> Body {
+    let MachineInstruction::Atomic {
+        op,
+        width,
+        ordering,
+    } = instruction
+    else {
+        unreachable!("atomic rendering requires an atomic instruction");
+    };
+    let input = |index| render_expr(&inputs[index], ctx);
+    let output = |index: usize| ctx.register(outputs[index].index, outputs[index].width);
+    let operand = |index| atomic_operand(&inputs[index], ctx);
+    let ty = atomic_type(width);
+    let ptr = atomic_address(&inputs[0], width, ctx);
+    let (order, failure) = orders(ordering);
     if op == AtomicOp::CompareExchange && outputs.len() == 2 {
         let expected = super::vacant_name("expected", reserved);
         let half = u32::from(width) * 4;
         let lo_ty = if width == 16 { "uint64_t" } else { "uint32_t" };
-        return format!(
+        return Body::of(format!(
             "{{ {ty} {expected} = ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}); __atomic_compare_exchange_n({ptr}, &{expected}, ({ty})({lo_ty})({}) | (({ty})({lo_ty})({}) << {half}), 0, {order}, {failure}); {} = ({lo_ty}){expected}; {} = ({lo_ty})({expected} >> {half}); }}",
             input(2),
             input(4),
@@ -474,57 +523,39 @@ fn render_atomic(
             input(3),
             output(0),
             output(1)
-        );
+        ));
     }
+    let assign = |value: String| Body::of(Assignment::plain(output(0), Printed::opaque(value, 0)));
     match op {
-        AtomicOp::Load => format!("{} = __atomic_load_n({ptr}, {order});", output(0)),
-        AtomicOp::Store => {
-            format!("__atomic_store_n({ptr}, {}, {order});", operand(1))
-        }
+        AtomicOp::Load => assign(format!("__atomic_load_n({ptr}, {order})")),
+        AtomicOp::Store => Body::of(format!("__atomic_store_n({ptr}, {}, {order});", operand(1))),
         AtomicOp::CompareExchange => {
-            let expected = super::vacant_name("expected", reserved);
-            if tested {
-                if ctx.read_once.contains(&outputs[0].index) {
-                    return format!(
-                        "__atomic_compare_exchange_n({ptr}, ({ty}[1]){{{}}}, {}, 0, {order}, {failure})",
-                        operand(2),
-                        operand(1)
-                    );
-                }
-                return format!(
-                    "({} = {}, __atomic_compare_exchange_n({ptr}, &{}, {}, 0, {order}, {failure}))",
-                    output(0),
-                    operand(2),
-                    output(0),
-                    operand(1)
-                );
-            }
             if expected_in_output(inputs, outputs, width, ctx) {
-                return format!(
+                return Body::of(format!(
                     "{{ {} = {}; __atomic_compare_exchange_n({ptr}, &{}, {}, 0, {order}, {failure}); }}",
                     output(0),
                     operand(2),
                     output(0),
                     operand(1)
-                );
+                ));
             }
-            format!(
+            let expected = super::vacant_name("expected", reserved);
+            Body::of(format!(
                 "{{ {ty} {expected} = {}; __atomic_compare_exchange_n({ptr}, &{expected}, {}, 0, {order}, {failure}); {} = {expected}; }}",
                 operand(2),
                 operand(1),
                 output(0)
-            )
+            ))
         }
         AtomicOp::Min | AtomicOp::Max => {
             // The builtin compares as the pointed-to type does.
             let name = if op == AtomicOp::Min { "min" } else { "max" };
             // The value read is the bits memory held, without their sign.
-            format!(
-                "{} = ({ty})__atomic_fetch_{name}({}, {}, {order});",
-                output(0),
+            assign(format!(
+                "({ty})__atomic_fetch_{name}({}, {}, {order})",
                 super::expr::pointer_cast(&ty[1..], &inputs[0], ctx),
                 operand(1)
-            )
+            ))
         }
         AtomicOp::MinUnsigned | AtomicOp::MaxUnsigned => {
             let name = if op == AtomicOp::MinUnsigned {
@@ -532,12 +563,11 @@ fn render_atomic(
             } else {
                 "max"
             };
-            format!(
-                "{} = __atomic_fetch_{name}({}, {}, {order});",
-                output(0),
+            assign(format!(
+                "__atomic_fetch_{name}({}, {}, {order})",
                 super::expr::pointer_cast(ty, &inputs[0], ctx),
                 operand(1)
-            )
+            ))
         }
         _ => {
             let name = match op {
@@ -548,11 +578,7 @@ fn render_atomic(
                 AtomicOp::Xor => "fetch_xor",
                 _ => "exchange_n",
             };
-            format!(
-                "{} = __atomic_{name}({ptr}, {}, {order});",
-                output(0),
-                operand(1)
-            )
+            assign(format!("__atomic_{name}({ptr}, {}, {order})", operand(1)))
         }
     }
 }

@@ -2,7 +2,7 @@
 //! after the call.
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use vlk_ir::ir::{Call, CallOutput, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Call, CallOutput, Expr, FunctionIr, Stmt, StmtKind};
 
 /// The place of what `output` holds among the integer results of the convention.
 pub fn position(call: &Stmt, output: &CallOutput) -> Option<usize> {
@@ -15,10 +15,22 @@ pub fn position(call: &Stmt, output: &CallOutput) -> Option<usize> {
         .position(|register| *register == output.register)
 }
 
-/// The number for each call, by its address, where it is more than one. A call keeps no
+/// The number for each call, by its address and pointer: one that stands for several has no
+/// address.
+pub type Counts = FxHashMap<(Option<u64>, Option<Expr>), usize>;
+
+fn key(call: &Stmt) -> Option<(Option<u64>, Option<Expr>)> {
+    Some((call.origin(), call.call()?.through.clone()))
+}
+
+pub fn count(counts: &Counts, call: &Stmt) -> Option<usize> {
+    counts.get(&key(call)?).copied()
+}
+
+/// The number for each call where it is more than one. A call keeps no
 /// value in a result register, so the furthest one used after it tells.
-pub fn counts(ir: &FunctionIr) -> FxHashMap<Option<u64>, usize> {
-    let mut found: FxHashMap<Option<u64>, usize> = FxHashMap::default();
+pub fn counts(ir: &FunctionIr) -> Counts {
+    let mut found = Counts::default();
     for (stmt, read) in read_after(ir) {
         // The values past the first are taken together: one read past a value nothing
         // reads is no result.
@@ -31,8 +43,10 @@ pub fn counts(ir: &FunctionIr) -> FxHashMap<Option<u64>, usize> {
         let count = (1..)
             .find(|position| !positions.contains(position))
             .unwrap_or(1);
-        if count > 1 {
-            let known = found.entry(stmt.origin()).or_default();
+        if count > 1
+            && let Some(key) = key(stmt)
+        {
+            let known = found.entry(key).or_default();
             *known = (*known).max(count);
         }
     }
@@ -104,4 +118,40 @@ fn read_after(ir: &FunctionIr) -> Vec<(&Stmt, FxHashSet<u16>)> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vlk_base::target::Isa;
+    use vlk_types::types::{CallKind, Convention};
+
+    #[test]
+    fn calls_without_an_address_are_told_apart_by_their_pointer() {
+        let through = |pointer: u16| Stmt {
+            at: None,
+            kind: StmtKind::Call(Call {
+                through: Some(Expr::reg(pointer, 64)),
+                outputs: vlk_ir::ir::fallback_call_outputs(Convention::GoAmd64, Isa::X86_64, None),
+                ..Call::new(CallKind::Invoke, Convention::GoAmd64)
+            }),
+        };
+        // rax and rbx are the first two result registers.
+        let store = |register| Stmt::store(Expr::Const(0x5000), Expr::reg(register, 64), 8);
+        let (both, first) = (through(12), through(13));
+        let ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                both.clone(),
+                store(0),
+                store(3),
+                first.clone(),
+                store(0),
+                Stmt::ret(Expr::Const(0)),
+            ],
+        );
+        let counts = counts(&ir);
+        assert_eq!(count(&counts, &both), Some(2));
+        assert_eq!(count(&counts, &first), None);
+    }
 }

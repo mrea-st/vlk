@@ -4,6 +4,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_arch::arch::RETURN;
+use vlk_base::target::Isa;
 use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::Program;
@@ -12,7 +13,7 @@ pub(crate) fn ignored_by_callers(program: &Program, addr: u64) -> bool {
     let Some(blocks) = body(program, addr) else {
         return false;
     };
-    if returns_value(&blocks) || callers(program, addr).is_empty() {
+    if returns_value(program.image().isa, &blocks) || callers(program, addr).is_empty() {
         return false;
     }
     !reads(program, addr, &mut FxHashSet::default()).0
@@ -521,12 +522,12 @@ fn reads(program: &Program, addr: u64, active: &mut FxHashSet<u64>) -> (bool, bo
                 // the register.
                 let declared_other =
                     vlk_loader::loader::dwarf::function_types(program.image(), caller)
-                        .and_then(|types| types.ret)
+                        .and_then(|types| types.ret.clone())
                         .is_some_and(|ret| {
                             ret == vlk_types::types::CType::Void || ret.precision().is_some()
                         });
                 if returned && !declared_other {
-                    let returns_value = if returns_value(&blocks) {
+                    let returns_value = if returns_value(program.image().isa, &blocks) {
                         true
                     } else if callers(program, caller).is_empty() {
                         writes_result(&blocks)
@@ -577,7 +578,9 @@ fn writes_result(blocks: &[Block]) -> bool {
 
 /// Whether a path returns a constant or assigns a value used only by its
 /// return. Known callers may discard a result even though others can use it.
-fn returns_value(blocks: &[Block]) -> bool {
+/// A constant that a store also takes was only put in a register for the return
+/// where the store needs none for it.
+fn returns_value(isa: Isa, blocks: &[Block]) -> bool {
     let predecessors = vlk_ir::ir::cfg::Cfg::normal(blocks).predecessors;
     let mut pending: Vec<_> = (0..blocks.len())
         .filter(|index| {
@@ -604,7 +607,8 @@ fn returns_value(blocks: &[Block]) -> bool {
             let (written, read) = vlk_ir::ir::visit::statement_registers(stmt);
             if written.contains(&RETURN) {
                 if matches!(&stmt.kind, StmtKind::Assign { value, .. }
-                    if !used || matches!(value, Expr::Const(_)))
+                    if !used || matches!(value, Expr::Const(value)
+                        if vlk_arch::arch::stores_constant(isa, *value)))
                 {
                     return true;
                 }

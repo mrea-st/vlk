@@ -822,6 +822,28 @@ fn multiple(expr: &Expr, word: bool) -> (&Expr, u64) {
     (term, scale.wrapping_mul(factor))
 }
 
+/// `(x * 2^k) >> n` as `x >> (n - k)`, where the product loses none of its bits.
+fn shifted_back(expr: &Expr) -> Option<Expr> {
+    let Expr::Bin {
+        op: BinOp::Shr,
+        lhs,
+        rhs,
+    } = expr
+    else {
+        return None;
+    };
+    let Expr::Const(amount @ 0..64) = **rhs else {
+        return None;
+    };
+    let (term, scale) = multiple(lhs, false);
+    if scale < 2 || !scale.is_power_of_two() {
+        return None;
+    }
+    crate::ssa::ranges::of(term).hi.checked_mul(scale)?;
+    let left = amount.checked_sub(u64::from(scale.trailing_zeros()))?;
+    Some(Expr::bin(BinOp::Shr, term.clone(), Expr::Const(left)))
+}
+
 /// The sum or difference of two multiples of one term as its multiple.
 fn combined(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr> {
     let ((term, a), (other, b)) = (multiple(lhs, word), multiple(rhs, word));
@@ -850,7 +872,7 @@ fn whole_remainder(op: BinOp, lhs: &Expr, rhs: &Expr, word: bool) -> Option<Expr
         if word {
             same_word(a, b)
         } else {
-            low32(a) == low32(b)
+            low32(a) == low32(b) || fits32(a) && fits32(b) && same_word(a, b)
         }
     };
     let (quotient, scale) = multiple(rhs, word);
@@ -993,11 +1015,14 @@ pub fn algebraic(expr: Expr) -> Expr {
         lhs,
         ..
     } = &expr
-        && !std::ptr::eq(multiple(lhs, false).0, lhs.as_ref())
+        && multiple(lhs, false).1 != 1
         && let (term, scale) = multiple(&expr, false)
         && !std::ptr::eq(term, &raw const expr)
     {
         return Expr::bin(BinOp::Mul, term.clone(), Expr::Const(scale));
+    }
+    if let Some(shifted) = shifted_back(&expr) {
+        return shifted;
     }
     if cancels(&expr) {
         return Expr::Const(0);

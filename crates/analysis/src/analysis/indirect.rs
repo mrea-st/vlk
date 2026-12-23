@@ -910,7 +910,7 @@ pub(crate) fn resolve(blocks: &mut [Block], pads: &[(u64, Vec<(u64, u64)>)], pro
                     through: Some(through),
                     ..
                 }) = &stmt.kind
-                && let Some(decision) = decide(&tracker, &state, through, site, types.as_ref())
+                && let Some(decision) = decide(&tracker, &state, through, site, types.as_deref())
             {
                 decisions.push((index, position, decision));
             }

@@ -1379,17 +1379,18 @@ fn low_byte(expr: vlk_ir::ir::Expr) -> vlk_ir::ir::Expr {
 }
 
 pub(crate) fn apply_dwarf_types(
-    types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
+    declared: Option<crate::lift::pairs32::Declared>,
     ir: &mut FunctionIr,
 ) {
-    let Some(types) = types else {
+    let Some(declared) = declared else {
         return;
     };
-    ir.members = types.members.clone();
-    ir.embedded_members = types.embedded_members.clone();
-    ir.union_members = types.union_members.clone();
-    ir.debug_globals = types.globals.clone();
-    ir.definitions = types.definitions.clone();
+    let (types, unit) = (&declared.types, &declared.unit);
+    ir.members = unit.members.clone();
+    ir.embedded_members = unit.embedded_members.clone();
+    ir.union_members = unit.union_members.clone();
+    ir.debug_globals = unit.globals.clone();
+    ir.definitions = unit.definitions.clone();
     // An aggregate result is returned as its pieces or through memory the
     // caller provides, which no one value of the body has the type of.
     if let Some(ret) = &types.ret
@@ -1401,14 +1402,14 @@ pub(crate) fn apply_dwarf_types(
         }
     }
     if ir.convention == vlk_types::types::Convention::Aapcs32
-        && !super::abi::aapcs32_words(&types, ir.float_abi)
+        && !super::abi::aapcs32_words(types, ir.float_abi)
     {
-        if super::abi::has_aggregate(&types) {
-            super::pairs32::place_composites(&types, ir);
+        if super::abi::has_aggregate(types) {
+            super::pairs32::place_composites(&declared, ir);
         }
         return;
     }
-    if super::abi::has_aggregate(&types) {
+    if super::abi::has_aggregate(types) {
         return;
     }
     // Only a declaration whose every parameter has a type the debug info
@@ -1417,7 +1418,7 @@ pub(crate) fn apply_dwarf_types(
     if types.params.iter().all(|(_, ty)| ty.is_some()) {
         ir.variadic = types.variadic;
         if !types.params.is_empty() || types.ret_aggregate_size.is_some() {
-            place_parameters(&types, ir);
+            place_parameters(types, ir);
         }
     } else {
         for (param, (name, ty)) in ir.params.iter_mut().zip(&types.params) {

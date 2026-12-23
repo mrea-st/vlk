@@ -294,7 +294,7 @@ fn legacy_stack_binding_requires_a_stable_frame_origin() {
             "a dynamic indexed address origin",
             address_value_binding(FrameBase::Dynamic, /* indexed */ true),
             Frames::Derived,
-            None,
+            kept("incoming_2", &[]),
         ),
         (
             "a stable indexed address origin",

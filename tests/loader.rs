@@ -61,8 +61,9 @@ fn debug_members_keep_their_declared_types_and_widths() {
             let function = binary.find("rect_area").expect("rect_area");
             let types = vlk::loader::dwarf::function_types(binary.image(), function.addr)
                 .expect("debug types");
+            let unit = vlk::loader::dwarf::unit_types(binary.image(), &types);
             for (name, offset) in [("min.x", 0), ("min.y", 4), ("max.x", 8), ("max.y", 12)] {
-                let member = types
+                let member = unit
                     .members
                     .iter()
                     .find(|member| member.structure == "rect" && member.name == name)
@@ -71,7 +72,7 @@ fn debug_members_keep_their_declared_types_and_widths() {
                 assert_eq!(member.width, 4, "{fixture}: {name}");
                 assert_eq!(member.ty.integer(), Some((32, true)), "{fixture}: {name}");
             }
-            let count = types
+            let count = unit
                 .members
                 .iter()
                 .find(|member| member.structure == "record" && member.name == "count")
@@ -79,7 +80,7 @@ fn debug_members_keep_their_declared_types_and_widths() {
             assert_eq!(count.offset, 16, "{fixture}");
             assert_eq!(count.width, 2, "{fixture}");
             assert_eq!(count.ty.integer(), Some((16, true)), "{fixture}");
-            let word = types
+            let word = unit
                 .members
                 .iter()
                 .find(|member| member.structure == "word")
@@ -88,8 +89,7 @@ fn debug_members_keep_their_declared_types_and_widths() {
             assert_eq!(word.width, 4, "{fixture}");
             assert_eq!(word.ty.integer(), Some((32, false)), "{fixture}");
             assert!(
-                types
-                    .members
+                unit.members
                     .iter()
                     .all(|member| member.structure != "flags"),
                 "{fixture}"
@@ -107,9 +107,9 @@ fn nested_debug_types_leave_later_members_with_their_parent() {
         let function = binary.find("read_outer").expect("read_outer");
         let types =
             vlk::loader::dwarf::function_types(binary.image(), function.addr).expect("debug types");
+        let unit = vlk::loader::dwarf::unit_types(binary.image(), &types);
         let member = |structure: &str, name: &str| {
-            types
-                .members
+            unit.members
                 .iter()
                 .find(|member| member.structure == structure && member.name == name)
                 .unwrap_or_else(|| panic!("{fixture}: {structure}.{name}"))
@@ -131,8 +131,7 @@ fn nested_debug_types_leave_later_members_with_their_parent() {
         assert_eq!(count.ty.integer(), Some((16, true)), "{fixture}");
         assert_eq!(member("inner", "head").width, 4, "{fixture}");
         assert!(
-            types
-                .members
+            unit.members
                 .iter()
                 .filter(|member| member.structure == "inner")
                 .all(|member| member.name == "head"),

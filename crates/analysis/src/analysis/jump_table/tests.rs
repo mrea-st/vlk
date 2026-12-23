@@ -843,3 +843,74 @@ fn a_table_address_kept_in_a_frame_slot_is_read_only_where_every_path_stores_it(
         assert_eq!(recovered.len(), usize::from(found), "{name}");
     }
 }
+
+#[test]
+fn an_index_kept_in_a_frame_slot_is_read_from_it() {
+    let sp = vlk_arch::arch::stack_pointer(vlk_base::target::Isa::X86_64);
+    let index = Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::Const(8))),
+        width: 8,
+        signed: false,
+    };
+    let low = |value: Expr| Expr::bin(BinOp::And, value, Expr::Const(3));
+    let shifted = Expr::bin(BinOp::Shl, low(Expr::reg(0, 64)), Expr::Const(2));
+    // The register that held the index is written again before the jump.
+    let table = only(
+        &table_of(6),
+        vec![vec![
+            set(0, index.clone()),
+            set(
+                1,
+                entry_at(Expr::bin(BinOp::Add, Expr::Const(TABLE), shifted)),
+            ),
+            set(0, Expr::Const(0)),
+            set(2, Expr::Const(0)),
+            Stmt::jump(Expr::reg(1, 64)),
+        ]],
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3]);
+    assert_eq!((table.index, table.read_at), (low(index), None));
+}
+
+#[test]
+fn the_index_is_what_counts_the_entries_not_their_address() {
+    for size in [1u8, 2, 4, 8] {
+        // Each entry is the distance of its case from the start of the code, in words.
+        let mut bytes = vec![0; 0x1000];
+        for position in 0..6 {
+            let words = (case(position) - START) / 4;
+            bytes.extend_from_slice(&words.to_le_bytes()[..usize::from(size)]);
+        }
+        bytes.resize(0x1100, 0);
+        let program = vlk_program::program::Program::new(Image::from_code(
+            vlk_base::target::Isa::X86_64,
+            START,
+            bytes,
+        ));
+        let scaled = Expr::bin(BinOp::Mul, Expr::reg(1, 64), Expr::Const(size.into()));
+        let entry = Expr::Load {
+            addr: Box::new(Expr::reg(2, 64)),
+            width: size,
+            signed: false,
+        };
+        let table = only(
+            &program,
+            vec![
+                vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::Const(3), 2)],
+                vec![
+                    set(2, Expr::bin(BinOp::Add, Expr::Const(TABLE), scaled)),
+                    set(3, entry),
+                    Stmt::jump(Expr::bin(
+                        BinOp::Add,
+                        Expr::Const(START),
+                        Expr::bin(BinOp::Shl, Expr::reg(3, 64), Expr::Const(2)),
+                    )),
+                ],
+                returned(),
+            ],
+        );
+        assert_eq!(table.index, Expr::reg(1, 64), "{size}");
+        assert_eq!(labels(&table), [0, 1, 2, 3], "{size}");
+        assert!(!table.estimated, "{size}");
+    }
+}

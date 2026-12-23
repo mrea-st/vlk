@@ -279,10 +279,11 @@ fn lane_identities_and_bit_counts_are_equivalent() {
             LaneOp::GreaterSigned,
             LaneOp::GreaterUnsigned,
         ] {
-            let before = Expr::apply(
-                Operation::Lanes(lane, bits),
-                vec![Expr::reg(0, 64), Expr::reg(0, 64)],
-            );
+            // As a rewrite of the operands leaves it; the constructor folds it.
+            let before = Expr::Apply {
+                op: Operation::Lanes(lane, bits),
+                args: vec![Expr::reg(0, 64), Expr::reg(0, 64)],
+            };
             let mut ir = FunctionIr::single_block(Isa::AArch64, vec![Stmt::ret(before.clone())]);
             vlk_analysis::passes::simplify::simplify(&mut ir);
             let StmtKind::Ret { value: after, .. } = &ir.blocks[0].stmts[0].kind else {

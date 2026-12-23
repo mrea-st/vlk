@@ -1009,6 +1009,7 @@ dependencies = [
  "vlk-analysis",
  "vlk-arch",
  "vlk-base",
+ "vlk-eval",
  "vlk-ir",
  "vlk-loader",
  "vlk-smt",

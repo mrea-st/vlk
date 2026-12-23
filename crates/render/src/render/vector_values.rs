@@ -1,4 +1,6 @@
-use super::lines::{Body, Line};
+use super::int::Printed;
+use super::lines::{Body, Code, Line};
+use super::stmt::Assignment;
 use rustc_hash::FxHashSet;
 use std::collections::BTreeMap;
 
@@ -173,13 +175,13 @@ fn separate_uses(expr: &Expr, usage: Use, separate: &mut FxHashSet<u16>) {
     }
 }
 
+/// The conversion of a vector's halves to the whole.
+pub(super) const WHOLE: &str = "(struct vlk_vector)";
+
 /// Writes of both halves of a vector, one after the other, as one of the whole.
 pub(super) fn whole_writes(body: &mut Body, groups: &[Group]) {
     let mut position = 0;
-    while position + 1 < body.lines.len() {
-        let [first, second] = &body.lines[position..position + 2] else {
-            unreachable!("two lines");
-        };
+    while let Some([first, second]) = body.lines.get(position..position + 2) {
         let whole = (first.depth == second.depth)
             .then(|| {
                 groups
@@ -187,36 +189,38 @@ pub(super) fn whole_writes(body: &mut Body, groups: &[Group]) {
                     .find_map(|group| whole_write(first, second, group))
             })
             .flatten();
-        if let Some(text) = whole {
+        if let Some(whole) = whole {
             let origin = first.origin.filter(|_| first.origin == second.origin);
-            let depth = first.depth;
-            body.lines[position] = Line {
-                depth,
-                text,
-                origin,
-            };
+            let line = &mut body.lines[position];
+            line.code = whole.into();
+            line.origin = origin;
             body.lines.remove(position + 1);
         }
         position += 1;
     }
 }
 
-fn whole_write(first: &Line, second: &Line, group: &Group) -> Option<String> {
-    let [(.., low), (.., high)] = &group.fields;
-    let written = |line: &Line, field: &str| -> Option<String> {
-        let value = line.text.strip_prefix(field)?.strip_prefix(" = ")?;
-        Some(value.strip_suffix(';')?.to_owned())
+fn whole_write(first: &Line, second: &Line, group: &Group) -> Option<Assignment> {
+    let written = |line: &Line, field: &str| match &line.code {
+        Code::Assignment(assignment, comment)
+            if assignment.target == field
+                && assignment.operator.is_none()
+                && comment.is_empty()
+                && !super::variables::mentions(&assignment.value.text, &group.name) =>
+        {
+            Some(assignment.value.text.clone())
+        }
+        _ => None,
     };
+    let [(.., low), (.., high)] = &group.fields;
     let (low_value, high_value) = (written(first, low)?, written(second, high)?);
-    if super::variables::mentions(&low_value, &group.name)
-        || super::variables::mentions(&high_value, &group.name)
-    {
-        return None;
-    }
     let (low, high) = (&low[group.name.len()..], &high[group.name.len()..]);
-    Some(format!(
-        "{} = (struct vlk_vector){{ {low} = {low_value}, {high} = {high_value} }};",
-        group.name
+    Some(Assignment::plain(
+        group.name.clone(),
+        Printed::opaque(
+            format!("{WHOLE}{{ {low} = {low_value}, {high} = {high_value} }}"),
+            12,
+        ),
     ))
 }
 
@@ -237,8 +241,14 @@ mod tests {
         }];
         for (high, at) in [(Some(0x10), Some(0x10)), (Some(0x20), None), (None, None)] {
             let mut body = Body::default();
-            body.line(1, "vector.low.u64 = 1;", Some(0x10));
-            body.line(1, "vector.high.u64 = 2;", high);
+            let write = |half: &str, value: &str| {
+                Assignment::plain(
+                    format!("vector.{half}.u64"),
+                    Printed::opaque(value.to_owned(), 13),
+                )
+            };
+            body.line(1, write("low", "1"), Some(0x10));
+            body.line(1, write("high", "2"), high);
             whole_writes(&mut body, &groups);
             assert_eq!(
                 body.text(),

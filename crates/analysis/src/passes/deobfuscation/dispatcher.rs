@@ -19,7 +19,8 @@ fn remove_unchecked(ir: &mut FunctionIr) -> usize {
     {
         return 0;
     }
-    if !closed(&ir.blocks, &ir.landing_pads, Closure::Branches) {
+    // A call unwinds from within its block, where the state may differ from that at the end.
+    if !ir.landing_pads.is_empty() || !closed(&ir.blocks, &[], Closure::Branches) {
         return 0;
     }
     let mut removed = 0;

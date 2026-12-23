@@ -1,5 +1,6 @@
 use super::{Ranges, simplify};
 use vlk_base::target::Isa;
+use vlk_eval::eval;
 use vlk_ir::ir::{BinOp, Block, Call, Cond, Expr, FunctionIr, Operation, RegRef, Stmt, StmtKind};
 
 fn assign(index: u16, value: Expr) -> Stmt {
@@ -176,16 +177,20 @@ fn a_constant_under_a_comparison_keeps_the_comparison_width() {
         Stmt::ret(select),
     ]]);
     simplify(&mut ir);
-    let StmtKind::Ret {
-        value: Expr::Select { lhs, .. },
-        ..
-    } = &ir.blocks[0].stmts[1].kind
-    else {
-        panic!("{}", ir.render());
+    let setup = eval::Setup {
+        seed: 0,
+        convention: eval::Convention {
+            arguments: &[],
+            clobbered: &[],
+        },
+        registers: &[(7, 42)],
+        memory: &[],
+        step_limit: 10,
     };
+    let outcome = eval::run(&ir, &setup);
     assert!(
-        matches!(lhs.as_ref(), Expr::Reg { width: 32, .. }),
-        "{}",
+        matches!(outcome, eval::Outcome::Return { value: 42, .. }),
+        "{outcome:?}\n{}",
         ir.render()
     );
 }

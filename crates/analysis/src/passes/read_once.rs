@@ -21,15 +21,15 @@ const OPERAND_DEPTH: usize = 5;
 /// moves past no other memory access, call or unmodeled instruction; floats and
 /// structure pointers that do stay.
 pub fn fold_values_read_once(ir: &mut FunctionIr) {
-    crate::passes::checked(
-        "passes::read_once::fold_values_read_once",
-        ir,
-        fold_values_read_once_unchecked,
-    )
+    fold_values_read_once_except(ir, &FxHashSet::default());
 }
 
-fn fold_values_read_once_unchecked(ir: &mut FunctionIr) {
-    fold(ir, FrameLoads::Ordered);
+/// `fold_values_read_once` for the variables outside `declared`, whose values the
+/// printed declarations give.
+pub fn fold_values_read_once_except(ir: &mut FunctionIr, declared: &FxHashSet<u16>) {
+    crate::passes::checked("passes::read_once::fold_values_read_once", ir, |ir| {
+        fold(ir, FrameLoads::Ordered, declared);
+    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,13 +61,13 @@ pub fn frame_load_candidate(ir: &FunctionIr) -> Option<FunctionIr> {
     super::checked(
         "passes::read_once::frame_load_candidate",
         &mut candidate,
-        |candidate| fold(candidate, FrameLoads::Disjoint),
+        |candidate| fold(candidate, FrameLoads::Disjoint, &FxHashSet::default()),
     );
     let remaining: usize = candidate.blocks.iter().map(|block| block.stmts.len()).sum();
     (remaining < statements).then_some(candidate)
 }
 
-fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
+fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads, declared: &FxHashSet<u16>) {
     let types = crate::analysis::variables::types(ir);
     let sp = vlk_arch::arch::stack_pointer(ir.isa);
     let (live_in, live_out) = live_in_and_out(ir);
@@ -100,7 +100,7 @@ fn fold(ir: &mut FunctionIr, frame_loads: FrameLoads) {
             let StmtKind::Assign { dest, value, .. } = &ir.blocks[block].stmts[index].kind else {
                 continue;
             };
-            if kept(dest.index, value, ir) {
+            if declared.contains(&dest.index) || kept(dest.index, value, ir) {
                 continue;
             }
             let (dest, value) = (*dest, truncated(value, dest.width));

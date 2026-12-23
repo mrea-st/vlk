@@ -211,3 +211,51 @@ fn a_slot_kept_across_a_rounding_is_apart_from_what_lies_below_it() {
     assert!(!Address::stack(-0x20).apart(8, below, 8));
     assert!(below.apart(8, Address::stack(-0x10), 8));
 }
+
+#[test]
+fn a_call_sees_an_address_a_slot_holds_once_one_has_left_the_function() {
+    let call = |args: Option<Vec<Expr>>, convention| Stmt {
+        at: None,
+        kind: StmtKind::Call(Call {
+            target: Some(0x1000),
+            args,
+            floats_named: true,
+            ..Call::new(vlk_types::types::CallKind::Invoke, convention)
+        }),
+    };
+    let sysv = |args| call(args, Convention::SysV);
+    // sp -= 64; *(sp + 8) = sp + 16; ...; r9 = *(sp + 8)
+    let kept = |between: Vec<Stmt>| {
+        let mut stmts = vec![set(SP, past(SP, -64)), store(past(SP, 8), past(SP, 16))];
+        stmts.extend(between);
+        stmts.push(set(9, load(past(SP, 8))));
+        end(&function(vec![stmts])).register(9)
+    };
+    let nothing = || sysv(Some(vec![Expr::Const(1)]));
+    let address = Value::At(Address::stack(-48));
+    assert_eq!(kept(vec![nothing()]), address);
+    let global = || Expr::Const(0x4000);
+    for (what, between) in [
+        ("an argument", vec![sysv(Some(vec![past(SP, 32)]))]),
+        (
+            "the slot's value",
+            vec![sysv(Some(vec![load(past(SP, 8))]))],
+        ),
+        (
+            "an argument before",
+            vec![sysv(Some(vec![past(SP, 32)])), nothing()],
+        ),
+        ("a global", vec![store(global(), past(SP, 32)), nothing()]),
+        (
+            "a pointer",
+            vec![store(Expr::reg(3, 64), past(SP, 32)), nothing()],
+        ),
+        ("unknown arguments", vec![sysv(None)]),
+        (
+            "arguments on the stack",
+            vec![call(Some(Vec::new()), Convention::GoAbi0)],
+        ),
+    ] {
+        assert_eq!(kept(between), Value::MayPoint, "{what}");
+    }
+}

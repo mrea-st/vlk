@@ -4,6 +4,7 @@ use crate::render::expr::Ctx;
 use crate::render::int::{ALL, Printed};
 use crate::render::lines::Body;
 use crate::render::structure::Node;
+use vlk_analysis::analysis::pointer_results;
 use vlk_ir::ir::visit::reads_memory;
 use vlk_ir::ir::{BinOp, Call, CallOutput, Cond, Expr, FunctionIr, Stmt, StmtKind, VARIABLE_BASE};
 use vlk_types::types::CType;
@@ -36,9 +37,9 @@ pub(super) struct Outputs {
     /// The variable that holds what a call returns in a structure of each
     /// number of values.
     pub(super) results: std::collections::BTreeMap<usize, String>,
-    /// How many values each call through a pointer returns, by its address, where what
-    /// follows it uses more than one.
-    sites: FxHashMap<Option<u64>, usize>,
+    /// How many values each call through a pointer returns, where what follows it uses
+    /// more than one.
+    sites: pointer_results::Counts,
     pub(super) dynamic_target: String,
 }
 
@@ -49,6 +50,7 @@ impl Outputs {
         (held > 0).then(|| format!("uint64_t {}[{held}];", self.temporary))
     }
 
+    /// What is known of the calls of `ir`, which holds those printed.
     pub(super) fn new(
         ir: &FunctionIr,
         machine: &[(u16, String)],
@@ -107,7 +109,7 @@ impl Outputs {
             }
         }
         outputs.unread.retain(|result| !read.contains(result));
-        outputs.sites = vlk_analysis::analysis::pointer_results::counts(ir);
+        outputs.sites = pointer_results::counts(ir);
         for count in outputs.sites.values().copied() {
             outputs
                 .results
@@ -268,7 +270,7 @@ pub(super) fn results(call: &Stmt, ctx: &Ctx<'_>) -> Option<usize> {
             if !expression::returns_word(call, ctx) || return_type(call, ctx).is_some() {
                 return None;
             }
-            return ctx.call_outputs.sites.get(&call.origin()).copied();
+            return pointer_results::count(&ctx.call_outputs.sites, call);
         }
         _ => return None,
     };
@@ -473,11 +475,11 @@ pub(super) fn call_in_reader(
         super::render_node(next, depth, &mut rendered, ctx);
         rendered
     });
-    let first = rendered.lines.first()?;
-    if !reads_once([first.text.as_str()], &value, &ctx.register(dest, 64))
+    let first = rendered.lines.first()?.code.text();
+    if !reads_once([first.as_ref()], &value, &ctx.register(dest, 64))
         || (!condition && rendered.lines.len() > 1)
-        || first.text.len() > LINE
-        || cast_text.is_some_and(|cast| first.text.contains(&cast))
+        || first.len() > LINE
+        || cast_text.is_some_and(|cast| first.contains(&cast))
     {
         return None;
     }

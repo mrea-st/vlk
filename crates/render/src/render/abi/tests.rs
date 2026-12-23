@@ -325,14 +325,10 @@ fn two_word_results_keep_both_words_in_a_valid_c_type() {
 
 /// `struct half { short lo; short hi; }` passed in r0 on 32-bit ARM, whose
 /// body returns the upper half of r0.
-fn halves(big_endian: bool) -> FunctionIr {
+fn halves(big_endian: bool, op: vlk_ir::ir::BinOp) -> FunctionIr {
     let mut ir = FunctionIr::single_block(
         Isa::Arm32,
-        vec![Stmt::ret(Expr::bin(
-            vlk_ir::ir::BinOp::Shr,
-            Expr::reg(0, 32),
-            Expr::Const(16),
-        ))],
+        vec![Stmt::ret(Expr::bin(op, Expr::reg(0, 32), Expr::Const(16)))],
     );
     ir.big_endian = big_endian;
     ir.params = vec![Param {
@@ -379,17 +375,34 @@ fn halves(big_endian: bool) -> FunctionIr {
 
 #[test]
 fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
-    for (big_endian, word) in [
+    use vlk_ir::ir::BinOp::{Add, Shr};
+    for (big_endian, upper, word) in [
         (
             false,
+            "hi",
             "h_bits = (uint16_t)h.lo | (uint32_t)(uint16_t)h.hi << 16;",
         ),
         (
             true,
+            "lo",
             "h_bits = (uint32_t)(uint16_t)h.lo << 16 | (uint16_t)h.hi;",
         ),
     ] {
-        let mut ir = halves(big_endian);
+        // The upper half alone is one member.
+        let mut ir = halves(big_endian, Shr);
+        let plan = prepare(&mut ir, &Symbols::default()).unwrap();
+        let read = plan
+            .captures
+            .iter()
+            .find(|capture| {
+                ir.blocks[0].stmts.iter().any(|stmt| {
+                    matches!(stmt.kind, StmtKind::Ret { .. })
+                        && vlk_ir::ir::visit::statement_reads_register(stmt, capture.register)
+                })
+            })
+            .and_then(|capture| capture.field.as_ref());
+        assert_eq!(read.map(|member| member.name.as_str()), Some(upper));
+        let mut ir = halves(big_endian, Add);
         let plan = prepare(&mut ir, &Symbols::default()).unwrap();
         let declarations = plan.declarations();
         assert!(
@@ -398,7 +411,7 @@ fn a_word_holds_the_first_member_low_on_little_endian_and_high_on_big_endian() {
         );
     }
     // A word named as a parameter would hide it, so the parameter is renamed.
-    let mut ir = halves(false);
+    let mut ir = halves(false, Add);
     ir.params[0].name = "h".to_owned();
     let mut plan = prepare(&mut ir, &Symbols::default()).unwrap();
     plan.resolve_names(FxHashSet::default(), Vec::new());

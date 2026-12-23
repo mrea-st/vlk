@@ -168,14 +168,8 @@ fn indexed_edges_preserve_duplicates_and_stop_unknown_branches() {
     let known = vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors;
     assert_eq!(known[0], vec![2, 1, 2, 1]);
     assert!(known[1].is_empty());
-    assert_eq!(
-        vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors[0],
-        vec![2, 1, 2, 1]
-    );
-    assert_eq!(
-        vlk_ir::ir::cfg::Cfg::normal(&ir.blocks).successors[1],
-        vec![2]
-    );
+    let open = vlk_ir::ir::cfg::Cfg::open(&ir.blocks, &[]).successors;
+    assert_eq!(open, [vec![0, 1, 2], vec![0, 1, 2], vec![]]);
 }
 
 fn function(blocks: Vec<(u64, Vec<Stmt>)>) -> FunctionIr {

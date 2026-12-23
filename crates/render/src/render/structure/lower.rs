@@ -216,6 +216,14 @@ pub fn lower(ir: &FunctionIr, nodes: &[Node]) -> FunctionIr {
     lowered(ir, nodes).0
 }
 
+/// The structured code `nodes` of `ir` as blocks, its landing pads reached from the calls
+/// it holds.
+pub(crate) fn printed(ir: &FunctionIr, nodes: &[Node]) -> FunctionIr {
+    let mut printed = lower(ir, nodes);
+    vlk_analysis::passes::printed_variables::exception_edges(ir, &mut printed);
+    printed
+}
+
 fn lowered(ir: &FunctionIr, nodes: &[Node]) -> (FunctionIr, Vec<(usize, usize)>) {
     // Execution starts in an empty block that falls into the code.
     let mut lowering = Lowering {

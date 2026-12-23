@@ -48,6 +48,8 @@ pub(super) struct Plan {
     kept: Vec<Param>,
     ret: CType,
     result_address: Option<ResultAddress>,
+    /// The variables the declarations of the plan set.
+    pub declared: Vec<u16>,
 }
 
 /// How the body reads the address of the result object.
@@ -65,6 +67,7 @@ impl Plan {
     /// The plan the analysis recorded for `ir`, with names for the
     /// variables the body reads the entry values through.
     pub fn named(facts: abi_plan::Plan, ir: &FunctionIr, symbols: &Symbols) -> Self {
+        let declared = facts.declared().collect();
         let abi_plan::Plan {
             params,
             captures,
@@ -234,6 +237,7 @@ impl Plan {
             kept,
             ret,
             result_address,
+            declared,
         }
     }
 
@@ -278,17 +282,6 @@ impl Plan {
 
     pub fn ret_type(&self) -> &CType {
         &self.ret
-    }
-
-    /// The registers the body sets from the entry values the declarations
-    /// of the plan give instead.
-    pub fn bound_registers(&self) -> impl Iterator<Item = u16> + '_ {
-        self.pointers.iter().map(|binding| binding.register).chain(
-            self.captures
-                .iter()
-                .filter(|capture| capture.field.is_some())
-                .map(|capture| capture.register),
-        )
     }
 
     pub fn resolve_names(

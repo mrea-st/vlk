@@ -160,7 +160,7 @@ fn named_globals_are_shared_by_standalone_and_combined_functions() {
         1,
         "{code}"
     );
-    assert!(code.contains("counter += 1;"), "{code}");
+    assert!(code.contains("++counter;"), "{code}");
     run_printed(
         &code,
         "uint32_t counter = UINT32_MAX;",

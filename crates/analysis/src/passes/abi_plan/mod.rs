@@ -92,6 +92,19 @@ pub struct Plan {
     pub result_address: Option<u16>,
 }
 
+impl Plan {
+    /// The variables the body sets from the entry registers, which the printed
+    /// declarations set from the logical parameters instead.
+    pub fn declared(&self) -> impl Iterator<Item = u16> + '_ {
+        self.pointers.iter().map(|pointer| pointer.register).chain(
+            self.captures
+                .iter()
+                .filter(|capture| capture.field.is_some())
+                .map(|capture| capture.register),
+        )
+    }
+}
+
 /// The bits of the word holding `piece` that the value defines. A
 /// big-endian 64-bit register holds a structure's bytes from its top.
 fn mask(value: &ValueAbi, piece: &AbiPiece, from_top: bool) -> u64 {

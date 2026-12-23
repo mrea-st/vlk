@@ -391,6 +391,7 @@ fn tail_calls_do_not_propagate_addresses_to_the_next_block() {
                         ..Call::new(CallKind::Tail, Convention::SysV)
                     }),
                 },
+                Stmt::ret(Expr::reg(crate::arch::RETURN, 64)),
             ],
         },
         Block {

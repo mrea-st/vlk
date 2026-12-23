@@ -118,6 +118,7 @@ fn run(ir: &FunctionIr, x: u64) -> u64 {
 fn recovered(ir: &FunctionIr, dividends: impl IntoIterator<Item = u64>) -> FunctionIr {
     let mut after = ir.clone();
     recover_divisions(&mut after);
+    crate::passes::dce::dce(&mut after);
     if after.render() != ir.render() {
         for x in dividends {
             assert_eq!(
@@ -247,17 +248,9 @@ pub(super) fn unsigned_quotients(divisor: u64, bits: u8) -> Vec<(Vec<Stmt>, Expr
             Expr::reg(3, bits),
         ));
     }
-    if bits < 64 {
+    if multiplier * u128::from(mask(width)) <= u128::from(u64::MAX) {
         ways.push((
-            vec![assign(
-                1,
-                64,
-                by(
-                    BinOp::Mul,
-                    x.clone(),
-                    (1u128 << (width + shift)).div_ceil(u128::from(divisor)) as u64,
-                ),
-            )],
+            vec![assign(1, 64, by(BinOp::Mul, x.clone(), multiplier as u64))],
             by(BinOp::Shr, Expr::reg(1, 64), u64::from(width + shift)),
         ));
     }
@@ -350,7 +343,9 @@ pub(super) fn signed_quotients(divisor: i64, bits: u8) -> Vec<(Vec<Stmt>, Expr)>
             let power = 1u128 << (width + shift);
             let multiplier = power / u128::from(magnitude) + 1;
             let excess = multiplier * u128::from(magnitude) - power;
-            (excess * half <= power && multiplier < 1 << width).then_some((multiplier, shift))
+            // The negative of the multiplier is rounded down for the least dividend.
+            let fits = excess * half < power || divisor > 0 && excess * half == power;
+            (fits && multiplier < 1 << width).then_some((multiplier, shift))
         })
         .expect("a multiplier of the dividend's width always does");
     let negated = |multiplier: u128| {
@@ -577,6 +572,24 @@ fn nothing_but_quotients_becomes_a_division() {
 }
 
 #[test]
+fn a_multiply_by_a_magic_number_and_a_shift_is_a_division() {
+    // A multiplier one off the magic number for 3 divides no value exactly.
+    let value = by(BinOp::And, Expr::reg(0, 64), 0xffff_ffff);
+    for (magic, shift, divisor) in [
+        (0xaaaa_aaab, 33, Some(3)),
+        (0xcccc_cccd, 35, Some(10)),
+        (6_700_417, 32, Some(641)),
+        (0xaaaa_aaac, 33, None),
+    ] {
+        let product = by(BinOp::Mul, value.clone(), magic);
+        let ir = returned(Vec::new(), by(BinOp::Shr, product, shift));
+        let after = recovered(&ir, dividends(32, divisor.unwrap_or(3)));
+        let expected: Vec<_> = divisor.map(|by| (BinOp::DivU, by)).into_iter().collect();
+        assert_eq!(divisors(&after), expected, "{}", after.render());
+    }
+}
+
+#[test]
 fn a_value_masked_to_no_bits_is_zero() {
     let masked = by(BinOp::And, by(BinOp::Mul, Expr::reg(0, 32), 3), 0);
     for (mut stmts, quotient) in unsigned_quotients(10, 32) {
@@ -584,6 +597,20 @@ fn a_value_masked_to_no_bits_is_zero() {
         let after = recovered(&returned(stmts, Expr::reg(9, 64)), dividends(32, 10));
         assert_eq!(divisors(&after), [(BinOp::DivU, 10)], "{}", after.render());
     }
+}
+
+#[test]
+fn an_operand_wider_than_a_register_is_cut_to_64_bits() {
+    let mut graph = super::value::Graph::default();
+    let wide = graph.leaf(128);
+    assert_eq!(graph.bits(wide), 64);
+    let three = graph.constant(3);
+    let shifted = graph.bin(BinOp::Sar, 80, wide, three);
+    assert_eq!(graph.bits(shifted), 64);
+    assert_eq!(shifted, graph.bin(BinOp::Sar, 64, wide, three));
+    let narrow = graph.select(Cond::Lt, 64, [wide, three], [wide, three]);
+    let chosen = graph.select(Cond::Lt, 128, [wide, three], [wide, three]);
+    assert_eq!(chosen, narrow);
 }
 
 #[test]
@@ -783,10 +810,14 @@ fn a_loaded_dividend_is_kept_from_a_store_over_it() {
         32,
         by(BinOp::Sar, by(BinOp::Mul, loaded(), 0x6666_6667), 32),
     );
-    let quotient = op(
-        BinOp::Add,
-        by(BinOp::Shr, Expr::reg(1, 32), 31),
-        by(BinOp::Sar, Expr::reg(1, 32), 2),
+    let quotient = by(
+        BinOp::And,
+        op(
+            BinOp::Add,
+            by(BinOp::Shr, Expr::reg(1, 32), 31),
+            by(BinOp::Sar, Expr::reg(1, 32), 2),
+        ),
+        0xffff_ffff,
     );
     let after = recovered(&returned(vec![first.clone()], quotient.clone()), []);
     assert_eq!(divisors(&after), [(BinOp::DivS, 10)], "{}", after.render());

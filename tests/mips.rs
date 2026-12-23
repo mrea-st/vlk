@@ -112,6 +112,10 @@ fn release_6_pc_relative_relocations_are_applied() {
         let k = printed(&mut binary, "k");
         assert!(k.contains(reference), "{target}: {reference} in {k}");
         let h = printed(&mut binary, "h");
-        assert!(h.contains("return g();"), "{target}: {h}");
+        // What h was entered with may be an argument of g.
+        assert!(
+            h.contains("return /* unknown call arguments */ g();"),
+            "{target}: {h}"
+        );
     }
 }

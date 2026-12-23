@@ -43,6 +43,8 @@ struct Abstraction {
     every: bool,
     /// Whether one was.
     by_constant: bool,
+    /// The terms the query holds equal to a constant, as printed, with that constant.
+    stated: FxHashMap<String, Sexp>,
 }
 
 /// `query` with its slow computations abstracted, or none when it has none
@@ -99,6 +101,7 @@ fn abstract_query(query: &str, every: bool) -> Option<String> {
     let commands = parse(query)?;
     let mut abstraction = Abstraction {
         every,
+        stated: stated(&commands),
         ..Abstraction::default()
     };
     let mut options = Vec::new();
@@ -159,6 +162,50 @@ fn abstract_query(query: &str, every: bool) -> Option<String> {
     }
     text.push('\n');
     Some(text)
+}
+
+/// The terms `commands` assert equal to a constant, by their text and by the names defined
+/// as them, with that constant.
+fn stated(commands: &[Sexp]) -> FxHashMap<String, Sexp> {
+    let mut defined: FxHashMap<&str, &Sexp> = FxHashMap::default();
+    let mut pending = Vec::new();
+    for command in commands {
+        let Sexp::List(items) = command else {
+            continue;
+        };
+        match items.as_slice() {
+            [Sexp::Atom(define), Sexp::Atom(name), _, _, body] if define == "define-fun" => {
+                defined.insert(name, body);
+            }
+            [Sexp::Atom(assert), term] if assert == "assert" => pending.push(term),
+            _ => {}
+        }
+    }
+    let mut stated = FxHashMap::default();
+    while let Some(term) = pending.pop() {
+        match term {
+            Sexp::Atom(name) => pending.extend(defined.get(name.as_str())),
+            Sexp::List(items) => match items.as_slice() {
+                [Sexp::Atom(and), terms @ ..] if and == "and" => pending.extend(terms),
+                [Sexp::Atom(equal), a, b] if equal == "=" => {
+                    for (term, value) in [(a, b), (b, a)] {
+                        if literal(value) && !literal(term) {
+                            stated.insert(print(term), value.clone());
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+    if !stated.is_empty() {
+        for (name, body) in defined {
+            if let Some(value) = stated.get(&print(body)).cloned() {
+                stated.insert(name.to_owned(), value);
+            }
+        }
+    }
+    stated
 }
 
 fn declared(sort: &Sexp) -> Sort {
@@ -361,7 +408,21 @@ impl Abstraction {
         }
     }
 
+    /// The product or quotient `term` with the constants its operands are stated to be.
+    fn with_constants(&self, term: &Sexp) -> Option<Sexp> {
+        let Sexp::List(items) = term else {
+            return None;
+        };
+        if self.stated.is_empty() || !self.scopes.borrow().is_empty() || !nonlinear(term) {
+            return None;
+        }
+        let operand = |item: &Sexp| self.stated.get(&print(item)).unwrap_or(item).clone();
+        Some(Sexp::List(items.iter().map(operand).collect()))
+    }
+
     fn term(&mut self, term: &Sexp) -> Option<Sexp> {
+        let constant = self.with_constants(term);
+        let term = constant.as_ref().unwrap_or(term);
         let Sexp::List(items) = term else {
             return Some(term.clone());
         };

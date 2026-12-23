@@ -1321,7 +1321,7 @@ fn signed_constant(value: u64, width: u32) -> Printed {
         form: if number >= 0 {
             Form::Number
         } else {
-            Form::Plain
+            Form::Negative
         },
         ..Printed::new(text, ty, width, 13).ranging(Range::Signed(width))
     }

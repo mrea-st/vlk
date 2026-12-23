@@ -1,5 +1,5 @@
 use super::{
-    CodeViewData, Procedure,
+    CodeViewData, Procedure, locations,
     records::{Reader, records, u32_at},
     types::{Types, valid_identifier},
 };
@@ -33,6 +33,7 @@ struct PendingProcedure {
     size: u64,
     name: String,
     ty: u32,
+    frame_size: Option<u32>,
     flags: u32,
     variables: Vec<Variable>,
     depth: usize,
@@ -83,6 +84,7 @@ pub fn read(data: &mut CodeViewData, bytes: &[u8], sections: &[(u64, u64)], ids:
                     continue;
                 };
                 if let Some(flags) = u32_at(bytes, 22) {
+                    function.frame_size = reader.u32();
                     function.flags = flags;
                 }
             }
@@ -210,6 +212,7 @@ fn procedure_start(
         size: u64::from(size),
         name: text,
         ty,
+        frame_size: None,
         flags: 0,
         variables: Vec::new(),
         depth: 0,
@@ -347,7 +350,6 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                 .filter(|var| var.parameter)
                 .collect();
             FunctionTypes {
-                globals: Vec::new(),
                 locals: Vec::new(),
                 registers: function
                     .variables
@@ -377,10 +379,6 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
                 ret_aggregate_size: aggregate_size(types, ret),
                 param_aggregate_sizes: args.iter().map(|ty| aggregate_size(types, *ty)).collect(),
                 variadic,
-                members: Vec::new(),
-                embedded_members: Vec::new(),
-                union_members: Vec::new(),
-                definitions: Vec::new(),
                 param_layouts: args
                     .iter()
                     .map(|ty| {
@@ -416,7 +414,7 @@ fn finish(data: &mut CodeViewData, function: PendingProcedure, budget: &mut usiz
         size: function.size,
         name: function.name,
         signature,
-        frame: None,
+        frame: function.frame_size.map(locations::Frame::of_size),
         variables: function
             .variables
             .into_iter()

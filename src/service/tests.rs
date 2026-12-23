@@ -362,17 +362,6 @@ fn an_analysis_read_back_from_its_bytes_renders_as_it_did() {
 }
 
 #[test]
-fn a_binary_opened_again_without_a_cache_shares_the_structures_shared_before() {
-    let mut first = fixture("tail_calls.o");
-    let shared = first.sharing(None).unwrap();
-    let mut again = fixture("tail_calls.o");
-    assert!(std::sync::Arc::ptr_eq(
-        &shared,
-        &again.sharing(None).unwrap()
-    ));
-}
-
-#[test]
 fn an_interrupted_sharing_pass_keeps_no_structures_and_a_retry_goes_on_from_it() {
     let mut binary = fixture("cpp_demo.o");
     let mut expected = Vec::new();

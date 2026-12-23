@@ -1,13 +1,11 @@
 //! Checks without the solver a rewrite that only removes stores and whole-register
 //! assignments: no path reads what was removed before writing it again or returning.
-//! A store other than to the function's own frame is written over in its block.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use vlk_ir::ir::memory::{
-    FrameAddresses, FrameBases, NARROW_FRAME, split_offset, statement_frame_bases,
-    unwound_frame_addresses,
+    FrameAddresses, FrameBases, NARROW_FRAME, statement_frame_bases, unwound_frame_addresses,
 };
 use vlk_ir::ir::{BinOp, Block, Call, Expr, Stmt, StmtKind};
 
@@ -227,15 +225,14 @@ fn saves(application: &Application, frame: &Frame, at: (usize, usize), sp: u16) 
 }
 
 /// The blocks of the original without what [`check`] may show removed that the rewritten
-/// side has no store for, where the rewrite does more than remove statements: callee saves
-/// with their reloads, and stores to the frame that their block writes over or, where no
-/// address of the frame escapes, any. None where [`super::slots::separated`] tells the two
+/// side has no store for, where that is not all the rewrite does: callee saves with their
+/// reloads, and stores to a frame no address of escapes. None where [`super::slots::separated`] tells the two
 /// frames apart, which needs no such step.
 #[must_use]
 pub fn thinned(application: &Application) -> Option<Vec<Block>> {
     let sp = application.stack_entries.0;
     let blocks = &application.before;
-    if stores_stay(blocks, &application.after) || removed(blocks, &application.after).is_some() {
+    if stores_stay(blocks, &application.after) || matches!(check(application), Some(Ok(_))) {
         return None;
     }
     let original = Frame::of(application, 0)?;
@@ -272,23 +269,12 @@ pub fn thinned(application: &Application) -> Option<Vec<Block>> {
         places
     };
     let left = places(&rewritten, &application.after);
-    for (place, stores) in places(&original, blocks) {
-        let mut surplus = stores
-            .len()
-            .saturating_sub(left.get(&place).map_or(0, Vec::len));
-        for overwriting in [true, false] {
-            if !overwriting && original.escaped {
-                break;
-            }
-            for &at in &stores {
-                if surplus > 0
-                    && !absent.contains(&at)
-                    && (!overwriting || overwritten(application, &absent, at))
-                {
-                    absent.insert(at);
-                    surplus -= 1;
-                }
-            }
+    if !original.escaped {
+        for (place, stores) in places(&original, blocks) {
+            let surplus = stores
+                .len()
+                .saturating_sub(left.get(&place).map_or(0, Vec::len));
+            absent.extend(stores.into_iter().take(surplus));
         }
     }
     if gone.is_empty() && absent.is_empty()
@@ -506,7 +492,14 @@ fn unpassed(
                 });
             }
             let mut next = Vec::new();
-            let over = follow(application, (block, stmt), index, &mut next).ok()?;
+            let over = follow(
+                blocks,
+                &application.landing_pads,
+                (block, stmt),
+                index,
+                &mut next,
+            )
+            .ok()?;
             pending.extend(next.into_iter().map(|place| (place, written)));
             ended = over;
             if ended {
@@ -603,76 +596,6 @@ fn removed(before: &[Block], after: &[Block]) -> Option<Vec<(usize, usize)>> {
     (!removed.is_empty()).then_some(removed)
 }
 
-/// Whether the rest of its block writes over the store at `at`, wherever it is to, before
-/// anything may read it: at addresses a constant from its own, with only loads between that
-/// are at such addresses too and of other bytes.
-fn overwritten(
-    application: &Application,
-    absent: &BTreeSet<(usize, usize)>,
-    at: (usize, usize),
-) -> bool {
-    let stmts = &application.before[at.0].stmts;
-    let StmtKind::Store { addr, width, .. } = &stmts[at.1].kind else {
-        return false;
-    };
-    let (base, start) = split_offset(addr);
-    let mut registers = BTreeSet::new();
-    crate::registers_read(base, &mut registers);
-    if vlk_ir::ir::visit::reads_memory(base) {
-        return false;
-    }
-    let addresses = vlk_ir::ir::semantics::mask(application.pointer_bits());
-    // The bytes of an access that are the store's, if it is a constant from the store.
-    let shared = |addr: &Expr, bytes: u8| -> Option<Vec<usize>> {
-        let (other, offset) = split_offset(addr);
-        (other == base).then(|| {
-            (0..u64::from(bytes))
-                .map(|byte| (offset.wrapping_sub(start) as u64).wrapping_add(byte) & addresses)
-                .filter(|&past| past < u64::from(*width))
-                .map(|past| past as usize)
-                .collect()
-        })
-    };
-    fn avoids(expr: &Expr, shared: &dyn Fn(&Expr, u8) -> Option<Vec<usize>>) -> bool {
-        let clear = match expr {
-            Expr::Load { addr, width, .. } => {
-                shared(addr, *width).is_some_and(|bytes| bytes.is_empty())
-            }
-            _ => true,
-        };
-        clear
-            && vlk_ir::ir::visit::children(expr)
-                .into_iter()
-                .all(|child| avoids(child, shared))
-    }
-    let mut left = vec![true; usize::from(*width)];
-    for (number, stmt) in stmts.iter().enumerate().skip(at.1 + 1) {
-        let kept = !absent.contains(&(at.0, number));
-        if kept
-            && !stmt
-                .operands()
-                .into_iter()
-                .all(|operand| avoids(operand, &shared))
-        {
-            return false;
-        }
-        match &stmt.kind {
-            StmtKind::Store { addr, width, .. } if kept => {
-                for byte in shared(addr, *width).unwrap_or_default() {
-                    left[byte] = false;
-                }
-                if !left.contains(&true) {
-                    return true;
-                }
-            }
-            StmtKind::Store { .. } => {}
-            StmtKind::Assign { dest, .. } if !registers.contains(&dest.index) => {}
-            _ => return false,
-        }
-    }
-    false
-}
-
 fn overlap(start: i64, width: u8, other: i64, other_width: u8) -> bool {
     start < other + i64::from(other_width) && other < start + i64::from(width)
 }
@@ -756,7 +679,8 @@ fn machine_access(stmt: &Stmt) -> Option<Option<(&Expr, u8)>> {
 /// `current`: the blocks it may branch to, and whether the block ends
 /// with it. An error for a statement the walk does not follow.
 fn follow(
-    application: &Application,
+    blocks: &[Block],
+    landing_pads: &[(u64, Vec<(u64, u64)>)],
     (block, stmt): (usize, &Stmt),
     index: &rustc_hash::FxHashMap<u64, usize>,
     pending: &mut Vec<(usize, usize)>,
@@ -770,8 +694,8 @@ fn follow(
     } = stmt
         && *kind != vlk_types::types::CallKind::Tail
     {
-        for (pad, sites) in &application.landing_pads {
-            if vlk_ir::ir::cfg::unwinds_into(&application.before, block, *at, sites) {
+        for (pad, sites) in landing_pads {
+            if vlk_ir::ir::cfg::unwinds_into(blocks, block, *at, sites) {
                 let Some(pad) = index.get(pad) else {
                     return Err(
                         "a removed statement is followed into a landing pad out of the blocks",
@@ -831,17 +755,6 @@ fn dead(
     }
     let index = vlk_ir::ir::cfg::index(blocks);
     let absent: BTreeSet<(usize, usize)> = removed.iter().copied().collect();
-    let removed: Vec<(usize, usize)> = removed
-        .iter()
-        .copied()
-        .filter(|&at| !overwritten(application, &absent, at))
-        .collect();
-    if removed.len() < absent.len() {
-        trusted.insert(Assumption::UnseenStores);
-    }
-    if removed.is_empty() {
-        return Ok(trusted);
-    }
     let unspecified: BTreeSet<(usize, usize)> = removed
         .iter()
         .copied()
@@ -891,7 +804,7 @@ fn dead(
             return Err(reason);
         }
     }
-    for (block, position) in removed {
+    for &(block, position) in removed {
         // The stack pointer's moves were dealt with together.
         if moves(&blocks[block].stmts[position]) || unspecified.contains(&(block, position)) {
             continue;
@@ -925,7 +838,44 @@ fn dead(
         {
             return Err("a removed store is to the caller's frame");
         }
-        let mut pending = vec![(block, position + 1)];
+        let walk = Walk {
+            blocks,
+            landing_pads: &application.landing_pads,
+            frame: &frame,
+            index: &index,
+            absent: &absent,
+        };
+        walk.forgotten((block, position + 1), (start, *width), &mut || {
+            let assumed = unpassed(application, &frame, &index, (block, position));
+            trusted.insert(assumed.ok_or(PASSED)?);
+            Ok(())
+        })?;
+    }
+    Ok(trusted)
+}
+
+/// The blocks of one side, walked to find what reads a slot of its frame.
+struct Walk<'a> {
+    blocks: &'a [Block],
+    landing_pads: &'a [(u64, Vec<(u64, u64)>)],
+    frame: &'a Frame,
+    index: &'a rustc_hash::FxHashMap<u64, usize>,
+    /// The statements left out.
+    absent: &'a BTreeSet<(usize, usize)>,
+}
+
+impl Walk<'_> {
+    /// Checks that no path from the statement at `from` reads the `width` bytes at `start`
+    /// of the frame before they are written again or the function returns. `unnamed` says
+    /// whether to go past a call whose arguments are not known at all.
+    fn forgotten(
+        &self,
+        from: (usize, usize),
+        (start, width): (i64, u8),
+        unnamed: &mut dyn FnMut() -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let (blocks, frame) = (self.blocks, self.frame);
+        let mut pending = vec![from];
         let mut entered = vec![false; blocks.len()];
         while let Some((current, from)) = pending.pop() {
             // A block entered again from its start was followed already.
@@ -934,65 +884,49 @@ fn dead(
             }
             let mut ended = false;
             for (number, stmt) in blocks[current].stmts.iter().enumerate().skip(from) {
-                if absent.contains(&(current, number)) {
+                let at = (current, number);
+                if self.absent.contains(&at) {
                     continue;
                 }
-                if frame.loads[current][number]
+                let loaded = frame.loads[current][number]
                     .iter()
-                    .any(|(read, read_width)| overlap(start, *width, *read, *read_width))
-                {
-                    return Err("a removed store is read");
-                }
+                    .any(|&(read, bytes)| overlap(start, width, read, bytes));
                 // One at an address the frame's do not name reaches no slot, as a load.
-                if let Some(Some((addr, reached))) = machine_access(stmt)
-                    && let Some(other) = frame.slot(addr, (current, number))
-                    && overlap(start, *width, other, reached)
-                {
+                let accessed = matches!(machine_access(stmt), Some(Some((addr, bytes)))
+                    if frame.slot(addr, at).is_some_and(|slot| overlap(start, width, slot, bytes)));
+                if loaded || accessed {
                     return Err("a removed store is read");
                 }
-                match stmt {
-                    Stmt {
-                        kind:
-                            StmtKind::Store {
-                                addr,
-                                width: written,
-                                ..
-                            },
-                        ..
-                    } => {
-                        if let Some(other) = frame.slot(addr, (current, number))
-                            && other <= start
-                            && start + i64::from(*width) <= other + i64::from(*written)
-                        {
-                            ended = true;
-                        }
+                if let StmtKind::Store {
+                    addr,
+                    width: written,
+                    ..
+                } = &stmt.kind
+                {
+                    if frame.slot(addr, at).is_some_and(|slot| {
+                        slot <= start && start + i64::from(width) <= slot + i64::from(*written)
+                    }) {
+                        ended = true;
+                        break;
                     }
-                    // A callee reads what its arguments name; one whose
-                    // arguments are not known may read anything passed on
-                    // the stack.
-                    Stmt {
-                        kind: StmtKind::Call(Call { args: None, .. }),
-                        ..
-                    } => {
-                        let assumed = match passed(&frame, stmt, (current, number), start, *width) {
-                            Some(false) => None,
-                            Some(true) => return Err(PASSED),
-                            None => Some(
-                                unpassed(application, &frame, &index, (block, position))
-                                    .ok_or(PASSED)?,
-                            ),
-                        };
-                        trusted.extend(assumed);
-                        match follow(application, (current, stmt), &index, &mut pending) {
-                            Ok(over) => ended = over,
-                            Err(reason) => return Err(reason),
-                        }
-                    }
-                    other => match follow(application, (current, other), &index, &mut pending) {
-                        Ok(over) => ended = over,
-                        Err(reason) => return Err(reason),
-                    },
+                    continue;
                 }
+                // A callee reads what its arguments name; one whose arguments are not
+                // known may read anything passed on the stack.
+                if matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. })) {
+                    match passed(frame, stmt, at, start, width) {
+                        Some(false) => {}
+                        Some(true) => return Err(PASSED),
+                        None => unnamed()?,
+                    }
+                }
+                ended = follow(
+                    blocks,
+                    self.landing_pads,
+                    (current, stmt),
+                    self.index,
+                    &mut pending,
+                )?;
                 if ended {
                     break;
                 }
@@ -1004,8 +938,57 @@ fn dead(
                 pending.push((current + 1, 0));
             }
         }
+        Ok(())
     }
-    Ok(trusted)
+}
+
+/// Which bytes of its frame the rewritten side reads after a point, where only the frame's
+/// own addresses reach the frame of either side.
+pub(super) struct Reread {
+    frames: [Frame; 2],
+    index: rustc_hash::FxHashMap<u64, usize>,
+}
+
+impl Reread {
+    pub(super) fn of(application: &Application) -> Option<Self> {
+        let frames = [Frame::of(application, 0)?, Frame::of(application, 1)?];
+        frames.iter().all(|frame| !frame.escaped).then(|| Self {
+            frames,
+            index: vlk_ir::ir::cfg::index(&application.after),
+        })
+    }
+
+    /// How far past the stack pointer on entry the store of `width` bytes at `addr`, the
+    /// statement `at` of `side`, writes, where those bytes are the function's own.
+    pub(super) fn slot(
+        &self,
+        application: &Application,
+        side: usize,
+        (addr, width): (&Expr, u8),
+        at: (usize, usize),
+    ) -> Option<i64> {
+        self.frames[side].slot(addr, at).filter(|&start| {
+            start + i64::from(width) <= 0 || super::slots::within(application.spills, start, width)
+        })
+    }
+
+    /// Whether the rewritten side reads nothing of the `width` bytes at `start` of the
+    /// frame from its statement `from` on.
+    pub(super) fn forgets(
+        &self,
+        application: &Application,
+        slot: (i64, u8),
+        from: (usize, usize),
+    ) -> bool {
+        let walk = Walk {
+            blocks: &application.after,
+            landing_pads: &application.landing_pads,
+            frame: &self.frames[1],
+            index: &self.index,
+            absent: &BTreeSet::new(),
+        };
+        walk.forgotten(from, slot, &mut || Err(PASSED)).is_ok()
+    }
 }
 
 /// Checks that no path from after `from` reads `register` before it is
@@ -1041,7 +1024,13 @@ fn unread(
                     kind: StmtKind::Assign { dest, .. },
                     ..
                 } if dest.index == register => true,
-                other => match follow(application, (current, other), index, &mut pending) {
+                other => match follow(
+                    blocks,
+                    &application.landing_pads,
+                    (current, other),
+                    index,
+                    &mut pending,
+                ) {
                     Ok(over) => over,
                     Err(reason) => return Err(reason),
                 },

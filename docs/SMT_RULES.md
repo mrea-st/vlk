@@ -236,8 +236,10 @@ block. When that does not prove every change, or the changes cannot be compared 
 a time, the application is checked as a whole:
 
 - The functions before and after the pass run side by side, block by block. Assignments are
-  private to each side. Stores, branches, switches, returns, traps, calls and unmodeled
-  instructions are paired in order. Each pair must agree wherever the original is defined, and the
+  private to each side, as are reads of processor state, which give both sides the same where one
+  instruction makes them. Branches, switches, returns, traps, calls and unmodeled
+  instructions are paired in order, and stores between two of these where both sides make as many
+  of the same widths. Each pair must agree wherever the original is defined, and the
   rewritten side must be defined there too. Two paired calls may leave their outputs in different
   registers, each side writing its own; the rewritten side's may leave out an output, whose
   register then holds any value there, so nothing on that side may read it; and one may name its arguments where the other reads the
@@ -258,6 +260,15 @@ a time, the application is checked as a whole:
   before it on its path, and the inferred invariants given those of the edge's block, so a check
   proves an application only when every obligation holds and a store that differs fails at its own
   obligation.
+- Where the sides store more or less often between two paired statements, in other widths, or at
+  addresses known to differ, each side makes its stores there alone and the memories they leave
+  are compared: both sides entered with one memory, so the two are the same when every byte either
+  side wrote is the same. Stores joined, split, reordered or written over are all checked so, on
+  the assumption that nothing outside the function sees the memory between them. Where only the
+  frame's own addresses reach the frame of either side, bytes of it may differ that a walk over the
+  rewritten side shows no path to read before they are written again. Other bytes of the frame
+  that differ may still be ones nothing reads, so they refute nothing: the application counts as
+  unsure, or as unchecked with the walk's reason where it only removes.
 - Where that does not prove an application, each side's private frame is kept apart from the
   other's and from the memory they share
   ([`slots`](../crates/validate/src/product/slots.rs)). An access is private to its side
@@ -286,18 +297,12 @@ a time, the application is checked as a whole:
   Functions with landing pads, and ones whose statements do not pair so, stay unchecked. A
   switch that loses only where it goes for no case is checked as it is: its index must be one of
   its cases.
-- A pass that drops callee saves, or frame stores that their block writes over, among other
-  changes, from a frame whose addresses the function hands out, is checked in two halves: the
+- A pass that drops callee saves among other changes, from a frame whose addresses the function
+  hands out, is checked in two halves: the
   original against itself without those stores and the saves' reloads, and that function against
   the rewritten one. So is one that drops any stores from a frame whose addresses the function
   keeps, where the two frames cannot be kept apart as above. The first half is the walk over removed
   stores, with what it assumes of save slots, and both must be proved.
-- A store the rewritten side makes in place of narrower ones that the original makes one after
-  another, side by side, is checked as those stores of the parts of its value, in the byte order
-  of the target. They stand where the one store stands, so what the original loads between its
-  stores is compared with what the rewritten side loads before or after all of them. Where
-  another store, a call or a branch comes between the original's, the application stays
-  unchecked.
 - Each byte of an access lies at its address modulo the range of the target's pointers, 2^32 or
   2^64, whatever masks the expression has: on a 32-bit target the word after one at `0xfffffffc`
   is at 0, so two word stores at `p` and `(p + 4) & 0xffffffff` are one store of eight bytes at

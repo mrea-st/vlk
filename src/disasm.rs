@@ -253,6 +253,45 @@ fn x86_immediate_reference(instruction: &Instruction, bitness: u32) -> Option<Re
     None
 }
 
+/// The decoder gives the extensions `uxtw` and `uxtx` as `lsl`, which the
+/// architecture writes only where the extension keeps the operation's width
+/// and the stack pointer takes part, and names the copy of one lane to all
+/// `mov`, which it calls `dup`.
+fn aarch64_text(word: &[u8], mut instruction: a64::Instruction) -> String {
+    let word = word
+        .iter()
+        .rev()
+        .fold(0, |word, byte| word << 8 | u32::from(*byte));
+    let extended_register = word & 0x1f20_0000 == 0x0b20_0000;
+    if extended_register
+        && let a64::Operand::RegShift(style @ a64::ShiftStyle::LSL, ..) =
+            &mut instruction.operands[2]
+    {
+        let wide_operation = word >> 31 == 1;
+        let sets_flags = word >> 29 & 1 == 1;
+        let wide_index = word >> 13 & 7 == 3;
+        let stack_pointer = word >> 5 & 31 == 31 || (!sets_flags && word & 31 == 31);
+        if wide_operation != wide_index || !stack_pointer {
+            *style = if wide_index {
+                a64::ShiftStyle::UXTX
+            } else {
+                a64::ShiftStyle::UXTW
+            };
+        }
+    }
+    let text = instruction.to_string();
+    if instruction.opcode == a64::Opcode::DUP
+        && matches!(
+            instruction.operands[0],
+            a64::Operand::SIMDRegisterElements(..)
+        )
+        && let Some(operands) = text.strip_prefix("mov ")
+    {
+        return format!("dup {operands}");
+    }
+    text
+}
+
 fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<RawInstruction> {
     let mut reader = ReaderBuilder::<u64, u8>::read_at(bytes, 0);
     let decoder = a64::InstDecoder::default();
@@ -270,14 +309,13 @@ fn aarch64(bytes: &[u8], addr: u64, max_lines: usize, extent: Extent) -> Vec<Raw
         };
         match decoder.decode(&mut reader) {
             Ok(mut instruction) => {
-                if let Some(word) = bytes.get(index * 4..index * 4 + 4) {
-                    crate::lift::aarch64::written_register(word, &mut instruction);
-                }
+                let word = &bytes[index * 4..index * 4 + 4];
+                crate::lift::aarch64::written_register(word, &mut instruction);
                 let reference = aarch64_reference(&instruction, pc, &mut page_register);
                 lines.push(RawInstruction {
                     addr: pc,
                     end,
-                    text: instruction.to_string(),
+                    text: aarch64_text(word, instruction),
                     reference,
                 });
                 if extent == Extent::FirstExit

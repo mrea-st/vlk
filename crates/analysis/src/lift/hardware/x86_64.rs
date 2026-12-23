@@ -13,7 +13,7 @@ use iced_x86::{
 
 use super::{
     Findings, branches_on_unknown_flags, condition_differs, float_bits, lifted,
-    register_differences, same_float_bits, unsupported, value,
+    register_differences, same_float_bits, setup, unsupported, value,
 };
 use vlk_base::target::Isa;
 use vlk_eval::eval::{self, hash};
@@ -446,11 +446,21 @@ fn condition(code: u8, flags: u64) -> (u32, bool) {
     (reads, if code & 1 == 1 { !base } else { base })
 }
 
+/// Whether `instruction` is a shift or rotate by `cl`, which changes no flag where that
+/// counts zero.
+fn counts_by_cl(instruction: &Instruction) -> bool {
+    use Mnemonic::{Rcl, Rcr, Rol, Ror, Sal, Sar, Shl, Shld, Shr, Shrd};
+    matches!(
+        instruction.mnemonic(),
+        Rcl | Rcr | Rol | Ror | Sal | Sar | Shl | Shld | Shr | Shrd
+    ) && instruction.op_register(instruction.op_count() - 1) == Register::CL
+}
+
 struct Prepared {
     seed: u64,
     body: Vec<u8>,
     instructions: Vec<Instruction>,
-    /// Flags the processor leaves undefined after the body.
+    /// Flags left undefined by an instruction of the body and not defined since.
     undefined: u32,
     registers: Vec<(u16, u64)>,
 }
@@ -471,16 +481,31 @@ fn prepare_case(seed: u64, info: &mut InstructionInfoFactory) -> Option<Prepared
         body.extend(bytes);
         instructions.push(decoded);
     }
-    let undefined = instructions.iter().fold(0, |undefined, instruction| {
-        let defined =
-            instruction.rflags_written() | instruction.rflags_cleared() | instruction.rflags_set();
-        (undefined & !defined) | instruction.rflags_undefined()
-    });
-    let registers = (0..16u16)
+    let registers: Vec<(u16, u64)> = (0..16u16)
         .filter(|index| usable_register_index(*index))
         .map(|index| (index, value(seed, 0x100 + u64::from(index))))
         .chain(vector_slots().map(|slot| (slot, float_bits(seed, 0x200 + u64::from(slot)))))
         .collect();
+    let (mut undefined, mut before) = (0, 0);
+    for instruction in &instructions {
+        let changes_none = counts_by_cl(instruction) && {
+            let prefix = lifted(Isa::X86_64, [&body[..before], &[0xc3]].concat())?;
+            let after = eval::registers_after(&prefix, &setup(&registers)).ok()?;
+            let bits = instruction
+                .op0_register()
+                .size()
+                .max(instruction.memory_size().size())
+                * 8;
+            after[&1] & if bits == 64 { 63 } else { 31 } == 0
+        };
+        if !changes_none {
+            undefined &= !(instruction.rflags_written()
+                | instruction.rflags_cleared()
+                | instruction.rflags_set());
+        }
+        undefined |= instruction.rflags_undefined();
+        before += instruction.len();
+    }
     Some(Prepared {
         seed,
         body,

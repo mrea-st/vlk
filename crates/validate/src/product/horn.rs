@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 
 use super::abstraction::opaque_clause;
 use super::solver::{Reply, units};
-use super::{Application, Checked, NARROW_STACK};
+use super::{Application, Checked};
 use crate::{BITS, MEMORY};
 use vlk_smt::smt::constant;
 
@@ -199,6 +199,7 @@ pub(super) fn horn(
         .expect("writing to a String");
     }
     let first = position[&0];
+    let mut entered = BTreeSet::new();
     let start: Vec<String> = taken(first)
         .iter()
         .map(|(name, _)| {
@@ -210,67 +211,29 @@ pub(super) fn horn(
             if super::poison::is(register) {
                 constant(0)
             } else {
-                application.entry(register)
+                entered.insert(register);
+                format!("r{register}")
             }
         })
         .collect();
-    let mut entered = BTreeSet::new();
-    for name in taken(first)
+    let facts = super::entry::facts(application, &entered);
+    entered.extend(facts.iter().flat_map(|fact| fact.registers()));
+    let bounds: Vec<String> = facts
         .iter()
-        .map(|(name, _)| name)
-        .filter(|name| *name != "m")
-    {
-        let index: u16 = name[1..].parse().expect("a register's entry symbol");
-        if super::poison::is(index) {
-            continue;
-        }
-        match application.entry_pairs.get(&index) {
-            Some((low, high)) => entered.extend([*low, *high]),
-            None => {
-                entered.insert(index);
-            }
-        }
-    }
-    let names: Vec<String> = entered.iter().map(|index| format!("r{index}")).collect();
-    let mut variables: BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    let mut bounds = application.entry_facts(entered.iter());
-    if let Some(sp) = application.narrow_stack
-        && variables.contains(format!("r{sp}").as_str())
-    {
-        bounds.push(format!(
-            "(bvuge r{sp} {}) (bvule r{sp} {})",
-            constant(NARROW_STACK.0),
-            constant(NARROW_STACK.1)
-        ));
-    }
-    if let Some((sp, alignment)) = application.entry_alignment
-        && variables.contains(format!("r{sp}").as_str())
-    {
-        bounds.push(format!(
-            "(= (bvand r{sp} {}) {})",
-            constant(alignment.modulus - 1),
-            constant(alignment.residue)
-        ));
-    }
-    let bound = if bounds.is_empty() {
-        String::new()
-    } else {
-        format!("(and {})", bounds.join(" "))
-    };
-    variables.insert("m");
+        .map(|fact| fact.term(|register| format!("r{register}")))
+        .collect();
+    let mut variables: Vec<String> = entered.iter().map(|index| format!("r{index}")).collect();
+    variables.push("m".to_owned());
     let declared: String = variables
         .iter()
         .map(|name| format!("({name} {})", sort(name)))
         .collect();
     let head = relation(first, &start.iter().map(String::as_str).collect::<Vec<_>>());
-    if bound.is_empty() {
-        writeln!(clauses, "(assert (forall ({declared}) {head}))")
-    } else {
-        writeln!(
-            clauses,
-            "(assert (forall ({declared}) (=> {bound} {head})))"
-        )
-    }
+    writeln!(
+        clauses,
+        "(assert (forall ({declared}) (=> (and true {}) {head})))",
+        bounds.join(" ")
+    )
     .expect("writing to a String");
     let mut exact = true;
     let mut push = |clause: &str, applies: bool| {

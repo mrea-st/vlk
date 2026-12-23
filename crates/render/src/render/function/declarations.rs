@@ -22,75 +22,70 @@ pub(super) struct Input<'a> {
     pub(super) decls: &'a [super::super::locals::Local],
 }
 
-pub struct Declarations {
-    pub(super) text: String,
-    pub(super) candidates: Vec<(String, String)>,
+/// A line that declares what the body uses.
+pub(in crate::render) enum Declaration {
+    Fixed(String),
+    /// A variable, which may be declared where it is first assigned instead.
+    Variable {
+        name: String,
+        text: String,
+    },
 }
 
-pub(super) fn emit(input: Input<'_>) -> Declarations {
+impl Declaration {
+    pub(in crate::render) fn text(&self) -> &str {
+        match self {
+            Declaration::Fixed(text) | Declaration::Variable { text, .. } => text,
+        }
+    }
+
+    pub(in crate::render) fn line(&self) -> String {
+        match self {
+            Declaration::Fixed(text) => format!("    {text}\n"),
+            Declaration::Variable { text, .. } => format!("    {text};\n"),
+        }
+    }
+}
+
+pub(super) fn emit(input: Input<'_>) -> Vec<Declaration> {
     let Input {
-        ctx,
         go_groups,
         vector_groups,
-        variable_types,
         ..
     } = input;
-    let mut out = String::new();
+    let mut out = Vec::new();
     declare_entry_values(input, &mut out);
     declare_machine_registers(input, &mut out);
     declare_call_values(input, &mut out);
     for group in go_groups {
-        out.push_str("    ");
-        if group.initial.is_empty() {
-            out.push_str(&format!("{} {};\n", group.ty, group.name));
+        out.push(Declaration::Fixed(if group.initial.is_empty() {
+            format!("{} {};", group.ty, group.name)
         } else {
-            out.push_str(&format!(
-                "{} {} = {{ {} }};\n",
+            format!(
+                "{} {} = {{ {} }};",
                 group.ty,
                 group.name,
                 group.initial.join(", ")
-            ));
-        }
+            )
+        }));
     }
     declare_variables(input, &mut out);
     for group in vector_groups {
         if input.mentions.contains(&group.name) {
-            out.push_str("    ");
-            out.push_str(&format!("struct vlk_vector {};\n", group.name));
+            out.push(Declaration::Variable {
+                name: group.name.clone(),
+                text: format!("struct vlk_vector {}", group.name),
+            });
         }
     }
     declare_locals(input, &mut out);
-    if !out.is_empty() {
-        out.push('\n');
-    }
-    let candidates = variable_types
-        .iter()
-        .filter_map(|(index, ty)| {
-            if matches!(ty, CType::Array(_)) {
-                return None;
-            }
-            let name = ctx.register(*index, 64);
-            Some((name.clone(), declaration(ty, &name)))
-        })
-        .chain(vector_groups.iter().map(|group| {
-            (
-                group.name.clone(),
-                format!("struct vlk_vector {}", group.name),
-            )
-        }))
-        .collect();
-    Declarations {
-        text: out,
-        candidates,
-    }
+    out
 }
 
-/// The registers a 32-bit body uses as addresses: those a frame address
-/// starts from and the base of each address it reads or writes.
 /// Declares what the body holds from entry: the variable argument list,
 /// the entry stack pointer, the caller's argument area, the parameters'
 /// storage and the segment bases.
-fn declare_entry_values(input: Input<'_>, out: &mut String) {
+fn declare_entry_values(input: Input<'_>, out: &mut Vec<Declaration>) {
     let Input {
         ctx,
         mentions,
@@ -104,23 +99,21 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
         ..
     } = input;
     if let Some(plan) = variadic {
-        out.push_str(&format!(
-            "    va_list {};\n    {}\n",
-            plan.name,
-            plan.start(ctx)
-        ));
+        out.push(Declaration::Fixed(format!("va_list {};", plan.name)));
+        out.push(Declaration::Fixed(plan.start(ctx)));
     }
     if let Some(provider) = stack_provider {
-        out.push_str("    ");
-        out.push_str(&format!("uint64_t {stack_name} = {provider}();\n"));
+        out.push(Declaration::Fixed(format!(
+            "uint64_t {stack_name} = {provider}();"
+        )));
     }
     if let Some(argument) = caller_argument
         && mentions.contains(&argument.name)
     {
-        out.push_str(&format!(
-            "    uint8_t *{} = {};\n",
+        out.push(Declaration::Fixed(format!(
+            "uint8_t *{} = {};",
             argument.name, argument.provider
-        ));
+        )));
     }
     if let Some(logical) = logical {
         for declaration in logical.declarations() {
@@ -130,25 +123,22 @@ fn declare_entry_values(input: Input<'_>, out: &mut String) {
             }) {
                 continue;
             }
-            out.push_str("    ");
-            out.push_str(&declaration);
-            out.push('\n');
+            out.push(Declaration::Fixed(declaration));
         }
     }
     if let Some(incoming) = incoming {
         for declaration in incoming.declarations(&ctx.interface.stack_params) {
-            out.push_str("    ");
-            out.push_str(&declaration);
-            out.push('\n');
+            out.push(Declaration::Fixed(declaration));
         }
     }
     for (_, _, provider, snapshot) in segment_bases {
-        out.push_str("    ");
-        out.push_str(&format!("uint64_t {snapshot} = {provider}();\n"));
+        out.push(Declaration::Fixed(format!(
+            "uint64_t {snapshot} = {provider}();"
+        )));
     }
 }
 
-fn declare_machine_registers(input: Input<'_>, out: &mut String) {
+fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
     let Input {
         ctx,
         mentions,
@@ -161,7 +151,6 @@ fn declare_machine_registers(input: Input<'_>, out: &mut String) {
     // on entry until the body sets it.
     for (index, name) in machine {
         if mentions.contains(name) && !variable_types.contains_key(index) {
-            out.push_str("    ");
             if float_entries.contains(index) {
                 let param = ctx
                     .interface
@@ -174,39 +163,37 @@ fn declare_machine_registers(input: Input<'_>, out: &mut String) {
                     .precision()
                     .expect("a floating entry representation");
                 let bits = expr::float_bits(param.name.clone(), precision).text;
-                out.push_str(&format!("uint64_t {name} = {bits};\n"));
+                out.push(Declaration::Fixed(format!("uint64_t {name} = {bits};")));
             } else {
-                out.push_str(&format!("uint64_t {name};\n"));
+                out.push(Declaration::Fixed(format!("uint64_t {name};")));
             }
         }
     }
 }
 
-fn declare_call_values(input: Input<'_>, out: &mut String) {
+fn declare_call_values(input: Input<'_>, out: &mut Vec<Declaration>) {
     let Input { ctx, mentions, .. } = input;
     if let Some(declaration) = ctx.call_outputs.held_values()
         && mentions.contains(&ctx.call_outputs.temporary)
     {
-        out.push_str(&format!("    {declaration}\n"));
+        out.push(Declaration::Fixed(declaration));
     }
     for name in &ctx.call_outputs.declarations {
         if mentions.contains(name) {
-            out.push_str("    ");
-            out.push_str(&format!("uint64_t {name};\n"));
+            out.push(Declaration::Fixed(format!("uint64_t {name};")));
         }
     }
     for (count, name) in &ctx.call_outputs.results {
         if mentions.contains(name) {
-            out.push_str("    ");
-            out.push_str(&format!(
-                "{} {name};\n",
+            out.push(Declaration::Fixed(format!(
+                "{} {name};",
                 crate::render::results::type_name(*count)
-            ));
+            )));
         }
     }
 }
 
-fn declare_variables(input: Input<'_>, out: &mut String) {
+fn declare_variables(input: Input<'_>, out: &mut Vec<Declaration>) {
     let Input {
         ctx,
         mentions,
@@ -245,7 +232,6 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
         {
             continue;
         }
-        out.push_str("    ");
         let address_type = CType::Named("uintptr_t".to_owned());
         let ty = if ctx.address_locals.contains(index)
             && ty.integer().is_some_and(|(bits, _)| bits <= 32)
@@ -254,11 +240,16 @@ fn declare_variables(input: Input<'_>, out: &mut String) {
         } else {
             ty
         };
-        out.push_str(&format!("{};\n", declaration(ty, &name)));
+        let text = declaration(ty, &name);
+        out.push(if matches!(ty, CType::Array(_)) {
+            Declaration::Fixed(format!("{text};"))
+        } else {
+            Declaration::Variable { name, text }
+        });
     }
 }
 
-fn declare_locals(input: Input<'_>, out: &mut String) {
+fn declare_locals(input: Input<'_>, out: &mut Vec<Declaration>) {
     let Input {
         mentions,
         decls,
@@ -269,9 +260,8 @@ fn declare_locals(input: Input<'_>, out: &mut String) {
         if local.width == 0 || !mentions.contains(&local.name) {
             continue;
         }
-        out.push_str("    ");
-        out.push_str(&format!(
-            "{}; /* [sp{}{:x}] */\n",
+        out.push(Declaration::Fixed(format!(
+            "{}; /* [sp{}{:x}] */",
             match &local.ty {
                 _ if !local.fields.is_empty() && local.ty.is_none() => {
                     field_layout(local)
@@ -294,7 +284,7 @@ fn declare_locals(input: Input<'_>, out: &mut String) {
             },
             if local.slot < 0 { "-" } else { "+" },
             local.slot.unsigned_abs()
-        ));
+        )));
     }
 }
 

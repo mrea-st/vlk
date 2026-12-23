@@ -2,6 +2,7 @@ use super::*;
 use crate::Replies as _;
 use vlk_ir::ir::memory::stack_offsets;
 use vlk_ir::ir::{BinOp, Call, Cond, RegRef, Stmt, StmtKind};
+use vlk_smt::smt::constant;
 use vlk_smt::smt::raw_bin;
 use vlk_types::types::Convention;
 
@@ -36,6 +37,13 @@ fn ret(value: Expr) -> Stmt {
 
 fn store(addr: Expr, value: Expr) -> Stmt {
     Stmt::store(addr, value, 8)
+}
+
+/// Stores `value` over the `width` bytes at the term `addr`, whose expression is not known.
+fn store_at(side: &mut side::Side, script: &mut crate::Script, addr: &str, value: &str, width: u8) {
+    let unknown = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+    let place = side.place(script, &unknown, addr, width);
+    side.store(script, &place, value);
 }
 
 fn call() -> Stmt {
@@ -211,6 +219,60 @@ fn assumed(application: &Application) -> BTreeSet<Assumption> {
 
 fn not_proved(verdict: &Verdict) -> bool {
     matches!(verdict, Verdict::NotProved { .. })
+}
+
+/// Whether the application is refuted by a state from which its two sides, run by the
+/// interpreter, return other values or leave their caller other memory.
+fn refuted(application: &Application) -> bool {
+    let verdict = check(application, 50_000_000, 1_000_000_000);
+    let Verdict::NotProved { state, .. } = &verdict else {
+        panic!("no counterexample: {verdict:?}");
+    };
+    let registers: Vec<(u16, u64)> = state
+        .split('(')
+        .filter_map(|binding| {
+            let (name, value) = binding.split_once(" #x")?;
+            let register = name.strip_prefix(['s', 'b', 'a'])?.parse().ok()?;
+            let value = value.split(')').next()?;
+            Some((register, u64::from_str_radix(value, 16).ok()?))
+        })
+        .collect();
+    let setup = vlk_eval::eval::Setup {
+        convention: vlk_eval::eval::Convention {
+            arguments: application.convention.arguments(),
+            clobbered: application.convention.clobbered(),
+        },
+        registers: &registers,
+        ..Default::default()
+    };
+    let sp = application.stack_entries.0;
+    let entered = registers
+        .iter()
+        .find(|(register, _)| *register == sp && sp != 0)
+        .map(|&(_, value)| value);
+    // Bytes of the function's own frame are nothing to its caller.
+    let own = |address: u64| {
+        entered.is_some_and(|entered| {
+            let past = address.wrapping_sub(entered) as i64;
+            (-0x1000..0).contains(&past) || slots::within(application.spills, past, 1)
+        })
+    };
+    let [old, new] = [&application.before, &application.after].map(|blocks| {
+        let mut ir =
+            vlk_ir::ir::FunctionIr::single_block(vlk_base::target::Isa::X86_64, Vec::new());
+        ir.blocks.clone_from(blocks);
+        ir.addr = blocks[0].start;
+        let vlk_eval::eval::Outcome::Return { value, .. } = vlk_eval::eval::run(&ir, &setup) else {
+            panic!("the function returns");
+        };
+        let (_, memory) = vlk_eval::eval::state_after(&ir, &setup).expect("the function runs");
+        let left: BTreeMap<u64, u8> = memory
+            .into_iter()
+            .filter(|&(address, _)| !own(address))
+            .collect();
+        (value, left)
+    });
+    old != new
 }
 
 #[test]
@@ -757,7 +819,7 @@ fn functions_are_compared_across_blocks_and_loops() {
     // A call of unknown arguments between two `AArch64` standard functions, after the
     // stack pointer moved down by 48: whether a slot at or past the entry stack pointer
     // survives the call.
-    let unknown_after = |undefined: usize, slot: u64, caller: Convention, frames: bool| {
+    let unknown_after = |undefined: &[Expr], slot: u64, caller: Convention, frames: bool| {
         let sp = 31;
         let address = raw_bin(BinOp::Add, r(sp), Expr::Const(slot));
         let mut calling = call();
@@ -777,11 +839,11 @@ fn functions_are_compared_across_blocks_and_loops() {
                 assign(sp, plus(sp, 48)),
                 ret(r(19)),
             ];
-            let given = store(
-                plus(sp, 8),
-                Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new()),
-            );
-            stmts.splice(2..2, std::iter::repeat_n(given, undefined));
+            let given = undefined.iter().map(|addr| {
+                let any = Expr::apply(vlk_ir::ir::Operation::Undefined, Vec::new());
+                store(addr.clone(), any)
+            });
+            stmts.splice(2..2, given);
             vec![block(0, stmts)]
         };
         let load = Expr::Load {
@@ -798,16 +860,23 @@ fn functions_are_compared_across_blocks_and_loops() {
         });
         check(&application, 50_000_000, 1_000_000_000)
     };
-    let unknown = |slot, caller, frames| unknown_after(0, slot, caller, frames);
+    let unknown = |slot, caller, frames| unknown_after(&[], slot, caller, frames);
     assert_eq!(unknown(56, Convention::Aapcs64, true), Verdict::Proved);
     assert_eq!(unknown(48, Convention::Aapcs64, true), Verdict::Proved);
     assert!(not_proved(&unknown(40, Convention::Aapcs64, true)));
     assert!(not_proved(&unknown(56, Convention::Aapcs64, false)));
     assert!(not_proved(&unknown(56, Convention::SysV, true)));
     // The assignments an undefined operand is taken out into move the call along.
-    let after_undefined = |slot| unknown_after(3, slot, Convention::Aapcs64, true);
-    assert_eq!(after_undefined(56), Verdict::Proved);
-    assert!(matches!(after_undefined(40), Verdict::Unsure { .. }));
+    let after_undefined =
+        |addr: Expr, slot| unknown_after(&vec![addr; 3], slot, Convention::Aapcs64, true);
+    assert_eq!(after_undefined(plus(31, 8), 56), Verdict::Proved);
+    assert!(matches!(
+        after_undefined(plus(31, 8), 40),
+        Verdict::Unsure { .. }
+    ));
+    // The stack may be where a constant address points, so the store may be to the slot.
+    let elsewhere = after_undefined(Expr::Const(0x4000), 56);
+    assert!(matches!(elsewhere, Verdict::Unsure { .. }), "{elsewhere:?}");
     let at = |blocks: &[Block]| stack_offsets(blocks, 4, &[]);
     assert_eq!(
         at(&[
@@ -2496,12 +2565,12 @@ fn in_frame(stmts: Vec<Stmt>) -> Vec<Block> {
     vec![block(0x1000, all)]
 }
 
+fn removing(before: Vec<Stmt>, after: Vec<Stmt>) -> Application {
+    framed(in_frame(before), in_frame(after))
+}
+
 fn removal(before: Vec<Stmt>, after: Vec<Stmt>) -> Verdict {
-    check(
-        &framed(in_frame(before), in_frame(after)),
-        50_000_000,
-        1_000_000_000,
-    )
+    check(&removing(before, after), 50_000_000, 1_000_000_000)
 }
 
 #[test]
@@ -2550,40 +2619,35 @@ fn stores_left_after_others_go_keep_their_order() {
 
 #[test]
 fn a_frame_store_something_may_read_stays_unproved() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let unchecked = |before: Vec<Stmt>, after: Vec<Stmt>| match removal(before, after) {
         Verdict::Unchecked(reason) => reason,
         other => panic!("{other:?}"),
     };
-    assert_eq!(
-        unchecked(
-            vec![store(plus(4, 8), r(1)), assign(0, frame_load(8))],
-            vec![assign(0, frame_load(8))]
-        ),
-        "a removed store is read"
-    );
-    assert_eq!(
-        unchecked(
-            vec![store(plus(4, 8), r(1)), assign(0, frame_load(12))],
-            vec![assign(0, frame_load(12))]
-        ),
-        "a removed store is read"
-    );
+    assert!(refuted(&removing(
+        vec![store(plus(4, 8), r(1)), assign(0, frame_load(8))],
+        vec![assign(0, frame_load(8))]
+    )));
+    assert!(refuted(&removing(
+        vec![store(plus(4, 8), r(1)), assign(0, frame_load(12))],
+        vec![assign(0, frame_load(12))]
+    )));
     let half = Stmt::store(plus(4, 8), r(2), 4);
-    assert_eq!(
-        unchecked(
-            vec![
-                store(plus(4, 8), r(1)),
-                half.clone(),
-                assign(0, frame_load(8))
-            ],
-            vec![half, assign(0, frame_load(8))]
-        ),
-        "a removed store is read"
-    );
-    assert_eq!(
-        unchecked(vec![store(plus(4, 32), r(1))], Vec::new()),
-        "a removed store is to the caller's frame"
-    );
+    assert!(refuted(&removing(
+        vec![
+            store(plus(4, 8), r(1)),
+            half.clone(),
+            assign(0, frame_load(8))
+        ],
+        vec![half, assign(0, frame_load(8))]
+    )));
+    // The caller's frame.
+    assert!(refuted(&removing(
+        vec![store(plus(4, 32), r(1))],
+        Vec::new()
+    )));
     assert_eq!(
         unchecked(
             vec![store(plus(4, 8), r(1)), store(r(9), plus(4, 8))],
@@ -2614,17 +2678,14 @@ fn a_frame_store_something_may_read_stays_unproved() {
         width: 8,
         signed: false,
     };
-    assert_eq!(
-        unchecked(
-            vec![
-                store(plus(4, 8), r(1)),
-                assign(5, plus(4, 8)),
-                assign(0, read_through.clone())
-            ],
-            vec![assign(5, plus(4, 8)), assign(0, read_through)]
-        ),
-        "a removed store is read"
-    );
+    assert!(refuted(&removing(
+        vec![
+            store(plus(4, 8), r(1)),
+            assign(5, plus(4, 8)),
+            assign(0, read_through.clone())
+        ],
+        vec![assign(5, plus(4, 8)), assign(0, read_through)]
+    )));
     let mut unknown = call();
     if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
         *args = None;
@@ -2684,7 +2745,7 @@ fn a_store_written_over_in_its_block_is_removed_from_any_memory() {
     // Nothing is known of where r1 points.
     let first = |offset: i64| store(plus(1, offset), r(2));
     let verdict = |narrow: bool, removed: Stmt, rest: Vec<Stmt>| {
-        let rest = [rest, vec![ret(r(0))]].concat();
+        let rest = [rest, vec![ret(raw_bin(BinOp::Add, r(0), r(5)))]].concat();
         let before = [vec![removed], rest.clone()].concat();
         let mut application = application(vec![block(0, before)], vec![block(0, rest)]);
         application.narrow_stack = narrow.then_some(13);
@@ -2786,6 +2847,9 @@ fn a_register_holding_a_frame_address_on_one_way_into_a_loop_is_followed() {
 
 #[test]
 fn a_save_and_its_reload_may_go_where_the_register_is_not_read_after() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // rbx (3) is one the caller keeps under this convention.
     let saved = || store(plus(4, 8), r(3));
     let reload = || assign(3, frame_load(8));
@@ -2797,34 +2861,33 @@ fn a_save_and_its_reload_may_go_where_the_register_is_not_read_after() {
         ),
         Verdict::Proved
     );
-    let unchecked = |before: Vec<Stmt>, after: Vec<Stmt>| match removal(before, after) {
-        Verdict::Unchecked(reason) => reason,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(
-        unchecked(
-            vec![saved(), body(), reload(), assign(0, r(3))],
-            vec![body(), assign(0, r(3))]
-        ),
-        "a register whose reload was removed is read"
-    );
+    assert!(refuted(&removing(
+        vec![saved(), body(), reload(), assign(0, r(3))],
+        vec![body(), assign(0, r(3))]
+    )));
     assert_eq!(
         removal(vec![saved(), body(), reload()], vec![saved(), body()]),
         Verdict::Proved
     );
-    // A register calls may change is not the caller's to rely on, so its
-    // value on return may matter: rax (0).
+    // rax (0) goes to the slot and comes back unchanged, and nothing else reads the slot.
     assert_eq!(
-        unchecked(
+        removal(
             vec![store(plus(4, 8), r(0)), assign(0, frame_load(8))],
             Vec::new()
         ),
-        "a reload was removed of a register the caller does not keep"
+        Verdict::Proved
     );
+    assert!(refuted(&removing(
+        vec![store(plus(4, 8), r(0)), body(), assign(0, frame_load(8))],
+        vec![assign(0, r(3))]
+    )));
 }
 
 #[test]
 fn the_register_a_function_returns_through_may_lose_its_reload() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // lr (14) under the 32-bit ARM convention, which calls change.
     let before = in_frame(vec![
         store(plus(4, 8), r(14)),
@@ -2840,7 +2903,8 @@ fn the_register_a_function_returns_through_may_lose_its_reload() {
         check(&application(Convention::Aapcs32), 50_000_000, 1_000_000_000),
         Verdict::Proved
     );
-    // r12, which calls change too, is no register to return through.
+    // r12, which calls change too: the convention lets the function leave anything in it,
+    // and nothing here reads the slot or the register after the reload.
     let before = in_frame(vec![
         store(plus(4, 8), r(12)),
         call(),
@@ -2850,14 +2914,14 @@ fn the_register_a_function_returns_through_may_lose_its_reload() {
         convention: Convention::Aapcs32,
         ..framed(before, after)
     };
-    assert_eq!(
-        check(&other, 50_000_000, 1_000_000_000),
-        Verdict::Unchecked("a reload was removed of a register the caller does not keep")
-    );
+    assert_eq!(check(&other, 50_000_000, 1_000_000_000), Verdict::Proved);
 }
 
 #[test]
 fn a_frame_addressed_from_a_frame_pointer_is_followed_too() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     // sp -= 32; save r3; r6 = sp; ...; sp = r6; reload r3; sp += 32; return.
     let open = || assign(4, raw_bin(BinOp::Sub, r(4), Expr::Const(32)));
     let through = |offset: i64| Expr::Load {
@@ -2880,21 +2944,14 @@ fn a_frame_addressed_from_a_frame_pointer_is_followed_too() {
         all.push(ret(r(0)));
         vec![block(0x1000, all)]
     };
-    let checked = |body: Vec<Stmt>| {
-        check(
-            &framed_unfollowed(function(true, body.clone()), function(false, body)),
-            50_000_000,
-            1_000_000_000,
-        )
-    };
+    let unsaved =
+        |body: Vec<Stmt>| framed_unfollowed(function(true, body.clone()), function(false, body));
+    let checked = |body: Vec<Stmt>| check(&unsaved(body), 50_000_000, 1_000_000_000);
     assert_eq!(
         checked(vec![store(plus(6, 16), r(1)), assign(0, through(16))]),
         Verdict::Proved
     );
-    assert_eq!(
-        checked(vec![assign(0, through(8))]),
-        Verdict::Unchecked("a removed store is read")
-    );
+    assert!(refuted(&unsaved(vec![assign(0, through(8))])));
     // A second register set from the frame pointer is followed as well.
     assert_eq!(
         checked(vec![assign(7, plus(6, 16)), assign(0, through(16))]),
@@ -3348,6 +3405,9 @@ fn framed_unfollowed(before: Vec<Block>, after: Vec<Block>) -> Application {
 
 #[test]
 fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
     let saved = || store(plus(4, 8), r(3));
     let reload = || assign(3, frame_load(8));
     let unframed = |body: Vec<Stmt>| {
@@ -3361,23 +3421,14 @@ fn the_moves_of_the_stack_pointer_may_go_with_the_saves_they_made_room_for() {
         all.push(reload());
         in_frame(all)
     };
-    let checked = |body: Vec<Stmt>| {
-        check(
-            &framed_unfollowed(framed_body(body.clone()), unframed(body)),
-            50_000_000,
-            1_000_000_000,
-        )
-    };
+    let moved = |body: Vec<Stmt>| framed_unfollowed(framed_body(body.clone()), unframed(body));
+    let checked = |body: Vec<Stmt>| check(&moved(body), 50_000_000, 1_000_000_000);
     assert_eq!(
         checked(vec![assign(3, plus(1, 1)), call(), assign(0, r(3))]),
         Verdict::Proved
     );
-    assert_eq!(
-        checked(vec![store(plus(4, 16), r(1))]),
-        Verdict::Unchecked(
-            "the stack pointer's moves were removed from a function that uses its frame"
-        )
-    );
+    // The store is to another address once the stack pointer does not move.
+    assert!(refuted(&moved(vec![store(plus(4, 16), r(1))])));
     let mut unknown = call();
     if let StmtKind::Call(Call { args, .. }) = &mut unknown.kind {
         *args = None;
@@ -3893,16 +3944,49 @@ fn slow_computations_are_abstracted_alike() {
 }
 
 #[test]
+fn a_product_takes_the_constants_the_query_states_its_operands_to_be() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    use super::abstraction::abstracted;
+    // The product of c0 and a0 has no constant operand, so that something is abstracted.
+    let query = |facts: &str, operand: &str| {
+        format!(
+            "(declare-const a0 (_ BitVec 64))\n(declare-const b0 (_ BitVec 64))\n\
+             (declare-const c0 (_ BitVec 64))\n\
+             (define-fun d0 () (_ BitVec 64) (bvand b0 #x00000000ffffffff))\n\
+             (define-fun d1 () Bool {facts})\n\
+             (assert (and (and true d1) (= (bvmul c0 a0) a0) \
+             (not (= (bvmul a0 {operand}) (bvmul a0 (_ bv40 64))))))\n"
+        )
+    };
+    let mut solver = Solver::start().expect("z3");
+    let mut proved = |facts: &str, operand: &str| {
+        let text = abstracted(&query(facts, operand)).expect("an abstraction");
+        let reply = solver.answer(&text, 5_000_000, Strategy::WordLevel, &[]);
+        matches!(reply, Reply::Unsat)
+    };
+    let low = "(bvand b0 #x00000000ffffffff)";
+    assert!(proved("(= b0 (_ bv40 64))", "b0"));
+    assert!(proved("(= (_ bv40 64) b0)", "b0"));
+    assert!(proved(&format!("(= {low} (_ bv40 64))"), low));
+    assert!(proved(&format!("(= {low} (_ bv40 64))"), "d0"));
+    assert!(!proved("(= b0 (_ bv41 64))", "b0"));
+    assert!(!proved("(or (= b0 (_ bv40 64)) (= a0 b0))", "b0"));
+    assert!(!proved("(not (= b0 (_ bv40 64)))", "b0"));
+}
+
+#[test]
 fn a_product_by_a_constant_is_abstracted_with_the_others_on_request() {
     if !vlk_smt::smt::z3_available("product validation") {
         return;
     }
     use super::abstraction::{abstracted, abstracted_wholly};
     let mut solver = Solver::start().expect("z3 starts");
-    // One side multiplies by a value it proves constant, the other by the constant.
+    // One side multiplies by a value its bounds prove constant, the other by the constant.
     let folded = "(declare-const a0 (_ BitVec 64))\n(declare-const b0 (_ BitVec 64))\n\
-                  (assert (and (= b0 #x0000000000000007) (not (= (bvmul a0 b0) \
-                  (bvmul a0 #x0000000000000007)))))\n";
+                  (assert (and (bvule b0 #x0000000000000007) (bvuge b0 #x0000000000000007) \
+                  (not (= (bvmul a0 b0) (bvmul a0 #x0000000000000007)))))\n";
     let partly = abstracted(folded).expect("an abstraction");
     assert!(partly.contains("bvmul"), "{partly}");
     assert!(matches!(
@@ -4562,8 +4646,20 @@ fn a_load_reads_the_bytes_of_the_stores_before_it_by_their_addresses() {
         side.term(&mut script, 2),
         side.term(&mut script, 3),
     );
-    side.store(&mut script, &format!("(bvadd {p} {})", constant(8)), &x, 8);
-    side.store(&mut script, &format!("(bvadd {p} {})", constant(16)), &y, 8);
+    store_at(
+        &mut side,
+        &mut script,
+        &format!("(bvadd {p} {})", constant(8)),
+        &x,
+        8,
+    );
+    store_at(
+        &mut side,
+        &mut script,
+        &format!("(bvadd {p} {})", constant(16)),
+        &y,
+        8,
+    );
     let mut load = |addr: Expr| {
         let term = side.read(&mut script, &load_of(addr, 8)).term;
         needed_text(&script, &term)
@@ -4588,7 +4684,13 @@ fn a_load_reads_the_bytes_of_the_stores_before_it_by_their_addresses() {
 fn horn_clauses_read_a_load_that_compares_addresses_from_the_memory_at_it() {
     let (mut script, mut side) = loading();
     let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
-    side.store(&mut script, &format!("(bvadd {p} {})", constant(8)), &x, 8);
+    store_at(
+        &mut side,
+        &mut script,
+        &format!("(bvadd {p} {})", constant(8)),
+        &x,
+        8,
+    );
     for (addr, width) in [(r(5), 8), (r(5), 4), (plus(1, 8), 8)] {
         let term = side.read(&mut script, &load_of(addr.clone(), width)).term;
         let index = script.named[term.as_str()];
@@ -4638,7 +4740,7 @@ fn a_load_makes_a_bounded_number_of_comparisons() {
         let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
         for k in 0..stores {
             let addr = format!("(bvadd {p} {})", constant(8 * k as u64));
-            side.store(&mut script, &addr, &x, 8);
+            store_at(&mut side, &mut script, &addr, &x, 8);
         }
         let addr = if nested { load_of(r(5), 8) } else { r(5) };
         let term = side.read(&mut script, &load_of(addr, 8)).term;
@@ -4675,9 +4777,9 @@ fn a_load_past_more_stores_than_the_bound_keeps_the_bytes_decided_above_them() {
     );
     for k in 0..=side::COMPARED {
         let addr = format!("(bvadd {q} {})", constant(8 * k as u64));
-        side.store(&mut script, &addr, &y, 8);
+        store_at(&mut side, &mut script, &addr, &y, 8);
     }
-    side.store(&mut script, &p, &x, 4);
+    store_at(&mut side, &mut script, &p, &x, 4);
     let term = side.read(&mut script, &load_of(r(1), 8)).term;
     let text = needed_text(&script, &term);
     assert!(!text.contains("(bvsub "), "{text}");
@@ -4723,7 +4825,7 @@ fn a_load_compared_with_a_store_at_another_base_reads_what_memory_holds() {
             let (mut script, mut side) = loading();
             let x = side.term(&mut script, 2);
             let addr = at(&mut side, &mut script, stored, k);
-            side.store(&mut script, &addr, &x, width);
+            store_at(&mut side, &mut script, &addr, &x, width);
             let term = side.read(&mut script, &load_of(plus(loaded, l), size)).term;
             let addr = at(&mut side, &mut script, loaded, l);
             let memory = side.memory.clone();
@@ -5083,8 +5185,14 @@ fn loads_read_through_stores_translate_to_integers() {
         side.term(&mut script, 2),
         side.term(&mut script, 3),
     );
-    side.store(&mut script, &format!("(bvadd {p} {})", constant(8)), &x, 8);
-    side.store(&mut script, &y, &x, 4);
+    store_at(
+        &mut side,
+        &mut script,
+        &format!("(bvadd {p} {})", constant(8)),
+        &x,
+        8,
+    );
+    store_at(&mut side, &mut script, &y, &x, 4);
     let loads: Vec<String> = [plus(1, 4), plus(1, 10), r(5)]
         .into_iter()
         .map(|addr| side.read(&mut script, &load_of(addr, 8)).term)
@@ -7111,7 +7219,7 @@ fn the_room_for_register_arguments_is_the_functions_own() {
     let entered = || assign(4, plus(4, -32));
     // Eight bytes past the stack pointer on entry.
     let kept = |offset: i64| store(plus(4, 40 + offset), r(3));
-    let checked = |spills: Option<(i64, i64)>, old: Vec<Stmt>, new: Vec<Stmt>| {
+    let application = |spills: Option<(i64, i64)>, old: Vec<Stmt>, new: Vec<Stmt>| {
         let side = |stmts: Vec<Stmt>| {
             let mut entire = vec![entered()];
             entire.extend(stmts);
@@ -7122,46 +7230,40 @@ fn the_room_for_register_arguments_is_the_functions_own() {
             before: stack_offsets(&before, 4, &[]).expect("the original's stack pointer"),
             after: stack_offsets(&after, 4, &[]).expect("the rewritten stack pointer"),
         };
-        check(
-            &Application {
-                private_frame: private_frame(&before, &[], 4),
-                frames: Some(frames),
-                spills,
-                ..followed(before, after)
-            },
-            50_000_000,
-            1_000_000_000,
-        )
+        Application {
+            private_frame: private_frame(&before, &[], 4),
+            frames: Some(frames),
+            spills,
+            ..followed(before, after)
+        }
     };
+    let verdict = |application: &Application| check(application, 50_000_000, 1_000_000_000);
     let read_back = |spills, result: Expr| {
-        checked(
+        application(
             spills,
             vec![kept(0), call(), ret(load_of(plus(4, 40), 8))],
             vec![call(), ret(result)],
         )
     };
     let room = Some((8, 24));
-    assert_eq!(read_back(room, r(3)), Verdict::Proved);
-    let wrong = read_back(room, plus(3, 1));
-    assert!(not_proved(&wrong), "{wrong:?}");
+    assert_eq!(verdict(&read_back(room, r(3))), Verdict::Proved);
+    assert!(refuted(&read_back(room, plus(3, 1))));
     // Without such room, or with one the slot only reaches into, the store is the caller's.
     for other in [None, Some((8, 12)), Some((12, 24))] {
-        let caller = read_back(other, r(3));
-        assert!(matches!(caller, Verdict::Unchecked(_)), "{caller:?}");
+        assert!(refuted(&read_back(other, r(3))), "{other:?}");
     }
 
     let removed = |offset| {
-        checked(
+        application(
             room,
             vec![kept(offset), call(), ret(r(3))],
             vec![call(), ret(r(3))],
         )
     };
-    assert_eq!(removed(0), Verdict::Proved);
-    assert_eq!(removed(8), Verdict::Proved);
+    assert_eq!(verdict(&removed(0)), Verdict::Proved);
+    assert_eq!(verdict(&removed(8)), Verdict::Proved);
     for outside in [-8, 12, 16] {
-        let caller = removed(outside);
-        assert!(matches!(caller, Verdict::Unchecked(_)), "{caller:?}");
+        assert!(refuted(&removed(outside)), "{outside}");
     }
 }
 
@@ -7355,6 +7457,35 @@ fn arguments_a_call_names_past_its_registers_are_the_words_its_callee_reads() {
     other[1] = r(20);
     let verdict = checked(calling(None, 13), calling(Some(other), 13));
     assert!(matches!(verdict, Verdict::Unchecked(_)), "{verdict:?}");
+}
+
+#[test]
+fn a_branch_is_left_out_by_what_an_earlier_one_found_of_the_register_copied() {
+    if !vlk_smt::smt::z3_available("product validation") {
+        return;
+    }
+    // Past `r1 < limit` r1 is at least that, and so is r2, a copy of it.
+    let function = |limit: u64, copied: Expr, folded: bool| {
+        let branch = if folded {
+            when(Cond::Ne, Expr::Const(0), 0, 0x40)
+        } else {
+            when(Cond::Ls, r(2), 0, 0x40)
+        };
+        vec![
+            block(0, vec![when(Cond::Cc, r(1), limit, 0x40)]),
+            block(0x10, vec![assign(2, copied)]),
+            block(0x20, vec![branch]),
+            block(0x30, vec![store(r(3), r(2))]),
+            block(0x40, vec![ret(r(1))]),
+        ]
+    };
+    let agrees = |limit, copied: Expr| {
+        let [before, after] = [false, true].map(|folded| function(limit, copied.clone(), folded));
+        agrees_block_by_block(&application(before, after))
+    };
+    assert!(agrees(2, r(1)));
+    assert!(!agrees(0, r(1)));
+    assert!(!agrees(2, r(5)));
 }
 
 #[test]
@@ -7881,7 +8012,13 @@ fn a_remainder_and_the_subtraction_that_computes_it_are_one_value() {
 fn a_load_of_the_bytes_of_one_store_is_the_stored_value() {
     let (mut script, mut side) = loading();
     let (p, x) = (side.term(&mut script, 1), side.term(&mut script, 2));
-    side.store(&mut script, &format!("(bvadd {p} {})", constant(8)), &x, 8);
+    store_at(
+        &mut side,
+        &mut script,
+        &format!("(bvadd {p} {})", constant(8)),
+        &x,
+        8,
+    );
     let mut load = |offset, width| {
         let mut term = side
             .read(&mut script, &load_of(plus(1, offset), width))
@@ -8303,13 +8440,10 @@ fn a_save_and_its_reload_may_go_from_a_frame_whose_addresses_escape_on_an_assump
     assert_eq!(checked(&removed), Verdict::Proved);
     assert!(assumed(&removed).contains(&Assumption::UnaddressedSaves));
     // A read of the slot through a frame base is still found.
-    assert_eq!(
-        checked(&application(
-            vec![saved(), escape(), assign(0, frame_load(8)), reload()],
-            vec![escape(), assign(0, frame_load(8))],
-        )),
-        Verdict::Unchecked("a removed store is read")
-    );
+    assert!(refuted(&application(
+        vec![saved(), escape(), assign(0, frame_load(8)), reload()],
+        vec![escape(), assign(0, frame_load(8))],
+    )));
     // A store of anything but a register the caller keeps, as it entered, is no save.
     let unfollowed =
         Verdict::Unchecked("a store was removed from a frame whose addresses are not followed");
@@ -9588,16 +9722,16 @@ fn a_store_that_joins_narrower_ones_is_checked_as_those() {
         assert_eq!(around(4), Verdict::Proved);
         assert_eq!(around(8), Verdict::Proved);
 
-        // A store between them the check does not see passed.
+        // A store to other bytes between them stays, wherever it stands.
         let between = store_of(plus(0, 8), r(4), 4);
-        assert!(matches!(
+        assert_eq!(
             checked(
                 vec![high.clone(), between.clone(), low.clone()],
                 vec![store(r(0), r(2)), between],
                 big_endian
             ),
-            Verdict::Unchecked(_)
-        ));
+            Verdict::Proved
+        );
     }
 
     // The second word's address through a register and a mask, which an address space of
@@ -9629,11 +9763,16 @@ fn a_store_that_joins_narrower_ones_is_checked_as_those() {
                 ],
             )],
         );
+        application.stack_entries.0 = 13;
         application.narrow_stack = narrow.then_some(13);
-        check(&application, 50_000_000, 1_000_000_000)
+        application
     };
-    assert_eq!(masked(true), Verdict::Proved);
-    assert!(matches!(masked(false), Verdict::Unchecked(_)));
+    assert_eq!(
+        check(&masked(true), 50_000_000, 1_000_000_000),
+        Verdict::Proved
+    );
+    // With wider pointers the second word may lie 2^32 below the end of the first.
+    assert!(refuted(&masked(false)));
 }
 
 /// A call may lose an output on the rewritten side when nothing there reads its register

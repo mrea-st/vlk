@@ -119,10 +119,10 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
         {
             continue;
         }
-        let Some(types) = pairs32::function_types(program, *target) else {
+        let Some(declared) = pairs32::declared(program, *target) else {
             continue;
         };
-        for definition in types.definitions {
+        for definition in &declared.unit.definitions {
             if !ir
                 .definitions
                 .iter()
@@ -130,13 +130,14 @@ fn define_composites(ir: &mut FunctionIr, program: &Program) {
             {
                 let structure = definition.name.trim_start_matches("struct ");
                 ir.members.extend(
-                    types
+                    declared
+                        .unit
                         .members
                         .iter()
                         .filter(|member| member.structure == structure)
                         .cloned(),
                 );
-                ir.definitions.push(definition);
+                ir.definitions.push(definition.clone());
             }
         }
     }

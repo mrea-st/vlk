@@ -154,6 +154,14 @@ pub fn layout(
         }
     }
     debug::extend(ir, &mut slot_names);
+    let declared = debug::ranges(ir);
+    let declared_end = |slot| {
+        declared
+            .iter()
+            .find(|(start, end)| (*start..*end).contains(&slot))
+            .map(|(_, end)| *end)
+    };
+    let end_of = |slot| declared_end(slot).unwrap_or_else(|| slots.end(slot, None, false));
     let origins = if ir.blocks.is_empty() {
         None
     } else {
@@ -161,7 +169,7 @@ pub fn layout(
     };
     let (extents, reaches) = origins
         .as_deref()
-        .map(|entries| buffer_extents(ir, entries, call_names, &slots))
+        .map(|entries| buffer_extents(ir, entries, call_names, &end_of))
         .unwrap_or_default();
     let indexed_extents = indexed::extents(ir, sp);
     let buffers: rustc_hash::FxHashSet<i64> = accesses
@@ -182,7 +190,6 @@ pub fn layout(
         .min(slots.lowest().unwrap_or(0));
     let mut merged_ranges: Vec<(i64, i64)> = objects.to_vec();
     if let Some(entries) = &origins {
-        let end_of = |slot| slots.end(slot, None, false);
         merged_ranges.extend(kept::ranges(ir, entries, &end_of).into_iter().filter(
             |(start, end)| {
                 // A slot reached only as it is accessed by name is no wider for it.
@@ -235,12 +242,13 @@ pub fn layout(
         if *slot >= top || *width != 0 {
             continue;
         }
-        // An address taken as a value may reach anything up to another buffer or the
-        // top of the frame; in a variadic function it may be the end of the register
-        // save area, which reaches below it instead.
+        // An address taken as a value may reach anything up to the end of the local the
+        // debug information declares there, another buffer or the top of the frame; in a
+        // variadic function it may be the end of the register save area, which reaches
+        // below it instead.
         let next = match signed {
             Some(false) => slots.end(*slot, elements.get(slot).copied().flatten(), true),
-            _ if !ir.variadic => slots.end(*slot, None, false),
+            _ if !ir.variadic => end_of(*slot),
             _ => slot_names
                 .keys()
                 .copied()
@@ -257,7 +265,9 @@ pub fn layout(
         let end = end.max(indexed_extents.get(slot).copied().unwrap_or(end));
         if let Some(size) = end.checked_sub(*slot)
             && size >= i64::from(slot_names[slot].width)
-            && (size > 8 || *signed == Some(false) || proven.is_some())
+            && (size > 8
+                || *signed == Some(false)
+                || proven.is_some() && declared_end(*slot) != Some(end))
             && size > 0
             && let Some(local) = slot_names.get_mut(slot)
         {

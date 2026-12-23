@@ -629,7 +629,8 @@ mod tests {
                 let canonical = vlk_types::types::abi::canonical(layout).expect("canonical flags");
                 assert_eq!(canonical.alignment, Some(4));
                 assert_eq!(passed(&canonical).defined_bits, [(0, 8)]);
-                let definition = flags
+                let unit = super::super::unit_types(&image, &flags);
+                let definition = unit
                     .definitions
                     .iter()
                     .find(|definition| definition.name == "struct flags")

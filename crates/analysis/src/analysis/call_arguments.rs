@@ -1,5 +1,6 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::lift::pairs32::Declared;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::abi::LayoutKind;
 use vlk_types::types::{CType, CallKind, Convention};
@@ -60,6 +61,15 @@ pub(crate) fn collect_used(expr: &Expr, out: &mut FxHashSet<u16>) {
                 collect_used(child, out);
             }
         }
+    }
+}
+
+/// The registers the target of a call uses. The one it is loaded from holds a table and
+/// is used, while the one the table is loaded from holds the object the call is given.
+fn collect_used_by_target(through: &Expr, out: &mut FxHashSet<u16>) {
+    match through {
+        Expr::Load { addr, .. } => collect_used(addr, out),
+        _ => collect_used(through, out),
     }
 }
 
@@ -162,7 +172,7 @@ pub(super) fn consumed_writes(
                     ..
                 } => {
                     if let Some(through) = through {
-                        vlk_ir::ir::visit::collect_reads(through, &mut reads);
+                        collect_used_by_target(through, &mut reads);
                     }
                 }
                 stmt => {
@@ -212,10 +222,10 @@ pub(super) fn variadic_fixed_arguments(
 pub(super) fn set_up_arguments(
     ir: &mut FunctionIr,
     image: Option<&vlk_loader::loader::Image>,
-    types: Option<&vlk_loader::loader::dwarf::FunctionTypes>,
+    declared: Option<&Declared>,
     consumed: &Consumed,
 ) {
-    let incoming = incoming_arguments(ir, types);
+    let incoming = incoming_arguments(ir, declared.map(|declared| &*declared.types));
     let isa = ir.isa;
     // Only the operation of a system call is looked up in the blocks
     // before its own.
@@ -333,7 +343,7 @@ pub(super) fn set_up_arguments(
             };
             if let Some(through) = through {
                 let mut read = FxHashSet::default();
-                vlk_ir::ir::visit::collect_reads(through, &mut read);
+                collect_used_by_target(through, &mut read);
                 written.retain(|register| !read.contains(register));
             }
             let registers = convention.arguments();
@@ -370,8 +380,10 @@ pub(super) fn set_up_arguments(
                 .as_ref()
                 .filter(|_| position == 0)
                 .and_then(|through| in_entry_terms(through, &entry_values, &touched))
-                .zip(types)
-                .and_then(|(through, types)| declared_function(&through, types, *convention, isa));
+                .zip(declared)
+                .and_then(|(through, declared)| {
+                    declared_function(&through, declared, *convention, isa)
+                });
             if let (Some(function), Some(at)) = (&declared, &at) {
                 pointer_calls.push((*at, function.clone()));
             }
@@ -486,7 +498,7 @@ fn in_entry_terms(
 /// to.
 fn declared_function(
     through: &Expr,
-    types: &vlk_loader::loader::dwarf::FunctionTypes,
+    declared: &Declared,
     convention: Convention,
     isa: vlk_base::target::Isa,
 ) -> Option<CType> {
@@ -496,11 +508,11 @@ fn declared_function(
         let position = registers
             .iter()
             .position(|argument| *argument == register)?;
-        let declared = types.params.get(..=position)?;
-        declared
+        let leading = declared.types.params.get(..=position)?;
+        leading
             .iter()
             .all(|(_, ty)| ty.as_ref().is_some_and(in_registers))
-            .then(|| declared[position].1.clone())
+            .then(|| leading[position].1.clone())
             .flatten()
     };
     let word = vlk_arch::arch::pointer_bytes(isa);
@@ -509,11 +521,12 @@ fn declared_function(
         Expr::Load { addr, width, .. } if *width == word => {
             let (base, offset) = match addr.as_ref() {
                 Expr::Const(address) => {
-                    let (global, ty, _) = types.globals.iter().find(|(global, _, size)| {
-                        address
-                            .checked_sub(*global)
-                            .is_some_and(|within| within < *size)
-                    })?;
+                    let (global, ty, _) =
+                        declared.unit.globals.iter().find(|(global, _, size)| {
+                            address
+                                .checked_sub(*global)
+                                .is_some_and(|within| within < *size)
+                        })?;
                     let pointer = if address == global {
                         ty.clone()
                     } else {
@@ -522,7 +535,8 @@ fn declared_function(
                         };
                         let structure = name.strip_prefix("struct ")?;
                         let offset = i64::try_from(address - global).ok()?;
-                        types
+                        declared
+                            .unit
                             .members
                             .iter()
                             .find(|member| {
@@ -546,7 +560,8 @@ fn declared_function(
             };
             let structure = parameter(base)?;
             let structure = structure.pointee_struct()?;
-            types
+            declared
+                .unit
                 .members
                 .iter()
                 .find(|member| member.structure == structure && member.offset == offset)?

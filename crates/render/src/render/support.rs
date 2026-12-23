@@ -1,5 +1,5 @@
 use super::function::code_names;
-use vlk_prototypes::prototypes::headers::{Declared, Platform, header, needed};
+use vlk_prototypes::prototypes::headers::{Declared, Platform, declared_on_both, header, needed};
 
 /// The definition `body` of the helper `name`, for code that may already hold it.
 pub(super) fn guarded(name: &str, body: &str) -> String {
@@ -98,7 +98,15 @@ pub(super) fn prototype(
     prototype: &vlk_prototypes::prototypes::Prototype,
     format: Option<vlk_base::target::Format>,
 ) -> String {
-    if let Some(header) = declaration_header(name, format) {
+    // A header of one system alone would keep the code from compiling on the other.
+    if let Some(header) = declaration_header(name, format)
+        && declared_on_both(
+            Platform::of(format),
+            Declared::Function,
+            name,
+            [header].into_iter(),
+        )
+    {
         return format!("#include <{header}>\n");
     }
     let mut records = Vec::new();

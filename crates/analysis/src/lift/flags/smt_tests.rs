@@ -307,7 +307,7 @@ fn carry_borrow_and_conditional_flags_are_equivalent() {
                 cond: chosen,
                 lhs: Expr::reg(2, 32),
                 rhs: Expr::reg(3, 32),
-                otherwise,
+                otherwise: Box::new(Flags::fixed(otherwise)),
             });
             for cond in CONDITIONS {
                 let original =
@@ -546,4 +546,130 @@ fn subtract_with_carry_flags_are_those_of_add_with_carry() {
         }
     }
     proofs.check();
+}
+
+/// The flags of two x86 instructions, the later of which sets some, and those of one a
+/// count of zero leaves alone, against each flag taken on its own.
+#[test]
+fn flags_of_several_instructions_are_equivalent() {
+    if !Proofs::available() {
+        return;
+    }
+    let mut proofs = Proofs::default();
+    let isa = Isa::X86_64;
+    let zero = smt::constant(0);
+    for bits in [8, 16, 32, 64] {
+        let width = u32::from(bits);
+        let earlier = Flags::difference(Expr::reg(0, bits), Expr::reg(1, bits));
+        let flag = |flags: &Flags, cond| decided(flags.test(cond, isa)).expect("known flag");
+        let [n, z, c, v] =
+            [Cond::Mi, Cond::Eq, Cond::Cs, Cond::Vs].map(|cond| flag(&earlier, cond));
+        let bit = Expr::reg(2, 1);
+        let clear = format!("(= {} {zero})", smt::term(&bit));
+        let result = Expr::reg(3, bits);
+        let term = smt::term(&result);
+        let negative = format!("(bvslt {} {zero})", smt::signed(&term, width));
+        let is_zero = format!("(= {term} {zero})");
+        let count = Expr::reg(4, 8);
+        let counted = |own: &str, other: &str| {
+            format!("(ite (= {} {zero}) {other} {own})", smt::term(&count))
+        };
+        let carry = Flags::carry(bit.clone()).keeping(ALL & !CARRY, Some(&earlier));
+        let both = Flags::shift(result.clone(), bit.clone())
+            .keeping(OVERFLOW, Some(&Flags::overflow(Expr::reg(5, 1))));
+        let overflow = format!("(not (= {} {zero}))", smt::term(&Expr::reg(5, 1)));
+        let shifted = both
+            .clone()
+            .unless_zero(count.clone(), Some(&earlier))
+            .expect("known flags");
+        let kept = Flags::carry(bit.clone()).keeping(ALL & !CARRY, Some(&shifted));
+        let of_shift = [
+            counted(&negative, &n),
+            counted(&is_zero, &z),
+            counted(&clear, &c),
+            counted(&overflow, &v),
+        ];
+        let cases = [
+            (
+                "carry",
+                carry,
+                [n.clone(), z.clone(), clear.clone(), v.clone()],
+            ),
+            (
+                "overflow",
+                both,
+                [
+                    negative.clone(),
+                    is_zero.clone(),
+                    clear.clone(),
+                    overflow.clone(),
+                ],
+            ),
+            ("count", shifted, of_shift.clone()),
+            (
+                "carry after count",
+                kept,
+                [
+                    of_shift[0].clone(),
+                    of_shift[1].clone(),
+                    clear.clone(),
+                    of_shift[3].clone(),
+                ],
+            ),
+        ];
+        for (name, flags, [n, z, c, v]) in cases {
+            for (form, flags) in [("as they are", flags.clone()), ("settled", flags.settled())] {
+                for cond in CONDITIONS {
+                    proofs.predicate(
+                        format!("{name}/{form}/{bits}/{cond:?}"),
+                        &reference(cond, &n, &z, &c, &v),
+                        &decided(flags.test(cond, isa)).expect("known flags decide each condition"),
+                    );
+                }
+            }
+        }
+    }
+    proofs.check();
+}
+
+#[test]
+fn flags_an_instruction_leaves_undefined_are_unknown() {
+    let isa = Isa::X86_64;
+    let earlier = Flags::difference(Expr::reg(0, 32), Expr::reg(1, 32));
+    let tested = Flags::bit_tested(Expr::reg(2, 1), Some(&earlier));
+    assert_eq!(
+        tested.test(Cond::Eq, isa),
+        earlier.test(Cond::Eq, isa),
+        "a kept flag is decided as it was"
+    );
+    // What it left undefined stays so under an instruction that keeps it.
+    let after = Flags::carry(Expr::constant(1)).keeping(ALL & !CARRY, Some(&tested));
+    for flags in [&tested, &after, &after.settled()] {
+        for cond in [Cond::Mi, Cond::Vs, Cond::Lt, Cond::Gt] {
+            assert_eq!(
+                flags.test(cond, isa),
+                Test::Unknown,
+                "{cond:?} of {flags:?}"
+            );
+        }
+        assert_eq!(flags.parity(true), Test::Unknown);
+        assert_eq!(flags.adjust(), Test::Unknown);
+        assert_ne!(flags.test(Cond::Eq, isa), Test::Unknown);
+    }
+    // A count of zero leaves what was undefined, so the shift's own flags answer for it;
+    // what is only not known stays unknown.
+    let shift = Flags::shift(Expr::reg(3, 32), Expr::reg(5, 1));
+    let count = Expr::reg(4, 8);
+    let shifted = |earlier: &Flags| {
+        shift
+            .clone()
+            .unless_zero(count.clone(), Some(earlier))
+            .expect("flags")
+    };
+    let after = shifted(&tested);
+    assert_eq!(after.test(Cond::Mi, isa), shift.test(Cond::Mi, isa));
+    assert_eq!(after.parity(true), shift.parity(true));
+    assert_ne!(after.test(Cond::Eq, isa), shift.test(Cond::Eq, isa));
+    let zero = shifted(&Flags::zero(Expr::reg(2, 1)));
+    assert_eq!(zero.test(Cond::Mi, isa), Test::Unknown);
 }

@@ -30,7 +30,6 @@ pub(super) struct Graph {
     pub memory: Memory,
     /// The statements kept of each block, by where they are in it.
     kept: Vec<Vec<usize>>,
-    sliced: Vec<Block>,
     definitions: FxHashMap<u16, Definition>,
 }
 
@@ -266,7 +265,7 @@ impl Graph {
             .collect();
         let (sliced, kept) = slice(&blocks, &jumps);
         let mut ir = FunctionIr::single_block(image.isa, Vec::new());
-        ir.blocks = sliced.clone();
+        ir.blocks = sliced;
         let mut ssa = crate::ssa::build(&ir)?;
         let big_endian = image.byte_order() == Some(object::Endianness::Big);
         let memory = Memory::name(&mut ssa, bits, big_endian)?;
@@ -293,7 +292,6 @@ impl Graph {
             ssa,
             memory,
             kept,
-            sliced,
             definitions,
         })
     }
@@ -392,8 +390,8 @@ impl Graph {
             width: read.width,
             signed: false,
         };
-        let sliced = self.kept[block].partition_point(|at| *at < position);
-        if !self.memory.holds(value, &self.sliced, block, sliced) {
+        let kept = self.kept[block].partition_point(|at| *at < position);
+        if !self.memory.holds(value, block, kept) {
             return None;
         }
         let load = super::low_bits(load, u32::from(width));

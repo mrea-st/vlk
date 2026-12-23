@@ -233,7 +233,8 @@ static uint64_t value(int i, uint64_t d) {
 
 #[test]
 fn divisions_by_constants_are_recovered_from_optimized_code() {
-    let clang = common::compiler::cross().0.display().to_string();
+    let (clang, has_every_target) = common::compiler::cross();
+    let clang = clang.display().to_string();
     let mut builds: Vec<(String, String, Vec<&str>)> = abi_probes::TARGETS
         .iter()
         .map(|target| {
@@ -242,13 +243,15 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
         })
         .collect();
     for target in gcc_probes::TARGETS {
-        for compiler in target.compilers {
-            builds.push((
-                format!("{compiler}.{}", target.name),
-                (*compiler).to_owned(),
-                target.flags.to_vec(),
-            ));
-        }
+        let Some(compiler) = target.compiler() else {
+            vlk_base::skip_test(format!("divisions by GCC for {}: no compiler", target.name));
+            continue;
+        };
+        builds.push((
+            format!("{compiler}.{}", target.name),
+            compiler.to_owned(),
+            target.flags.to_vec(),
+        ));
     }
     let builds: Vec<_> = builds
         .iter()
@@ -275,9 +278,12 @@ fn divisions_by_constants_are_recovered_from_optimized_code() {
             .arg(&path)
             .arg("-o")
             .arg(&object)
-            .output();
-        if !built.is_ok_and(|output| output.status.success()) {
-            vlk_base::skip_test(format!("divisions for {name}: no such compiler"));
+            .output()
+            .expect("the compiler runs");
+        if !built.status.success() {
+            let reason = format!("{name} {level}: {}", String::from_utf8_lossy(&built.stderr));
+            assert!(!has_every_target, "{reason}");
+            vlk_base::skip_test(reason);
             return Vec::new();
         }
         compare(&object, &divisions)

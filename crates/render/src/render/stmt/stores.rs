@@ -1,5 +1,6 @@
 use super::{Assignment, conformed, stored_value, value_precision};
 use crate::render::int::Printed;
+use crate::render::lines::Code;
 use crate::render::{Ctx, expr, globals, member_access, naming, type_of};
 use vlk_ir::ir::Expr;
 use vlk_types::types::{CType, Precision};
@@ -16,9 +17,9 @@ enum Holds {
     Float(Precision),
 }
 
-pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> String {
+pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> Code {
     if let Some(assignment) = assignment(addr, value, width, ctx) {
-        return assignment.statement();
+        return assignment.into();
     }
     let addr = expr::unmasked_object_address(addr, ctx);
     let address = expr::copy_address(&addr, width, ctx).expect("a store of bytes has an address");
@@ -30,7 +31,7 @@ pub(super) fn render(addr: &Expr, value: &Expr, width: u8, ctx: &Ctx<'_>) -> Str
         ctx,
     )
     .text;
-    format!("__builtin_memcpy({address}, &({ty}){{{value}}}, {width});")
+    format!("__builtin_memcpy({address}, &({ty}){{{value}}}, {width});").into()
 }
 
 /// The store as an assignment, `None` where it copies the bytes of a place no

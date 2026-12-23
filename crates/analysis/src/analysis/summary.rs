@@ -1214,12 +1214,28 @@ struct CachedSignature {
     )]
     blocks: Arc<Vec<Block>>,
     signature: Arc<signature::Signature>,
+    typing: Typing,
 }
 
 impl CachedSignature {
     fn left(&self, program: &Program, addr: u64, summary: &Summary) -> Left {
         let function = &program.image().functions[&addr];
-        left(program, function, &self.blocks, &self.signature, summary)
+        let typed = || match self.typing {
+            Typing::Typed => self.signature.params.clone(),
+            Typing::Untyped => {
+                let extent = addr..addr.saturating_add(function.size.unwrap_or(UNKNOWN_SIZE));
+                let pads = program.image().landing_pads_of(extent);
+                recover_signature(program, function, &self.blocks, &pads, Typing::Typed).params
+            }
+        };
+        left(
+            program,
+            function,
+            &self.blocks,
+            &self.signature,
+            typed,
+            summary,
+        )
     }
 }
 
@@ -1299,7 +1315,7 @@ fn argument_count(
 fn declared_places(program: &Program, addr: u64) -> Option<(Registers, usize)> {
     let image = program.image();
     super::typing::declared_places(
-        &vlk_loader::loader::dwarf::function_types(image, addr)?,
+        &*vlk_loader::loader::dwarf::function_types(image, addr)?,
         image.isa,
         crate::lift::convention_of(program, addr),
         crate::lift::soft_float::float_abi_at(image, addr),
@@ -1504,7 +1520,15 @@ fn compute(
         returned: Returned::Unknown,
         writes_only_frame: false,
     };
-    (summary, kinds, Some(CachedSignature { blocks, signature }))
+    (
+        summary,
+        kinds,
+        Some(CachedSignature {
+            blocks,
+            signature,
+            typing,
+        }),
+    )
 }
 
 fn kinds_of(

@@ -37,16 +37,20 @@ pub(super) fn find(graph: &Graph) -> Found {
         if !graph.may_divide(id) || negates_found(graph, &found, id) {
             continue;
         }
-        let mut dividend = graph.source(id);
-        while let Some(source) = dividend {
-            let forms = ranges
-                .entry(source)
-                .or_insert_with(|| forms(source, graph.bits(source)));
-            if let Some(division) = division(graph, &found, forms, id, source) {
-                found.insert(id, undone_shift(graph, division));
-                break;
-            }
-            dividend = graph.source(source);
+        let sources = std::iter::successors(graph.source(id), |source| graph.source(*source));
+        let division = sources
+            .flat_map(|source| {
+                let low = move |bits| graph.find(Node::Low(source, bits)).filter(|low| *low != id);
+                std::iter::once(source).chain([32, 16, 8].into_iter().filter_map(low))
+            })
+            .find_map(|dividend| {
+                let forms = ranges
+                    .entry(dividend)
+                    .or_insert_with(|| forms(dividend, graph.bits(dividend)));
+                division(graph, &found, forms, id, dividend)
+            });
+        if let Some(division) = division {
+            found.insert(id, undone_shift(graph, division));
         }
     }
     found

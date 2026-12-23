@@ -242,7 +242,6 @@ mod declarations {
         let root = source(unit, 1);
         let function = source(unit, 2);
         let types = FunctionTypes {
-            globals: Vec::new(),
             locals: Vec::new(),
             registers: Vec::new(),
             param_function_results: Vec::new(),
@@ -251,10 +250,6 @@ mod declarations {
             ret_aggregate_size: aggregate.then_some(8),
             param_aggregate_sizes: vec![aggregate.then_some(8)],
             variadic: false,
-            members: Vec::new(),
-            embedded_members: Vec::new(),
-            union_members: Vec::new(),
-            definitions: Vec::new(),
             param_layouts: vec![Ok(layout.clone())],
             ret_layout: Ok(Some(layout.clone())),
             abi: Ok(vlk_types::types::Abi::new(

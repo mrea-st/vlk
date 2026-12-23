@@ -451,8 +451,9 @@ fn structures_that_share_the_next_expand_to_a_limit() {
         types.param_layouts,
         [Err(vlk_types::types::AbiIssue::UnknownLayout)]
     );
+    let unit = super::super::unit_types(&image, &types);
     let alignment = |name: &str| {
-        let mut definitions = types.definitions.iter();
+        let mut definitions = unit.definitions.iter();
         definitions
             .find(|definition| definition.name == name)
             .and_then(|definition| definition.alignment)

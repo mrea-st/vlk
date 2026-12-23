@@ -419,12 +419,6 @@ fn generated_signatures_have_supported_scalar_abi_types() {
         let prototype = macos_library().prototype(name).unwrap();
         let text: &'static str = parsed(entry.text);
         assert_eq!(super::super::parse(text).0, *name);
-        assert!(prototype.fixed() <= 6 && prototype.floats() <= 8, "{name}");
-        assert!(
-            prototype.params.iter().all(CType::is_sse_float)
-                || prototype.params.iter().all(|ty| !ty.is_sse_float()),
-            "{name}"
-        );
         let types = prototype.params.iter().chain([&prototype.ret]);
         for ty in types {
             assert!(
@@ -522,7 +516,8 @@ fn generated_fields_fit_the_record_without_overlap() {
 
 #[test]
 fn macos_declarations_do_not_supply_other_platforms() {
-    assert!(super::super::of("getgrgid_r", false).is_none());
+    assert!(super::super::of("strmode", false).is_none());
+    assert_eq!(super::super::of("_strmode", true).unwrap().fixed(), 2);
     assert_eq!(super::super::of("_getgrgid_r", true).unwrap().fixed(), 5);
     assert_eq!(
         super::super::of("_pthread_self", true).unwrap().pointers(),

@@ -1,9 +1,11 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::poison;
-use super::side::{Kept, Layer, Side, Writes, undefined_count};
-use super::{Application, Assumption, Candidate, Compared, NARROW_STACK, Shared};
+use super::dead_stores::Reread;
+use super::side::{Kept, Layer, Place, Side, Writes, undefined_count};
+use super::{Application, Assumption, Candidate, Compared, Shared};
+use super::{entry, poison};
 use crate::{BITS, MEMORY, Script, registers_read, shape};
 use vlk_ir::ir::memory::{CallReach, call_reach, sp_offset};
 use vlk_ir::ir::{Call, Cond, Expr, RegRef, Stmt, StmtKind};
@@ -29,6 +31,9 @@ pub(super) struct Run {
     pub(super) obligations: Vec<(String, String)>,
     pub(super) meetings: Vec<Meeting>,
 }
+
+/// Ends what an obligation compares of bytes of the frame, which nothing may read again.
+pub(super) const FRAME_LEFT: &str = "leaves the frame otherwise, which may not be read again";
 
 /// Ends what an obligation compares of a register that the function may well give back.
 pub(super) const UNFOLLOWED_RETURN: &str = "which the function may give back";
@@ -65,64 +70,44 @@ pub(super) fn starting(
         script.declare(&name, BITS);
         name
     };
-    let mut facts = Vec::new();
-    let mut trusted = BTreeSet::new();
+    let mut held = Vec::new();
+    let mut own = BTreeSet::new();
     for &register in registers {
         if poison::is(register) {
-            let mask = name(0, register);
-            facts.push(format!("(= {mask} {})", constant(0)));
+            held.push(format!("(= {} {})", name(0, register), constant(0)));
             continue;
         }
+        own.insert(register);
         let (before, after) = (name(0, register), name(1, register));
         if before != after {
-            facts.push(format!("(= {before} {after})"));
-        }
-        if application.narrow_registers.contains(&register) {
-            facts.push(format!("(bvult {before} {})", constant(1 << 32)));
-        }
-        if let Some(extension) = application.entry_extensions.get(&register) {
-            facts.push(format!(
-                "(= {before} {})",
-                super::extended(&before, *extension)
-            ));
-            trusted.insert(Assumption::ExtendedArgument);
-        }
-        if application.narrow_stack == Some(register) {
-            trusted.insert(Assumption::StackPlace);
-            facts.push(format!(
-                "(bvuge {before} {}) (bvule {before} {})",
-                constant(NARROW_STACK.0),
-                constant(NARROW_STACK.1)
-            ));
-        }
-        if let Some((sp, alignment)) = application.entry_alignment
-            && sp == register
-        {
-            trusted.insert(application.alignment_assumed(alignment));
-            facts.push(format!(
-                "(= (bvand {before} {}) {})",
-                constant(alignment.modulus - 1),
-                constant(alignment.residue)
-            ));
-        }
-        if let Some(&(low, high)) = application.entry_pairs.get(&register) {
-            let (low, high) = (name(0, low), name(0, high));
-            facts.push(format!(
-                "(= {before} (bvor (bvshl {high} {}) (bvand {low} {})))",
-                constant(32),
-                constant(0xffff_ffff)
-            ));
-        }
-        if let Some(&(whole, shift)) = application.entry_halves.get(&register) {
-            let whole = name(0, whole);
-            facts.push(format!("(= {before} {})", super::half(&whole, shift)));
+            held.push(format!("(= {before} {after})"));
         }
     }
-    script.assumed.extend(trusted);
-    format!("(and true {})", facts.join(" "))
+    let facts = entry::facts(application, &own);
+    held.extend(
+        facts
+            .iter()
+            .map(|fact| fact.term(|register| name(0, register))),
+    );
+    trust_all(script, application, &facts);
+    format!("(and true {})", held.join(" "))
 }
 
-pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Script, Vec<String>) {
+fn trust_all(script: &mut Script, application: &Application, facts: &[entry::Fact]) {
+    for assumption in facts.iter().filter_map(|fact| fact.assumption(application)) {
+        script.trust(assumption);
+    }
+}
+
+/// The way into the function: what holds there, and each candidate, both in terms of the
+/// entry symbols `r{index}`, which the two sides share.
+pub(super) struct Start {
+    pub(super) script: Script,
+    pub(super) assumed: String,
+    pub(super) holds: Vec<String>,
+}
+
+pub(super) fn start(application: &Application, candidates: &[Candidate]) -> Start {
     let mut script = Script::default();
     script.declare("m", MEMORY);
     let unshared = Rc::default();
@@ -130,67 +115,26 @@ pub(super) fn start(application: &Application, candidates: &[Candidate]) -> (Scr
     let target = (application.pointer_bits(), application.big_endian);
     let mut before = Side::new("r", &unshared, "m", target, &layers);
     let mut after = Side::new("r", &unshared, "m", target, &layers);
-    // A narrow register enters zero-extended, one the ABI extends from its
-    // low bits extended, and a parameter in two registers as the two joined.
     let mut entered = BTreeSet::new();
-    for candidate in candidates {
-        for expr in [&candidate.0, &candidate.1] {
-            registers_read(expr, &mut entered);
-        }
+    for (old, new) in candidates {
+        registers_read(old, &mut entered);
+        registers_read(new, &mut entered);
     }
-    let mut halves: BTreeSet<u16> = application
-        .entry_pairs
-        .values()
-        .flat_map(|(low, high)| [*low, *high])
-        .chain(
-            application
-                .entry_halves
-                .values()
-                .map(|(register, _)| *register),
-        )
+    let facts = entry::facts(application, &entered);
+    let held: Vec<String> = facts
+        .iter()
+        .map(|fact| fact.term(|register| before.term(&mut script, register)))
         .collect();
-    halves.extend(entered.iter().copied());
-    for &register in &halves {
-        if application.narrow_registers.contains(&register) {
-            let low = format!("q{register}");
-            script.declare(&low, "(_ BitVec 32)");
-            let term = script.define(BITS, format!("((_ zero_extend 32) {low})"));
-            before.registers.insert(register, term.clone());
-            after.registers.insert(register, term);
-        } else if let Some(extension) = application.entry_extensions.get(&register) {
-            let any = format!("q{register}");
-            script.declare(&any, BITS);
-            let term = script.define(BITS, super::extended(&any, *extension));
-            script.trust(Assumption::ExtendedArgument);
-            before.registers.insert(register, term.clone());
-            after.registers.insert(register, term);
-        }
-    }
-    for (&parameter, &(low, high)) in &application.entry_pairs {
-        let low = before.term(&mut script, low);
-        let high = before.term(&mut script, high);
-        let term = script.define(
-            BITS,
-            format!(
-                "(bvor (bvshl {high} {}) (bvand {low} {}))",
-                constant(32),
-                constant(0xffff_ffff)
-            ),
-        );
-        before.registers.insert(parameter, term.clone());
-        after.registers.insert(parameter, term);
-    }
-    for (&parameter, &(register, shift)) in &application.entry_halves {
-        let whole = before.term(&mut script, register);
-        let term = script.define(BITS, super::half(&whole, shift));
-        before.registers.insert(parameter, term.clone());
-        after.registers.insert(parameter, term);
-    }
+    trust_all(&mut script, application, &facts);
     let holds = candidates
         .iter()
         .map(|candidate| instantiate(&mut script, &mut before, &mut after, candidate))
         .collect();
-    (script, holds)
+    Start {
+        script,
+        assumed: format!("(and true {})", held.join(" ")),
+        holds,
+    }
 }
 
 pub(super) fn instantiate(
@@ -395,8 +339,29 @@ fn stack_words(
     Some(inputs)
 }
 
+/// Whether the two sides are compared at `stmt`: what only sets registers is not.
 pub(super) fn observable(stmt: &Stmt) -> bool {
-    !matches!(&stmt.kind, StmtKind::Assign { .. })
+    !matches!(&stmt.kind, StmtKind::Assign { .. }) && !reads_state(stmt)
+}
+
+/// Whether `stmt` only reads processor state: a machine statement that takes nothing and
+/// gives something.
+fn reads_state(stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::Machine { inputs, outputs, .. } if inputs.is_empty() && !outputs.is_empty())
+}
+
+/// The first statement from `from` that the two sides pair, one other than a store, or the
+/// end; and the widths of the stores before it.
+fn stretch(stmts: &[Stmt], from: usize) -> (usize, Vec<u8>) {
+    let mut widths = Vec::new();
+    for (at, stmt) in stmts.iter().enumerate().skip(from) {
+        match &stmt.kind {
+            StmtKind::Store { width, .. } => widths.push(*width),
+            _ if observable(stmt) => return (at, widths),
+            _ => {}
+        }
+    }
+    (stmts.len(), widths)
 }
 
 /// Whether the two values are the same terms with the same definedness, so
@@ -437,6 +402,65 @@ fn undefined_after(path: &str, before: &Side, after: &Side) -> Option<String> {
         .then(|| format!("(and {path} {} (not {}))", before.defined, after.defined))
 }
 
+/// Compares what the stores each side made alone, at `stored`, leave in memory, which both
+/// sides had alike before them: they leave the same where every byte either side wrote is
+/// the same, but for those of the frame that the rewritten side does not read again. Both
+/// sides go on with one memory, and the rewritten one defined where the original is.
+fn compare_memory(
+    script: &mut Script,
+    path: &str,
+    before: &mut Side,
+    after: &mut Side,
+    stored: &[Place],
+    left: impl Fn(usize) -> Option<String>,
+) -> Vec<(String, String)> {
+    let mut obligations = Vec::new();
+    if before.memory != after.memory {
+        script.trust(Assumption::UnseenStores);
+        let mut seen = BTreeSet::new();
+        for (number, place) in stored.iter().enumerate() {
+            if !seen.insert(place.span()) {
+                continue;
+            }
+            let (old, new) = (before.loaded(script, place), after.loaded(script, place));
+            if old != new
+                && let Some(what) = left(number)
+            {
+                obligations.push((
+                    what,
+                    format!("(and {path} {} (not (= {old} {new})))", before.defined),
+                ));
+            }
+        }
+        after.memory.clone_from(&before.memory);
+    }
+    if let Some(undefined) = undefined_after(path, before, after) {
+        obligations.push((
+            "the rewritten side is defined where its stores are compared".to_owned(),
+            undefined,
+        ));
+    }
+    after.defined.clone_from(&before.defined);
+    obligations
+}
+
+/// That a store at `place`, the address `addr` of `side`, reaches no loaded section, where
+/// it is to the frame.
+fn frame_outside(
+    script: &mut Script,
+    side: &Side,
+    addr: &Expr,
+    place: &Place,
+    loaded: &[(u64, u64)],
+) -> Option<String> {
+    if loaded.is_empty() || side.frame.as_ref()?.offset(addr).is_none() {
+        return None;
+    }
+    script.trust(Assumption::StackOutsideSections);
+    let (address, width) = place.span();
+    Some(outside_loaded(address, width, loaded, side.pointer_bits))
+}
+
 /// That none of the `width` bytes from `address` lies in a range of `loaded`: the first
 /// byte is not among the addresses, which wrap at `pointer_bits`, from `width - 1` before a range's
 /// start up to its end.
@@ -461,7 +485,10 @@ fn outside_loaded(address: &str, width: u8, loaded: &[(u64, u64)], pointer_bits:
 pub(super) fn run(
     application: &Application,
     index: usize,
-    blocks: &rustc_hash::FxHashMap<u64, usize>,
+    (blocks, reread): (
+        &rustc_hash::FxHashMap<u64, usize>,
+        &OnceCell<Option<Reread>>,
+    ),
     (candidates, kept): (&[Candidate], &[BTreeSet<usize>]),
     registers: &[u16],
     shared: &Shared,
@@ -523,33 +550,16 @@ pub(super) fn run(
     } else {
         false
     };
-    if application.narrow_stack.is_some() {
-        script.trust(Assumption::StackPlace);
-        for entered in entered.iter().flatten() {
-            facts.push(format!(
-                "(bvuge {entered} {}) (bvule {entered} {})",
-                constant(NARROW_STACK.0),
-                constant(NARROW_STACK.1)
-            ));
-        }
-    }
-    if let Some((register, alignment)) = application.entry_alignment
-        && register == *sp
-    {
-        script.trust(application.alignment_assumed(alignment));
-        for entered in entered.iter().flatten() {
-            facts.push(format!(
-                "(= (bvand {entered} {}) {})",
-                constant(alignment.modulus - 1),
-                constant(alignment.residue)
-            ));
-        }
+    let stack = entry::stack_facts(application, *sp);
+    trust_all(&mut script, application, &stack);
+    for entered in entered.iter().flatten() {
+        facts.extend(stack.iter().map(|fact| fact.term(|_| entered.clone())));
     }
     let facts = format!("(and {})", facts.join(" "));
-    let old_observable: Vec<usize> = (0..old.len()).filter(|&i| observable(&old[i])).collect();
-    let new_observable: Vec<usize> = (0..new.len()).filter(|&i| observable(&new[i])).collect();
-    if old_observable.len() != new_observable.len() {
-        return Err("statements other than assignments were added or removed");
+    if let [Some(old), Some(new)] = &entered[..] {
+        for side in [&mut before, &mut after] {
+            side.stacks = Some(((*sp, pointer_bits), (old.clone(), new.clone())));
+        }
     }
     let target = |address: u64| {
         blocks
@@ -574,17 +584,74 @@ pub(super) fn run(
         .iter()
         .map(|&register| before.term(&mut script, register))
         .collect();
-    for (&at_old, &at_new) in old_observable.iter().zip(&new_observable) {
-        assign_stretch(
+    // Whether the stores up to the next other statement are known not to pair in order.
+    let mut unpaired = false;
+    loop {
+        let ((end_old, stores), (end_new, new_stores)) =
+            (stretch(old, next_old), stretch(new, next_new));
+        // Where the sides store as often and as wide, their stores pair in order. Other
+        // stores each side makes alone, and the memories they leave are compared.
+        let alone = unpaired || stores != new_stores;
+        unpaired = false;
+        let next_store = |stmts: &[Stmt], from: usize, end: usize| {
+            let store = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Store { .. });
+            stmts[from..end]
+                .iter()
+                .position(store)
+                .map_or(end, |at| from + at)
+        };
+        let (at_old, at_new) = if alone {
+            (end_old, end_new)
+        } else {
+            (
+                next_store(old, next_old, end_old),
+                next_store(new, next_new, end_new),
+            )
+        };
+        let stored = run_stretch(
             &mut script,
             &mut before,
             &mut after,
             &old[next_old..at_old],
             &new[next_new..at_new],
             (&left_by_calls, &path, &mut meetings),
-            masked,
-        );
-        (next_old, next_new) = (at_old + 1, at_new + 1);
+            (masked, *sp, &application.loaded),
+        )?;
+        if alone {
+            let stores: Vec<(usize, usize, &Stmt)> =
+                [(0, old, next_old..at_old), (1, new, next_new..at_new)]
+                    .into_iter()
+                    .flat_map(|(side, stmts, range)| range.map(move |at| (side, at, &stmts[at])))
+                    .filter(|(.., stmt)| matches!(stmt.kind, StmtKind::Store { .. }))
+                    .collect();
+            let left = |number: usize| {
+                let (side, at, stmt) = stores[number];
+                let StmtKind::Store { addr, width, .. } = &stmt.kind else {
+                    unreachable!("a store");
+                };
+                let Some(reread) = reread.get_or_init(|| Reread::of(application)) else {
+                    return Some(format!("{stmt:?} {FRAME_LEFT}"));
+                };
+                let Some(slot) = reread.slot(application, side, (addr, *width), (index, at)) else {
+                    return Some(format!("{stmt:?} leaves the memory otherwise"));
+                };
+                (!reread.forgets(application, (slot, *width), (index, at_new)))
+                    .then(|| format!("{stmt:?} {FRAME_LEFT}"))
+            };
+            obligations.extend(compare_memory(
+                &mut script,
+                &path,
+                &mut before,
+                &mut after,
+                &stored,
+                left,
+            ));
+        }
+        match (old.get(at_old), new.get(at_new)) {
+            (Some(_), Some(_)) => {}
+            (None, None) => break,
+            _ => return Err("statements other than assignments and stores were added or removed"),
+        }
         let (old_stmt, new_stmt) = (&old[at_old], &new[at_new]);
         if !same_kind(old_stmt, new_stmt) {
             return Err("a statement other than an assignment changed kind");
@@ -641,6 +708,19 @@ pub(super) fn run(
                     ..
                 },
             ) => {
+                let places = {
+                    let [a, b] = [(&mut before, addr), (&mut after, new_addr)]
+                        .map(|(side, addr)| side.evaluate(&mut script, addr, &[]).term);
+                    [
+                        before.place(&mut script, addr, &a, *width),
+                        after.place(&mut script, new_addr, &b, *width),
+                    ]
+                };
+                if places[0].apart(&places[1]) {
+                    unpaired = true;
+                    (next_old, next_new) = (at_old, at_new);
+                    continue;
+                }
                 let (a, b) = compare(
                     &mut script,
                     &mut before,
@@ -665,38 +745,16 @@ pub(super) fn run(
                 before.assume(&mut script, &v.defined);
                 after.assume(&mut script, &b.defined);
                 after.assume(&mut script, &w.defined);
-                if before
-                    .frame
-                    .as_ref()
-                    .is_some_and(|frame| frame.offset(addr).is_some())
+                if let Some(outside) =
+                    frame_outside(&mut script, &before, addr, &places[0], &application.loaded)
                 {
-                    if !application.loaded.is_empty() {
-                        script.trust(Assumption::StackOutsideSections);
-                    }
-                    let outside =
-                        outside_loaded(&a.term, *width, &application.loaded, pointer_bits.into());
                     before.assume(&mut script, &outside);
                     after.assume(&mut script, &outside);
                 }
                 // The obligations above make the rewritten store write the original's bytes,
                 // so both sides go on with one memory, as they enter each block with one.
-                before.store(&mut script, &a.term, &v.term, *width);
+                before.store(&mut script, &places[0], &v.term);
                 after.memory.clone_from(&before.memory);
-                if let Some(frame) = &before.frame
-                    && let [Some(old_entry), Some(new_entry)] = &entered[..]
-                    && let Some(writes) = match frame.offset(addr) {
-                        Some(start) => Some(Writes::Frame(start, start + i64::from(*width))),
-                        None => frame.outside(addr).then(|| Writes::Keeps {
-                            sp: (*sp, pointer_bits),
-                            stack: (old_entry.clone(), new_entry.clone()),
-                            origin: [Some(0); 2],
-                            kept: Kept::Below,
-                        }),
-                    }
-                    && let Some(layer) = before.layers.borrow_mut().last_mut()
-                {
-                    layer.writes = Some(writes);
-                }
             }
             (
                 Stmt {
@@ -1045,7 +1103,7 @@ pub(super) fn run(
                     && let Some(primary) = old_stmt.primary_call_output()
                     && let Some(value) = fresh.get_mut(&primary.register)
                 {
-                    *value = script.define(BITS, super::extended(value, extension));
+                    *value = script.define(BITS, entry::extended(value, extension));
                     script.trust(Assumption::ExtendedResult);
                 }
                 // A changed register an output takes leaves its value in the
@@ -1405,20 +1463,12 @@ pub(super) fn run(
         }
         before.follow_frame(old_stmt, *sp);
         after.follow_frame(new_stmt, *sp);
+        (next_old, next_new) = (at_old + 1, at_new + 1);
         if ended {
             break;
         }
     }
     if !ended {
-        assign_stretch(
-            &mut script,
-            &mut before,
-            &mut after,
-            &old[next_old..],
-            &new[next_new..],
-            (&left_by_calls, &path, &mut meetings),
-            masked,
-        );
         if index + 1 < application.before.len() {
             edges.push((index + 1, path, before, after));
         } else if let Some(undefined) = undefined_after(&path, &before, &after) {
@@ -1488,6 +1538,8 @@ pub(super) fn run(
             }
         })
         .collect();
+    // The check stops at the first that fails: one that refutes comes before one that does not.
+    obligations.sort_by_key(|(what, _)| what.ends_with(FRAME_LEFT));
     Ok(Run {
         script,
         assumed,
@@ -1520,17 +1572,21 @@ fn stated(
         .collect()
 }
 
-/// An undefined value both stretches make alike gets one value on both sides: the
-/// original may hold any value there, so the rewritten one is among them.
-fn assign_stretch<'a>(
+/// Runs each side's stretch alone: assignments, reads of processor state and stores, whose
+/// places it returns. An undefined value both stretches make alike gets one value on both
+/// sides: the original may hold any value there, so the rewritten one is among them. The
+/// n-th read of the state by one instruction gives both sides the same.
+fn run_stretch<'a>(
     script: &mut Script,
     before: &mut Side,
     after: &mut Side,
     old: &'a [Stmt],
     new: &'a [Stmt],
     (left_by_calls, path, meetings): (&BTreeSet<String>, &str, &mut Meetings),
-    masked: &BTreeSet<u16>,
-) {
+    (masked, sp, loaded): (&BTreeSet<u16>, u16, &[(u64, u64)]),
+) -> Result<Vec<Place>, &'static str> {
+    let mut stored = Vec::new();
+    let mut read: BTreeMap<(Option<u64>, usize), Vec<Vec<String>>> = BTreeMap::new();
     type Key<'a> = (Option<u64>, RegRef, &'a Expr);
     fn key(stmt: &Stmt) -> Option<Key<'_>> {
         match stmt {
@@ -1642,6 +1698,28 @@ fn assign_stretch<'a>(
     // What the original's undefined values took, which the rewritten side may take too.
     let mut undefined_terms: BTreeSet<String> = BTreeSet::new();
     for (position, stmt) in old.iter().enumerate() {
+        if let StmtKind::Machine { outputs, .. } = &stmt.kind {
+            let terms: Vec<String> = outputs.iter().map(|_| script.havoc(BITS)).collect();
+            for (output, term) in outputs.iter().zip(&terms) {
+                before.set(*output, term);
+                if masked.contains(&output.index) {
+                    poison::set(before, after, output.index, &constant(0));
+                }
+            }
+            before.follow_frame(stmt, sp);
+            let place = (stmt.origin(), outputs.len());
+            read.entry(place).or_default().push(terms);
+            continue;
+        }
+        if matches!(&stmt.kind, StmtKind::Store { .. }) {
+            let (place, outside) = store_alone(script, before, stmt, loaded)?;
+            if let Some(outside) = outside {
+                after.assume(script, &outside);
+            }
+            before.follow_frame(stmt, sp);
+            stored.push(place);
+            continue;
+        }
         let mut own = Vec::new();
         if let Some(other) = paired(stmt)
             && let StmtKind::Assign { value, .. } = &stmt.kind
@@ -1727,7 +1805,31 @@ fn assign_stretch<'a>(
         }
     }
     let mut seen: BTreeMap<(Option<u64>, u16, u8), usize> = BTreeMap::new();
+    let mut read = read
+        .into_iter()
+        .map(|(place, terms)| (place, terms.into_iter()))
+        .collect::<BTreeMap<_, _>>();
     for (position, stmt) in new.iter().enumerate() {
+        if let StmtKind::Machine { outputs, .. } = &stmt.kind {
+            let terms = read
+                .get_mut(&(stmt.origin(), outputs.len()))
+                .and_then(Iterator::next)
+                .unwrap_or_else(|| outputs.iter().map(|_| script.havoc(BITS)).collect());
+            for (output, term) in outputs.iter().zip(&terms) {
+                after.set(*output, term);
+            }
+            after.follow_frame(stmt, sp);
+            continue;
+        }
+        if matches!(&stmt.kind, StmtKind::Store { .. }) {
+            let (place, outside) = store_alone(script, after, stmt, loaded)?;
+            if let Some(outside) = outside {
+                before.assume(script, &outside);
+            }
+            after.follow_frame(stmt, sp);
+            stored.push(place);
+            continue;
+        }
         if let StmtKind::Assign { dest, value, .. } = &stmt.kind {
             let terms = chosen
                 .iter()
@@ -1768,6 +1870,38 @@ fn assign_stretch<'a>(
             *nth += 1;
         }
     }
+    Ok(stored)
+}
+
+/// Makes the store `stmt` on `side` alone: its place, and that it reaches no loaded section
+/// where it is to the frame.
+fn store_alone(
+    script: &mut Script,
+    side: &mut Side,
+    stmt: &Stmt,
+    loaded: &[(u64, u64)],
+) -> Result<(Place, Option<String>), &'static str> {
+    let StmtKind::Store {
+        addr, value, width, ..
+    } = &stmt.kind
+    else {
+        unreachable!("a store");
+    };
+    if undefined_count(addr) + undefined_count(value) > 0 {
+        return Err(super::undefined::HANDED_ON);
+    }
+    let [address, value] = [addr, value].map(|expr| {
+        let value = side.evaluate(script, expr, &[]);
+        side.assume(script, &value.defined);
+        value.term
+    });
+    let place = side.place(script, addr, &address, *width);
+    let outside = frame_outside(script, side, addr, &place, loaded);
+    if let Some(outside) = &outside {
+        side.assume(script, outside);
+    }
+    side.store(script, &place, &value);
+    Ok((place, outside))
 }
 
 /// The registers the `position`-th statement of `old` has in places where `new` has

@@ -214,21 +214,25 @@ pub(crate) fn composite_result(
     image.platform_abi().ok()?;
     program.facts().composite_results.get_or(target, || {
         vlk_loader::loader::dwarf::function_types(image, target)
-            .and_then(|types| read_composite_result(&types))
+            .and_then(|types| read_composite_result(image, &types))
             .map(std::sync::Arc::new)
     })
 }
 
-fn read_composite_result(types: &FunctionTypes) -> Option<DeclaredSignature> {
+fn read_composite_result(
+    image: &vlk_loader::loader::Image,
+    types: &FunctionTypes,
+) -> Option<DeclaredSignature> {
     let mut signature = callee_declaration(types);
     let abi = signature.abi.as_mut().ok()?;
     let result = abi.result.as_ref()?;
     if !result.aggregate && result.size <= 8 {
         return None;
     }
+    let unit = std::cell::LazyCell::new(|| vlk_loader::loader::dwarf::unit_types(image, types));
     let printable = |ty: &CType, value: &ValueAbi| {
         !value.aggregate
-            || types.definitions.iter().any(|definition| {
+            || unit.definitions.iter().any(|definition| {
                 definition.name == ty.to_string()
                     && definition.size == value.size
                     && definition.compatible_with.contains(&abi.convention)
@@ -292,7 +296,8 @@ pub(crate) fn callee_composite(
 ) -> Option<DeclaredSignature> {
     let image = program.image();
     if image.isa == vlk_base::target::Isa::Arm32 {
-        let types = crate::lift::pairs32::function_types(program, target).filter(has_aggregate)?;
+        let types = crate::lift::pairs32::function_types(program, target)
+            .filter(|types| has_aggregate(types))?;
         let abi = crate::lift::soft_float::declared_float_abi(image, target, types.variadic);
         return Some(declared_with(&types, abi)).filter(|signature| signature.abi.is_ok());
     }

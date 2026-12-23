@@ -89,6 +89,8 @@ pub(crate) enum Form {
     Plain,
     /// A literal that is not negative.
     Number,
+    /// A literal of a negative number.
+    Negative,
     /// The memory at an address, given as the operand of a cast to a pointer.
     Memory(String),
     /// A cast of an integer to `bits` bits.
@@ -228,6 +230,10 @@ impl Printed {
             kind: ValueKind::Pointer(target),
             ..Printed::new(text, Int::U64, ALL, precedence)
         }
+    }
+
+    pub(crate) fn is_literal(&self) -> bool {
+        matches!(self.form, Form::Number | Form::Negative)
     }
 
     pub(crate) fn is_pointer(&self) -> bool {

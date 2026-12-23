@@ -47,7 +47,7 @@ pub enum Assumption {
     ApartArguments,
     /// A load has no effect: it neither faults nor reaches a device.
     PlainLoads,
-    /// Nothing outside the function sees a store before its block writes over it.
+    /// Nothing outside the function sees memory between the stores it makes.
     UnseenStores,
     /// A division by zero faults, and what follows it never runs.
     FaultingDivision,
@@ -128,7 +128,9 @@ impl Assumption {
             }
             Self::ApartArguments => "no variable argument lies in the list it is read through",
             Self::PlainLoads => "a load added or removed has no effect",
-            Self::UnseenStores => "nothing outside the function sees a store written over",
+            Self::UnseenStores => {
+                "nothing outside the function sees memory between the stores it makes"
+            }
             Self::FaultingDivision => "a division by zero faults",
             Self::ConstantData => "constant data is never written",
         }

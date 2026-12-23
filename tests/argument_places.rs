@@ -5,8 +5,6 @@
 //! skipped.
 
 use std::fmt::Write as _;
-use std::path::Path;
-use std::process::Command;
 
 use crate::common;
 
@@ -652,7 +650,7 @@ fn fill(target: &Target, layout: &TypeLayout, random: &mut Random, bytes: &mut [
 fn isa(target: &Target) -> Isa {
     match target.abi.convention {
         Convention::SysV | Convention::Win64 => Isa::X86_64,
-        Convention::Aapcs64 => Isa::AArch64,
+        Convention::Aapcs64 | Convention::AppleArm64 => Isa::AArch64,
         Convention::Aapcs32 => Isa::Arm32,
         Convention::Lp64 => Isa::RiscV64,
         Convention::Ilp32 => Isa::RiscV32,
@@ -660,7 +658,10 @@ fn isa(target: &Target) -> Isa {
         Convention::N64 => Isa::Mips64,
         Convention::PowerPc => Isa::PowerPc,
         Convention::Elfv2 => Isa::PowerPc64,
-        _ => Isa::I386,
+        Convention::Cdecl | Convention::Stdcall | Convention::Fastcall | Convention::Regparm => {
+            Isa::I386
+        }
+        other => unreachable!("no target has {other:?}"),
     }
 }
 
@@ -905,56 +906,33 @@ fn check(
     Ok(())
 }
 
-fn build(target: &Target, path: &Path, text: &str) -> bool {
-    std::fs::write(path, text).expect("the source is written");
-    let (compiler, every_target) = common::compiler::cross();
-    let output = Command::new(compiler)
-        .args(target.flags)
-        .args([
-            "-O1",
-            "-fno-pic",
-            "-fomit-frame-pointer",
-            "-fno-stack-protector",
-            "-fno-vectorize",
-            "-fno-slp-vectorize",
-            "-Wno-everything",
-            "-ffreestanding",
-            "-c",
-        ])
-        .arg(path)
-        .arg("-o")
-        .arg(path.with_extension("o"))
-        .output();
-    match output {
-        Ok(output) if output.status.success() => true,
-        Ok(output) if every_target => {
-            panic!(
-                "{}: {}",
-                target.name,
-                String::from_utf8_lossy(&output.stderr)
-            )
-        }
-        _ => {
-            vlk_base::skip_test(format!("{}: no compiler on PATH", target.name));
-            false
-        }
-    }
-}
+const OPTIONS: &[&str] = &[
+    "-O1",
+    "-fno-pic",
+    "-fomit-frame-pointer",
+    "-fno-stack-protector",
+    "-fno-vectorize",
+    "-fno-slp-vectorize",
+    "-Wno-everything",
+    "-ffreestanding",
+];
 
 #[test]
 fn values_go_where_the_compiler_passes_them() {
-    let scratch = common::scratch("argument-places");
     let wrong: Vec<String> = common::in_parallel(TARGETS, |target| {
         let mut random = Random(0);
         let signatures: Vec<_> = (0..SIGNATURES)
             .map(|_| signature(target, &mut random))
             .collect();
-        let path = scratch.join(format!("{}.c", target.name));
-        if !build(target, &path, &source(target, &signatures)) {
+        let Some(object) = common::compiler::object_file(
+            &format!("argument-places-{}", target.name),
+            &[target.flags, OPTIONS].concat(),
+            &source(target, &signatures),
+        ) else {
             return Vec::new();
-        }
-        let image = vlk::lift::load(&path.with_extension("o"))
-            .unwrap_or_else(|error| panic!("{}: {error}", target.name));
+        };
+        let image =
+            vlk::lift::load(&object).unwrap_or_else(|error| panic!("{}: {error}", target.name));
         let program = Program::new(image);
         signatures
             .iter()

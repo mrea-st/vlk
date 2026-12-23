@@ -21,7 +21,7 @@ use crate::lift;
 
 pub(super) struct Lifted {
     pub(super) ir: FunctionIr,
-    pub(super) types: Option<vlk_loader::loader::dwarf::FunctionTypes>,
+    pub(super) declared: Option<lift::pairs32::Declared>,
 }
 
 /// The prologue scan takes a jump table case, which follows a return, for a function
@@ -678,15 +678,14 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     if image.isa.mips() {
         keep_registers_read_after_calls(&mut blocks);
     }
-    let types = lift::pairs32::function_types(program, function.addr);
+    let declaration = lift::pairs32::declared(program, function.addr);
+    let types = declaration.as_ref().map(|declaration| &declaration.types);
     let float_abi = lift::soft_float::declared_float_abi(
         image,
         function.addr,
-        types.as_ref().is_some_and(|types| types.variadic),
+        types.is_some_and(|types| types.variadic),
     );
-    let declared_signature = types
-        .as_ref()
-        .and_then(|types| abi::declaration(types, float_abi));
+    let declared_signature = types.and_then(|types| abi::declaration(types, float_abi));
     let inferred = if types.is_none() {
         lift::pairs32::definition_types(program, function.addr)
     } else {
@@ -761,19 +760,15 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         declared_signature,
         stack_params,
         stack_spills: vlk_loader::loader::go::stack_spills(image, function.addr),
-        debug_globals: types
+        debug_globals: declaration
             .as_ref()
-            .map(|types| types.globals.clone())
+            .map(|declaration| declaration.unit.globals.clone())
             .unwrap_or_default(),
         constant_tables: Vec::new(),
         debug_registers: types
-            .as_ref()
             .map(|types| types.registers.clone())
             .unwrap_or_default(),
-        debug_locals: types
-            .as_ref()
-            .map(|types| types.locals.clone())
-            .unwrap_or_default(),
+        debug_locals: types.map(|types| types.locals.clone()).unwrap_or_default(),
         variadic: false,
         ret_type: match float_return {
             _ if ignored => CType::Void,
@@ -812,6 +807,7 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         size,
         blocks,
     };
+    clear_direction(&mut ir);
     ir.entry_extensions = super::extensions::entry(image, &ir);
     ir.result_extensions = super::extensions::results(image, &ir);
     super::realigned::choose_alignment(&mut ir);
@@ -832,7 +828,24 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
         ir.ret_type = prototype.ret.clone();
     }
     split_at_unwinding_calls(&mut ir);
-    Ok(Lifted { ir, types })
+    Ok(Lifted {
+        ir,
+        declared: declaration,
+    })
+}
+
+/// Enters a function that sets the x86 direction flag with it clear.
+fn clear_direction(ir: &mut FunctionIr) {
+    let direction = vlk_ir::ir::temporaries::DIRECTION;
+    let written = |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == direction);
+    if ir.blocks.iter().flat_map(|block| &block.stmts).any(written) {
+        let flag = vlk_ir::ir::RegRef {
+            index: direction,
+            width: 64,
+        };
+        let clear = Stmt::assign(flag, Expr::constant(0));
+        ir.entry_statements().insert(0, clear);
+    }
 }
 
 /// The kernel enters an ELF entry point with the stack pointer at the argument count,

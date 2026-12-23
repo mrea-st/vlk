@@ -54,9 +54,9 @@ conflict with, is generic, as an allocator's result is, and joins none of them. 
 indirect calls connect nothing. Structures are shared over the connections between all
 the functions of the binary, so a function prints the same declarations and numbers alone
 as among the others. The first request computes them within its time limit, and a request
-after one that ran out goes on from the functions it summarized; later requests in the
-same process reuse them, also for the same binary opened again with the same options and
-without a cache, and the analysis cache saves them for a later process. Pointers are
+after one that ran out goes on from the functions it summarized; later requests for the
+same open binary reuse them, and the analysis cache saves them for the next time it is
+opened. Pointers are
 followed in registers as wide as the target's pointers and in frame slots whose address
 never leaves the function and which only stores of that width write, as unoptimized code
 keeps its variables. A slot that holds a loaded pointer, such as one read from another

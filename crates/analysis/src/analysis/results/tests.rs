@@ -146,6 +146,7 @@ fn results_count_while_every_path_to_a_return_sets_them() {
 
 #[test]
 fn explicit_return_assignment_is_not_an_incidental_result() {
+    use vlk_base::target::Isa::{AArch64, Arm32};
     let ret = Stmt::ret(Expr::reg(vlk_arch::arch::RETURN, 64));
     let result = assign(vlk_arch::arch::RETURN, Expr::reg(8, 64));
     let store = Stmt::store(
@@ -154,21 +155,28 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
         8,
     );
     let block = |stmts| [Block { start: 0, stmts }];
-    assert!(super::returns_value(&block(vec![
-        result.clone(),
-        ret.clone()
-    ])));
-    assert!(!super::returns_value(&block(vec![
-        result.clone(),
-        store.clone(),
-        ret.clone()
-    ])));
-    assert!(super::returns_value(&block(vec![
-        assign(vlk_arch::arch::RETURN, Expr::Const(0)),
-        store,
-        ret.clone()
-    ])));
-    assert!(!super::returns_value(&block(vec![ret.clone()])));
+    assert!(super::returns_value(
+        AArch64,
+        &block(vec![result.clone(), ret.clone()])
+    ));
+    assert!(!super::returns_value(
+        AArch64,
+        &block(vec![result.clone(), store.clone(), ret.clone()])
+    ));
+    assert!(!super::returns_value(AArch64, &block(vec![ret.clone()])));
+    // AArch64 stores zero from its zero register, and 32-bit ARM has none.
+    for (isa, constant, explicit) in [(AArch64, 0, true), (AArch64, 1, false), (Arm32, 0, false)] {
+        let stored = block(vec![
+            assign(vlk_arch::arch::RETURN, Expr::Const(constant)),
+            store.clone(),
+            ret.clone(),
+        ]);
+        assert_eq!(
+            super::returns_value(isa, &stored),
+            explicit,
+            "{isa:?} {constant}"
+        );
+    }
     let call = Stmt {
         at: None,
         kind: StmtKind::Call(Call {
@@ -186,12 +194,14 @@ fn explicit_return_assignment_is_not_an_incidental_result() {
             )
         }),
     };
-    assert!(!super::returns_value(&block(vec![
-        result.clone(),
-        call.clone(),
-        ret.clone()
-    ])));
-    assert!(super::returns_value(&block(vec![call, result, ret])));
+    assert!(!super::returns_value(
+        AArch64,
+        &block(vec![result.clone(), call.clone(), ret.clone()])
+    ));
+    assert!(super::returns_value(
+        AArch64,
+        &block(vec![call, result, ret])
+    ));
 }
 
 #[test]

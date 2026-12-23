@@ -2,6 +2,7 @@ use super::{
     BinOp, Cond, Expr, Flags, Instruction, Lifter, Mnemonic, OpKind, RAX, RDX, RegRef, Stmt, Write,
     memory_address, memory_width, operand, write_operand,
 };
+use crate::lift::flags;
 use vlk_ir::ir::{AtomicOp, MachineInstruction, Ordering};
 
 const OUTPUT: u16 = vlk_ir::ir::temporaries::X86_ATOMIC;
@@ -90,11 +91,12 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
     ));
     let old = Expr::reg(OUTPUT, bits);
     if bit_op {
-        lifter.set_flags(Flags::carry(Expr::bin(
+        let carry = Expr::bin(
             BinOp::And,
             Expr::bin(BinOp::Shr, old, bit),
             Expr::constant(1),
-        )));
+        );
+        lifter.set_flags(Flags::bit_tested(carry, lifter.earlier()));
     } else if op == AtomicOp::CompareExchange {
         lifter.set_flags(Flags::difference(expected.clone(), old.clone()));
         super::integer::write_accumulator(lifter, old, expected, bits);
@@ -115,7 +117,7 @@ pub(super) fn lift(lifter: &mut Lifter, instruction: &Instruction) -> Option<()>
         };
         lifter.set_flags(
             if matches!(instruction.mnemonic(), Mnemonic::Inc | Mnemonic::Dec) {
-                flags.keeping_carry()
+                flags.keeping(flags::CARRY, lifter.earlier())
             } else {
                 flags
             },
@@ -166,8 +168,8 @@ fn wide_compare_exchange(lifter: &mut Lifter, addr: Expr, width: u8) {
         Expr::bin(BinOp::Xor, low.clone(), low_expected),
         Expr::bin(BinOp::Xor, high.clone(), high_expected),
     );
-    // Only ZF is defined; preserve the full registers on a successful comparison.
-    lifter.set_flags(Flags::difference(difference.clone(), Expr::constant(0)));
+    let equal = Flags::difference(difference.clone(), Expr::constant(0));
+    lifter.set_flags(equal.keeping(flags::ALL & !flags::ZERO, lifter.earlier()));
     // Both decisions are made before either expected register changes.
     let kept = |register: u16, found: Expr| Expr::Select {
         cond: Cond::Eq,

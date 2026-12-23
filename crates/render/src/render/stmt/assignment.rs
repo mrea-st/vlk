@@ -1,6 +1,7 @@
 use crate::render::int::{Form, Int, Printed, overflows};
 
 /// `target = value;`, or `target operator= value;`.
+#[derive(Clone, Debug)]
 pub(in crate::render) struct Assignment {
     pub(in crate::render) target: String,
     pub(in crate::render) operator: Option<&'static str>,
