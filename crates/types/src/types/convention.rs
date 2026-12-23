@@ -957,18 +957,18 @@ impl Convention {
     }
 
     /// Registers the convention keeps whatever the callee does: the stack
-    /// pointer, and under Go's register ABI the goroutine, in r14 or x28,
-    /// and on x86-64 the zero in xmm15.
+    /// pointer, and under Go's register ABI on x86-64 the zero in xmm15.
     #[must_use]
     pub fn fixed(self) -> &'static [u16] {
         match self {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[4],
-            Self::GoAmd64 => &[4, 14, 48, 49],
+            Self::GoAmd64 => &[4, 48, 49],
             Self::Aapcs32 | Self::AppleArm32 => &[13],
             Self::Aapcs64
             | Self::AppleArm64
             | Self::WindowsArm64
             | Self::SyscallArm
+            | Self::GoArm64
             | Self::GoAbi0Arm64
             | Self::GoWriteBarrierArm64 => &[31],
             // And gp and tp, which no function changes.
@@ -980,7 +980,6 @@ impl Convention {
             Self::PowerPc | Self::SyscallPowerPc | Self::Elfv2 | Self::SyscallPowerPc64 => {
                 &[29, 30, 31]
             }
-            Self::GoArm64 => &[28, 31],
             Self::Wasm => &[vlk_arch::arch::wasm::SP],
             Self::SysV
             | Self::Win64

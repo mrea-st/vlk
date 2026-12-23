@@ -707,3 +707,50 @@ fn a_register_only_the_calls_of_an_import_read_holds_the_address_of_its_result()
     assert!(!shown(vec![sets(), scratch()]));
     assert!(!shown(vec![sets(), lost()]));
 }
+
+#[test]
+fn an_import_is_declared_with_the_float_that_c_would_pass_elsewhere() {
+    use vlk_base::target::{FloatAbi, Isa};
+    let words = [
+        // addi sp, sp, -16; sw ra, 12(sp); fadd.s fa0, fa0, fa0; addi a0, a0, 1
+        0xff01_0113_u32,
+        0x0011_2623,
+        0x00a5_7553,
+        0x0015_0513,
+        // jal 0x1000; lw ra, 12(sp); addi sp, sp, 16; addi a0, a0, 1; ret
+        0x7f10_00ef,
+        0x00c1_2083,
+        0x0101_0113,
+        0x0015_0513,
+        0x0000_8067,
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let types = |abi| {
+        let mut image = vlk_loader::loader::Image::from_code(Isa::RiscV32, 0, code.clone());
+        image.float_abi = abi;
+        image.imports.insert(0x1000, "draw".to_owned());
+        let function = vlk_loader::loader::Function {
+            addr: 0,
+            size: Some(code.len() as u64),
+            size_estimated: false,
+            name: None,
+            aliases: Vec::new(),
+            library: None,
+            sources: Vec::new(),
+        };
+        image.functions.insert(0, function.clone());
+        let program = vlk_program::program::Program::new(image);
+        let ir = crate::analysis::analyze(&program, &function, None)
+            .expect("the function is analyzed")
+            .ir;
+        let callee = ir.callee(0x1000).expect("the import is called");
+        assert!(callee.float_bits.is_some(), "{abi:?}");
+        let types = callee.arguments.as_ref();
+        types.map(|types| types.iter().map(ToString::to_string).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        types(FloatAbi::Single),
+        Some(vec!["uint32_t".to_owned(), "float".to_owned()])
+    );
+    assert_eq!(types(FloatAbi::Double), None);
+}

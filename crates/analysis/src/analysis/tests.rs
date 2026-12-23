@@ -491,6 +491,34 @@ fn float_returned(isa: Isa, code: &[u8], starts: &[u64]) -> u8 {
 }
 
 #[test]
+fn a_float_stored_last_is_no_result_beside_an_integer_made_only_to_return() {
+    // mov eax, edi; shr eax, 3; cvtsi2sd xmm0, esi; movsd [rdx], xmm0; ret
+    let stored = [
+        0x89, 0xf8, 0xc1, 0xe8, 0x03, 0xf2, 0x0f, 0x2a, 0xc6, 0xf2, 0x0f, 0x11, 0x02, 0xc3,
+    ];
+    assert_eq!(float_returned(Isa::X86_64, &stored, &[0]), 0);
+    // As before, with the integer stored too: mov [rcx], eax before the ret
+    let both = [
+        0x89, 0xf8, 0xc1, 0xe8, 0x03, 0xf2, 0x0f, 0x2a, 0xc6, 0xf2, 0x0f, 0x11, 0x02, 0x89, 0x01,
+        0xc3,
+    ];
+    assert_eq!(float_returned(Isa::X86_64, &both, &[0]), 8);
+}
+
+#[test]
+fn two_words_moved_into_a_pair_of_mips_float_registers_are_a_double() {
+    let returned = |words: &[u32]| {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        float_returned(Isa::Mips32, &code, &[0])
+    };
+    let (low, high) = (0x4484_0000, 0x4485_0800); // mtc1 $a0, $f0; mtc1 $a1, $f1
+    let ret = [0x03e0_0008, 0]; // jr $ra; nop
+    assert_eq!(returned(&[low, high, ret[0], ret[1]]), 8);
+    assert_eq!(returned(&[high, low, ret[0], ret[1]]), 8);
+    assert_eq!(returned(&[low, ret[0], ret[1]]), 4);
+}
+
+#[test]
 fn a_float_parameter_left_in_place_is_returned_with_the_value_of_another_path() {
     let returned = |code: &[u8]| float_returned(Isa::X86_64, code, &[0]);
     // test edi, edi; jle 1f; mulss xmm0, xmm1; 1: ret

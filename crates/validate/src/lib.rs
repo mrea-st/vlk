@@ -813,10 +813,10 @@ fn whole(
     .map(|(blocks, landing_pads)| {
         product::frame::unwound_frame_addresses(blocks, sp, narrow, landing_pads)
     });
-    let calls_first = private_frame.is_none()
+    let private_first = private_frame.is_none()
         && frame_addresses[0]
             .as_ref()
-            .is_some_and(|entries| product::frame::calls_first(before, entries, sp));
+            .is_some_and(|entries| product::frame::private_first(before, entries, sp));
     let scratch_reads = product::scratch_reads(before, &original.landing_pads, original.isa);
     let frame_disputed = private_frame.is_none()
         && (!vlk_ir::ir::memory::frame_addresses_escape(before, sp)
@@ -899,7 +899,7 @@ fn whole(
         unseen_frame: (private_frame.is_none()
             && product::frame_unseen(before, &original.landing_pads, sp, original.convention))
         .then_some(sp),
-        calls_first,
+        private_first,
         frame_addresses,
         frames,
         convention: original.convention,

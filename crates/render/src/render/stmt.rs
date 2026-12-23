@@ -115,7 +115,7 @@ pub(super) fn stored_value(value: &Expr, bits: u32, ctx: &Ctx<'_>) -> int::Print
         return expr::print_value_at(value, ctx, bits, false);
     };
     let value = expr::float_assignment(value, precision, ctx);
-    expr::float_bits(value.text, precision)
+    expr::float_bits(value, precision)
 }
 
 pub(super) fn narrow_write(index: u16, width: u8, value: String, ctx: &Ctx<'_>) -> String {
@@ -345,6 +345,10 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         _ => return None,
     };
     if ctx.known(dest.index).bound
+        || ctx
+            .goroutine
+            .as_ref()
+            .is_some_and(|goroutine| goroutine.is(dest.index))
         || ctx.extended_values.contains_key(&dest.index)
         || matches!(value, Expr::Reg { index, .. }
             if ctx.known(dest.index).parameter == Some(*index))
@@ -409,14 +413,9 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         ..declared
     });
     let bits = declared.map_or(64, |declared| declared.bits);
-    // The register keeps its own bits of a constant, where the variable holds more.
-    let cut = match value {
-        Expr::Const(constant, origin) if u32::from(dest.width) < bits => Some(Expr::literal(
-            constant & vlk_ir::ir::semantics::mask(u32::from(dest.width)),
-            *origin,
-        )),
-        _ => None,
-    };
+    // The register keeps its own bits of the value, where the variable holds more.
+    let kept = u32::from(dest.width);
+    let cut = (kept < bits && !expr::fits(value, kept, ctx)).then(|| value.clone().low(dest.width));
     let value = cut.as_ref().unwrap_or(value);
     let printed = expr::print_declared_value(value, ctx, declared);
     Some(Assignment::of(
@@ -456,6 +455,13 @@ pub(super) fn render_stmt(stmt: &Stmt, ctx: &Ctx<'_>) -> Body {
             return Body::of(expr::extended::assignment(dest.index, value, ctx));
         }
         StmtKind::Assign { .. } => {
+            if let Some(lines) = ctx
+                .goroutine
+                .as_ref()
+                .and_then(|goroutine| goroutine.set(stmt, ctx))
+            {
+                return lines;
+            }
             return assignment(stmt, ctx).map_or_else(Body::default, Body::of);
         }
         StmtKind::Store {

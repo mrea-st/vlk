@@ -60,6 +60,7 @@ impl Outputs {
     pub(super) fn new(
         ir: &FunctionIr,
         machine: &[(u16, String)],
+        goroutine: Option<&super::goroutine::Goroutine>,
         reserved: &mut super::names::Names<'_>,
     ) -> Self {
         let mut outputs = Self::default();
@@ -94,13 +95,24 @@ impl Outputs {
             outputs.dynamic_target = super::vacant_name("vlk_dynamic_call_target", reserved);
         }
         let mut read = FxHashSet::default();
+        let cfg = vlk_ir::ir::cfg::Cfg::with_unknown_cases(ir);
         let liveness = vlk_ir::ir::cfg::Liveness::of(ir);
         for (index, block) in ir.blocks.iter().enumerate() {
             let mut live = liveness.at_end(index);
             for (position, stmt) in block.stmts.iter().enumerate().rev() {
                 for output in stmt.call_outputs() {
                     let result = (stmt.at, output.dest.index);
-                    if live.contains(output.dest.index) {
+                    let used = match goroutine.filter(|other| other.is(output.dest.index)) {
+                        Some(goroutine) => {
+                            let at = vlk_ir::ir::cfg::Place {
+                                block: index,
+                                position,
+                            };
+                            goroutine.read_after(&ir.blocks, &cfg, at)
+                        }
+                        None => live.contains(output.dest.index),
+                    };
+                    if used {
                         read.insert(result);
                     } else {
                         outputs.unread.insert(result);
@@ -129,7 +141,15 @@ impl Outputs {
         }
         for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
             for output in stmt.call_outputs() {
-                if !outputs.used(stmt, output) || outputs.sources.contains_key(&output.register) {
+                if !outputs.used(stmt, output)
+                    || goroutine.is_some_and(|goroutine| goroutine.is(output.dest.index))
+                    || outputs.sources.contains_key(&output.register)
+                {
+                    continue;
+                }
+                if let Some(goroutine) = goroutine.filter(|other| other.is(output.register)) {
+                    let read = format!("{}()", goroutine.read);
+                    outputs.sources.insert(output.register, read);
                     continue;
                 }
                 let name = match machine

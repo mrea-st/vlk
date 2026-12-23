@@ -82,7 +82,7 @@ fn application(before: Vec<Block>, after: Vec<Block>) -> Application {
         stack_entries: (4, Default::default()),
         private_frame: None,
         unseen_frame: None,
-        calls_first: false,
+        private_first: false,
         frame_addresses: Default::default(),
         frames: None,
         convention: vlk_types::types::Convention::SysV,
@@ -7019,7 +7019,7 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
         let entries = frame::frame_addresses(&before, 4, false).expect("followed");
         let application = Application {
             private_frame: private_frame(&before, &[], 4),
-            calls_first: frame::calls_first(&before, &entries, 4),
+            private_first: frame::private_first(&before, &entries, 4),
             ..followed(before, after)
         };
         assert_eq!(application.private_frame, None);
@@ -7029,7 +7029,26 @@ fn a_call_leaves_the_frame_until_an_address_of_it_is_handed_out() {
     assert!(not_proved(&checked(vec![handing(), call()])));
     // Memory may hold the address, which the callee finds there.
     let stored = store(r(12), plus(4, 16));
-    assert!(not_proved(&checked(vec![stored, call()])));
+    assert!(not_proved(&checked(vec![stored.clone(), call()])));
+    // Other threads write only where they have an address too.
+    let acquired = |addr: Expr| {
+        Stmt::machine(
+            vlk_ir::ir::MachineInstruction::Atomic {
+                op: vlk_ir::ir::AtomicOp::Load,
+                width: 8,
+                ordering: vlk_ir::ir::Ordering::Acquire,
+            },
+            vec![addr],
+            vec![RegRef {
+                index: 0,
+                width: 64,
+            }],
+        )
+    };
+    let elsewhere = || acquired(Expr::number(0x5000));
+    assert_eq!(checked(vec![elsewhere()]), Verdict::Proved);
+    assert!(not_proved(&checked(vec![handing(), elsewhere()])));
+    assert!(not_proved(&checked(vec![stored, elsewhere()])));
 }
 
 #[test]

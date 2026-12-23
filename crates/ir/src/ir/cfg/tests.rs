@@ -390,6 +390,63 @@ fn live_registers_flow_back_through_writes_calls_and_opaque_blocks() {
 }
 
 #[test]
+fn an_unknown_case_reads_what_the_blocks_it_may_lead_to_and_code_outside_read() {
+    let assign = |index: u16| Stmt::assign(crate::ir::RegRef { index, width: 64 }, Expr::number(1));
+    let [read, unread, unentered] = [5, 6, 7].map(|at| crate::ir::VARIABLE_BASE + at);
+    let [machine, valueless] = [3, 4];
+    let place = |position| super::Place { block: 0, position };
+    for (open, dropped) in [(false, vec![1, 2, 3, 4]), (true, vec![1, 4])] {
+        // 0 -> 8 -> 16; nothing known leads to 24.
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![
+            Block {
+                start: 0,
+                stmts: vec![
+                    assign(read),
+                    assign(unread),
+                    assign(unentered),
+                    assign(machine),
+                    Stmt::assign(
+                        crate::ir::RegRef::new(valueless, 64),
+                        Expr::apply(crate::ir::Operation::Undefined, Vec::new()),
+                    ),
+                    Stmt {
+                        at: None,
+                        kind: StmtKind::Switch {
+                            width: 64,
+                            index: Expr::reg(1, 64),
+                            cases: vec![(0, 8)],
+                            default: None,
+                            open,
+                        },
+                    },
+                ],
+            },
+            Block {
+                start: 8,
+                stmts: vec![jump(16)],
+            },
+            Block {
+                start: 16,
+                stmts: vec![Stmt::ret(Expr::reg(read, 64))],
+            },
+            Block {
+                start: 24,
+                stmts: vec![Stmt::ret(Expr::reg(unentered, 64))],
+            },
+        ];
+        let liveness = super::Liveness::of(&ir);
+        assert!(liveness.leaves(0, read));
+        assert!(!liveness.leaves(0, unread));
+        assert_eq!(liveness.leaves(0, unentered), open);
+        assert_eq!(liveness.leaves(0, machine), open);
+        assert!(!liveness.leaves(0, valueless));
+        let unneeded = super::unneeded(&ir, |stmt| matches!(stmt.kind, StmtKind::Assign { .. }));
+        assert_eq!(unneeded, dropped.into_iter().map(place).collect());
+    }
+}
+
+#[test]
 fn an_unmodeled_instruction_reads_what_the_statements_before_it_left() {
     let set = |value| Stmt::assign(crate::ir::RegRef::new(1, 64), Expr::number(value));
     let ir = FunctionIr::single_block(

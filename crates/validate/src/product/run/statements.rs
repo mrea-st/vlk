@@ -10,7 +10,7 @@ use super::{
     truth, undefined_after,
 };
 use crate::product::side::{Kept, Layer, Side, Writes};
-use crate::product::{Assumption, Compared, poison};
+use crate::product::{Assumption, Compared, frame, poison};
 use crate::{BITS, MEMORY, Script};
 
 impl Execution<'_> {
@@ -297,10 +297,25 @@ impl Execution<'_> {
                 let memory = self.script.havoc(MEMORY);
                 // The frame is kept below where each side's stack pointer
                 // was on entry.
-                if let Some(sp) = application.private_frame
-                    && let Some(frames) = &application.frames
-                    && let (Some(old_offset), Some(new_offset)) =
-                        (frames.before[index][at_old], frames.after[index][at_new])
+                let sp = self.sp;
+                let offsets = if application.private_frame.is_some() {
+                    application
+                        .frames
+                        .as_ref()
+                        .map(|frames| (frames.before[index][at_old], frames.after[index][at_new]))
+                } else if application.private_first
+                    && frame::orders_memory(old_stmt)
+                    && let Some(followed) = &self.before.frame
+                    && followed.kept_past(old_stmt, sp)
+                {
+                    Some((
+                        stack_origin(&self.before, sp, 0),
+                        stack_origin(&self.after, sp, 0),
+                    ))
+                } else {
+                    None
+                };
+                if let Some((Some(old_offset), Some(new_offset))) = offsets
                     && vlk_ir::ir::memory::memory_ordering_barrier(old_stmt)
                 {
                     let stack = (

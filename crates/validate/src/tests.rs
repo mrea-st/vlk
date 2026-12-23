@@ -103,7 +103,7 @@ fn application_of_blocks(
         stack_entries: (vlk_arch::arch::stack_pointer(isa), Default::default()),
         private_frame: None,
         unseen_frame: None,
-        calls_first: false,
+        private_first: false,
         frame_addresses: Default::default(),
         frames: None,
         convention: vlk_types::types::Convention::SysV,

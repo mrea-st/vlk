@@ -68,8 +68,8 @@ impl Sort {
 #[derive(Debug, Clone)]
 enum Symbol {
     /// A value of the sort, known when it is a constant, with the bits that
-    /// may be one.
-    Value(Sort, Option<u128>, u128),
+    /// may be one, and what it is rounded from.
+    Value(Sort, Option<u128>, u128, Option<Rounded>),
     Function(Vec<Sort>, Sort),
     /// Something with no translation, such as an unmodeled operation.
     Untranslated,
@@ -81,6 +81,86 @@ struct Term {
     constant: Option<u128>,
     /// The bits of a bit-vector that may be one; all of them past `WIDEST`.
     ones: u128,
+    rounded: Option<Rounded>,
+}
+
+/// A value that is `times * of / 2^shift` rounded down, where `of` is at most `most`.
+#[derive(Debug, Clone)]
+struct Rounded {
+    of: String,
+    most: u128,
+    times: u128,
+    shift: u32,
+}
+
+impl Rounded {
+    fn times(self, factor: u128, width: u32) -> Option<Self> {
+        let times = self.times.checked_mul(factor)?;
+        (self.shift == 0 && self.most.checked_mul(times)? <= mask(width))
+            .then_some(Self { times, ..self })
+    }
+
+    fn shifted(self, amount: u32) -> Self {
+        Self {
+            shift: self.shift + amount,
+            ..self
+        }
+    }
+
+    fn fits(&self, width: u32) -> bool {
+        let most = self.most.checked_mul(self.times);
+        most.is_some_and(|most| most.checked_shr(self.shift).unwrap_or(0) <= mask(width))
+    }
+
+    /// The value as a quotient by a whole number `d`. With `times * d = 2^shift + e` and
+    /// `of = q * d + r`, the value is `q` where `r * 2^shift + of * e < d * 2^shift`,
+    /// which holds for every `r < d` where `of * e < 2^shift`.
+    fn quotient(&self) -> Option<String> {
+        let power = 1u128.checked_shl(self.shift)?;
+        let nearest = power.checked_div(self.times)?;
+        [nearest, nearest + 1].into_iter().find_map(|divisor| {
+            let more = self.times.checked_mul(divisor)?.checked_sub(power)?;
+            (divisor > 1 && self.most.checked_mul(more)? < power)
+                .then(|| format!("(div {} {divisor})", self.of))
+        })
+    }
+}
+
+impl Term {
+    fn rounded(&self) -> Option<Rounded> {
+        if self.rounded.is_some() {
+            return self.rounded.clone();
+        }
+        // The bits that may be one are not known past `WIDEST`.
+        matches!(self.sort, Sort::Bits(width) if width <= WIDEST).then(|| Rounded {
+            of: self.text.clone(),
+            most: self.ones,
+            times: 1,
+            shift: 0,
+        })
+    }
+
+    /// The value shifted right.
+    fn shifted(&self, amount: u32) -> String {
+        if amount == 0 {
+            return self.text.clone();
+        }
+        let quotient = self
+            .rounded()
+            .and_then(|rounded| rounded.shifted(amount).quotient());
+        quotient.unwrap_or_else(|| format!("(div {} {})", self.text, power(amount)))
+    }
+
+    /// The `kept` bits from `low` up.
+    fn field(&self, low: u32, kept: u32) -> String {
+        let shifted = self.shifted(low);
+        let rounded = self.rounded().map(|rounded| rounded.shifted(low));
+        if rounded.is_some_and(|rounded| rounded.fits(kept)) {
+            shifted
+        } else {
+            modulo(&shifted, kept)
+        }
+    }
 }
 
 const WIDEST: u32 = 128;
@@ -126,13 +206,13 @@ fn mask(width: u32) -> u128 {
     }
 }
 
-/// The bits of `text` that `constant` keeps, as a sum of its runs of ones.
-fn and_constant(text: &str, constant: u128, width: u32) -> String {
+/// The bits of `term` that `constant` keeps, as a sum of its runs of ones.
+fn and_constant(term: &Term, constant: u128, width: u32) -> String {
     if constant == 0 {
         return "0".to_owned();
     }
     if constant == mask(width) {
-        return text.to_owned();
+        return term.text.clone();
     }
     let mut runs = Vec::new();
     let mut bit = 0;
@@ -145,7 +225,7 @@ fn and_constant(text: &str, constant: u128, width: u32) -> String {
         while bit < width && constant >> bit & 1 == 1 {
             bit += 1;
         }
-        let kept = modulo(&format!("(div {text} {})", power(low)), bit - low);
+        let kept = term.field(low, bit - low);
         runs.push(format!("(* {kept} {})", power(low)));
     }
     match runs.as_slice() {
@@ -216,6 +296,7 @@ impl Translation {
             sort: Sort::Bits(width),
             constant: Some(value),
             ones: value,
+            rounded: None,
         }
     }
 
@@ -229,6 +310,7 @@ impl Translation {
             sort: Sort::Bits(width),
             constant: None,
             ones: ones & mask(width),
+            rounded: None,
         }
     }
 
@@ -238,6 +320,7 @@ impl Translation {
             sort: Sort::Bool,
             constant: None,
             ones: 0,
+            rounded: None,
         }
     }
 
@@ -250,6 +333,7 @@ impl Translation {
                 Sort::Bits(width) => mask(width),
                 _ => 0,
             },
+            rounded: None,
         }
     }
 
@@ -334,11 +418,12 @@ impl Translation {
             return Some(Self::other(atom.to_owned(), *sort));
         }
         match self.symbols.get(atom)? {
-            Symbol::Value(sort, constant, ones) => Some(Term {
+            Symbol::Value(sort, constant, ones, rounded) => Some(Term {
                 text: atom.to_owned(),
                 sort: *sort,
                 constant: *constant,
                 ones: *ones,
+                rounded: rounded.clone(),
             }),
             Symbol::Function(..) | Symbol::Untranslated => None,
         }
@@ -369,14 +454,16 @@ impl Translation {
                 if low == 0 && kept == width {
                     return Some(Self::bits(text.clone(), width));
                 }
-                let shifted = if low == 0 {
-                    text.clone()
-                } else {
-                    format!("(div {text} {})", power(low))
-                };
-                Some(Self::bits(modulo(&shifted, kept), kept))
+                let rounded = operand.rounded().map(|rounded| rounded.shifted(low));
+                let mut term = Self::bits(operand.field(low, kept), kept);
+                term.rounded = rounded.filter(|rounded| rounded.fits(kept));
+                Some(term)
             }
-            ("zero_extend", &[added]) => Some(Self::bits(text.clone(), width + added)),
+            ("zero_extend", &[added]) => {
+                let mut term = Self::bits(text.clone(), width + added);
+                term.rounded = operand.rounded();
+                Some(term)
+            }
             ("sign_extend", &[added]) => {
                 let wider = width + added;
                 if added == 0 {
@@ -568,9 +655,30 @@ impl Translation {
                 width,
             )),
             "bvmul" if terms.len() >= 2 => {
-                let variables = terms.iter().filter(|t| t.constant.is_none()).count();
-                (variables <= 1)
-                    .then(|| Self::bits(modulo(&format!("(* {})", texts.join(" ")), width), width))
+                let variables: Vec<&Term> = terms.iter().filter(|t| t.constant.is_none()).collect();
+                if variables.len() > 1 {
+                    return None;
+                }
+                // The zeros at the low ends of the factors add up.
+                let zeros: u32 = terms.iter().map(|term| term.ones.trailing_zeros()).sum();
+                let ones = if width <= WIDEST {
+                    !mask(zeros)
+                } else {
+                    mask(width)
+                };
+                let product = modulo(&format!("(* {})", texts.join(" ")), width);
+                let mut term = Self::bits_with(product, width, ones);
+                let factor = terms
+                    .iter()
+                    .filter_map(|term| term.constant)
+                    .try_fold(1u128, u128::checked_mul);
+                term.rounded = match (variables.as_slice(), factor) {
+                    ([variable], Some(factor)) => variable
+                        .rounded()
+                        .and_then(|rounded| rounded.times(factor, width)),
+                    _ => None,
+                };
+                Some(term)
             }
             // Operands no bit of which can both be one add up, as they do
             // when bytes are put together into a word.
@@ -605,7 +713,7 @@ impl Translation {
                                 _ => constant ^ value,
                             }
                         }
-                        None if variable.is_none() => variable = Some(term.text.as_str()),
+                        None if variable.is_none() => variable = Some(term),
                         None => return None,
                     }
                 }
@@ -613,6 +721,7 @@ impl Translation {
                     return Some(Self::constant(constant, width));
                 };
                 let kept = and_constant(variable, constant, width);
+                let variable = &variable.text;
                 let ones =
                     terms
                         .iter()
@@ -653,15 +762,19 @@ impl Translation {
                     "bvlshr" => ones >> amount,
                     _ => mask(width),
                 };
-                Some(Self::bits_with(
+                let mut term = Self::bits_with(
                     match op {
                         "bvshl" => modulo(&format!("(* {value} {scale})"), width),
-                        "bvlshr" => format!("(div {value} {scale})"),
+                        "bvlshr" => terms[0].shifted(amount),
                         _ => modulo(&format!("(div {} {scale})", signed(value, width)), width),
                     },
                     width,
                     ones,
-                ))
+                );
+                if op == "bvlshr" {
+                    term.rounded = terms[0].rounded().map(|rounded| rounded.shifted(amount));
+                }
+                Some(term)
             }
             "bvudiv" | "bvurem" => {
                 let (value, divisor) = by_constant()?;
@@ -739,7 +852,7 @@ pub(super) fn translate(query: &str) -> Option<String> {
                             .expect("writing to a String");
                         translation
                             .symbols
-                            .insert(name.clone(), Symbol::Value(Sort::Bool, None, 0));
+                            .insert(name.clone(), Symbol::Value(Sort::Bool, None, 0, None));
                     }
                     Some(Sort::Bits(width)) => {
                         writeln!(
@@ -750,7 +863,7 @@ pub(super) fn translate(query: &str) -> Option<String> {
                         .expect("writing to a String");
                         translation.symbols.insert(
                             name.clone(),
-                            Symbol::Value(Sort::Bits(width), None, mask(width)),
+                            Symbol::Value(Sort::Bits(width), None, mask(width), None),
                         );
                     }
                     Some(memory @ Sort::Memory { .. }) => {
@@ -758,7 +871,7 @@ pub(super) fn translate(query: &str) -> Option<String> {
                             .expect("writing to a String");
                         translation
                             .symbols
-                            .insert(name.clone(), Symbol::Value(memory, None, 0));
+                            .insert(name.clone(), Symbol::Value(memory, None, 0, None));
                     }
                     None => {
                         translation
@@ -804,7 +917,7 @@ pub(super) fn translate(query: &str) -> Option<String> {
                         )
                         .expect("writing to a String");
                         let symbol = if parameters.is_empty() {
-                            Symbol::Value(result, term.constant, term.ones)
+                            Symbol::Value(result, term.constant, term.ones, term.rounded)
                         } else {
                             Symbol::Function(sorts, result)
                         };

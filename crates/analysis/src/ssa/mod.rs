@@ -327,6 +327,7 @@ pub fn build(ir: &FunctionIr) -> Option<Ssa> {
                         sources.dedup();
                         sources
                     }
+                    StmtKind::Ret { .. } => ir.convention.goroutine().into_iter().collect(),
                     // Other statements read only what their operands name.
                     _ => Vec::new(),
                 };

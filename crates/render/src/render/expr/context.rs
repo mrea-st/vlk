@@ -26,6 +26,7 @@ pub(crate) struct Ctx<'a> {
     pub(in crate::render) jump_provider: String,
     /// Tells whether a condition holds whose flags no instruction read here sets.
     pub(in crate::render) condition_provider: String,
+    pub(in crate::render) goroutine: Option<super::super::goroutine::Goroutine>,
     pub(in crate::render) isa: Isa,
     /// The values the function returns in one structure, when more than one.
     pub(in crate::render) results: Vec<vlk_ir::ir::ResultRegister>,

@@ -12,7 +12,7 @@ use vlk_types::types::{
 
 use super::dead_code::drop_unreached;
 use super::exceptions::{exception_starts, receive_exceptions, split_at_unwinding_calls};
-use super::go_entry::{drop_stack_growth_check, initialize_go_registers};
+use super::go_entry::{drop_goroutine_reloads, drop_stack_growth_check, initialize_zero_register};
 use super::mips_calls::keep_registers_read_after_calls;
 use super::x87_result::{self, X87Result};
 use super::{
@@ -242,7 +242,8 @@ pub(super) fn tables_of<E>(
         starts.extend(found);
         blocks = lift(starts)?;
     };
-    jump_table::apply(&mut blocks, &tables);
+    let held = jump_table::apply(&mut blocks, &tables);
+    results::forget_jump_targets(program.image().isa, &mut blocks, &held);
     Ok((blocks, tables))
 }
 
@@ -706,7 +707,8 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     let go = image.go_code(function.addr);
     if go {
         drop_stack_growth_check(&mut blocks, image);
-        initialize_go_registers(&mut blocks, image.isa);
+        drop_goroutine_reloads(&mut blocks, image.isa);
+        initialize_zero_register(&mut blocks, image.isa);
     }
     receive_exceptions(
         &mut blocks,
@@ -797,12 +799,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     );
     super::import_arguments::hand_on(program, unseen, &mut blocks);
     let mut signature = recover_signature(program, function, &blocks, &landing_pads);
-    // Go's runtime metadata types its arguments.
-    if !go {
-        signature::hand_on_pointers(&blocks, image.isa, &mut signature.params, &|target| {
-            summary::parameter_kinds(program, target).pointers
-        });
-    }
+    signature::hand_on_pointers(&blocks, image.isa, &mut signature.params, &|target| {
+        summary::parameter_kinds(program, target).pointers
+    });
     signature::hand_on_strings(&blocks, image.isa, &mut signature.params, &|target| {
         summary::parameter_kinds(program, target).strings
     });

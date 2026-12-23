@@ -5,25 +5,40 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 
-/// States what Go code on x86-64 keeps in two registers: xmm15 is set to zero at the start,
-/// where every caller has it so, and a load of the goroutine from thread-local storage into
-/// r14, which holds it already, is dropped.
-pub(super) fn initialize_go_registers(blocks: &mut [Block], isa: Isa) {
-    if isa != Isa::X86_64 {
-        return;
-    }
+/// Whether Go code on x86-64 loads the running goroutine from thread-local storage into
+/// r14, where it was as the function began.
+pub(super) fn reloads_goroutine(dest: &RegRef, value: &Expr) -> bool {
     let goroutine = |addr: &Expr| {
         matches!(addr, Expr::Bin { op: BinOp::Add, lhs, rhs, .. }
             if matches!(lhs.as_ref(), Expr::Reg { index: FS_BASE, .. })
                 && matches!(rhs.as_ref(), Expr::Const(0xffff_ffff_ffff_fff8, _)))
     };
+    matches!(
+        dest,
+        RegRef {
+            index: 14,
+            width: 64
+        }
+    ) && matches!(value, Expr::Load { addr, width: 8, .. } if goroutine(addr))
+}
+
+/// Drops the loads of [`reloads_goroutine`]: what a call left in r14 is read again after it.
+pub(super) fn drop_goroutine_reloads(blocks: &mut [Block], isa: Isa) {
+    if isa != Isa::X86_64 {
+        return;
+    }
     for block in blocks.iter_mut() {
         block.stmts.retain(|stmt| {
-            !matches!(&stmt.kind, StmtKind::Assign {
-                dest: RegRef { index: 14, width: 64 },
-                value: Expr::Load { addr, width: 8, .. },
-            } if goroutine(addr))
+            !matches!(&stmt.kind, StmtKind::Assign { dest, value }
+                if reloads_goroutine(dest, value))
         });
+    }
+}
+
+/// Sets xmm15 to zero at the start of Go code on x86-64, where every caller has it so.
+pub(super) fn initialize_zero_register(blocks: &mut [Block], isa: Isa) {
+    if isa != Isa::X86_64 {
+        return;
     }
     let Some(first) = blocks.first_mut() else {
         return;

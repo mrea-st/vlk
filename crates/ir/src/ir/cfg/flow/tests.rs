@@ -120,6 +120,19 @@ fn a_switch_with_unknown_cases_may_enter_any_block_after_it() {
 }
 
 #[test]
+fn a_jump_to_no_block_may_enter_any_beside_a_switch_with_unknown_cases() {
+    let blocks = blocks(vec![
+        vec![goto(&[8, 0x1000], false)],
+        vec![goto(&[16], true)],
+        vec![goto(&[], false)],
+    ]);
+    let cfg = Cfg::open(&blocks, &[]);
+    assert!(cfg.anywhere.is_some());
+    let entry = forward(&mut Constants, &blocks, &cfg, [(0, FxHashMap::default())]);
+    assert!(entry.iter().all(Option::is_some));
+}
+
+#[test]
 fn backward_reaches_the_least_fixed_point_around_a_loop() {
     // 0 -> 1, 1 -> 1, 1 -> 2: block 2 reads bit 0, block 1 writes bit 1 and reads bit 2.
     let blocks = blocks(vec![

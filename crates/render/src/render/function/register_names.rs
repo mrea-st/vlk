@@ -216,9 +216,7 @@ pub(super) fn machine_names(
         .map(|index| {
             let name = if let Some(name) = symbols.variable_names.get(&(ir.addr, index)) {
                 vacant_name(name, reserved)
-            } else if (index == 14 && ir.convention == vlk_types::types::Convention::GoAmd64)
-                || (index == 28 && ir.convention == vlk_types::types::Convention::GoArm64)
-            {
+            } else if ir.convention.goroutine() == Some(index) {
                 vacant_name("g", reserved)
             } else if let Some(role) = roles.register(index) {
                 vacant_name(role, reserved)

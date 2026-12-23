@@ -616,7 +616,8 @@ fn copies_of_one_call_share_the_results_that_are_read() {
                 Stmt::ret(Expr::number(0)),
             ],
         );
-        let outputs = super::Outputs::new(&ir, &[], &mut crate::render::names::Names::default());
+        let outputs =
+            super::Outputs::new(&ir, &[], None, &mut crate::render::names::Names::default());
         let first = &ir.blocks[0].stmts[0];
         let second = &ir.blocks[0].stmts[2];
         assert!(outputs.used(first, &first.call_outputs()[0]));

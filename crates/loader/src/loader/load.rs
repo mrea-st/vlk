@@ -208,10 +208,9 @@ pub fn load_input(
             read_only: false,
         });
     }
-    // Each place is the symbol's alone, as far as the next.
     for (place, name) in &externals.named {
         data_symbols.entry(*place).or_insert_with(|| name.clone());
-        data_sizes.entry(*place).or_insert(externals.size);
+        data_sizes.entry(*place).or_insert(externals.extent());
     }
 
     let arm = isa_of(file.architecture()) == Isa::Arm32;
@@ -701,6 +700,14 @@ fn branch_relocations(
     let outside_base = relocate::end_of_sections(file, bases, 0x1000);
     let mut outside: Vec<(String, u64)> = Vec::new();
     let mut places: FxHashMap<String, u64> = FxHashMap::default();
+    let mut place_of = |name: String| {
+        let base = outside_base?;
+        Some(*places.entry(name).or_insert_with_key(|name| {
+            let place = base.saturating_add(outside.len() as u64 * 16);
+            outside.push((name.clone(), place));
+            place
+        }))
+    };
     for section in file.sections() {
         // Data sections such as `.eh_frame` also hold PC-relative relocations;
         // since every section of an object starts at zero, their offsets would
@@ -710,62 +717,54 @@ fn branch_relocations(
         }
         let base = relocate::section_base(bases, &section);
         for (offset, relocation) in section.relocations() {
-            fields.insert(base.wrapping_add(offset));
-            if let object::RelocationTarget::Symbol(index) = relocation.target()
-                && let Ok(symbol) = file.symbol_by_index(index)
-                && let Some(name) = symbol_name(&symbol)
-                && let Some(address) = base.checked_add(offset)
-            {
-                relocation_symbols.entry(address).or_insert(name);
-            }
-            let typed_branch = has_branch_type(isa, file, &relocation);
-            if matches!(isa, Isa::RiscV32 | Isa::RiscV64) && !typed_branch {
-                continue;
-            }
-            if !typed_branch
-                && !matches!(
-                    relocation.kind(),
-                    object::RelocationKind::Relative | object::RelocationKind::PltRelative
-                )
-            {
-                continue;
-            }
+            let field = base.wrapping_add(offset);
+            fields.insert(field);
             let object::RelocationTarget::Symbol(index) = relocation.target() else {
                 continue;
             };
             let Ok(symbol) = file.symbol_by_index(index) else {
                 continue;
             };
+            if let Some(name) = symbol_name(&symbol) {
+                relocation_symbols.entry(field).or_insert(name);
+            }
+            let typed_branch = has_branch_type(isa, file, &relocation);
+            if matches!(isa, Isa::RiscV32 | Isa::RiscV64) && !typed_branch {
+                continue;
+            }
+            if !typed_branch && !relocate::from_place(&relocation) {
+                continue;
+            }
             // Whether the relocation is of a call or a jump: on x86 the
-            // opcode before the field says so below.
-            let branch = typed_branch || x86;
-            if relocate::placed_at_load(&symbol) && !branch {
+            // opcode before the field says so.
+            let imported = relocate::placed_at_load(&symbol);
+            if imported && !typed_branch && !x86 {
                 continue;
             }
             let address = if x86 {
-                let Some(address) = x86_branch_address(&section, base, offset, bytes) else {
-                    continue;
-                };
-                address
+                match relocate::x86_branch_address(&section, base, offset, bytes) {
+                    Some(address) => address,
+                    None => continue,
+                }
             } else {
-                base.wrapping_add(offset)
+                field
             };
-            let target = if relocate::placed_at_load(&symbol) {
-                let (Some(base), Some(name)) = (outside_base, symbol_name(&symbol)) else {
-                    continue;
-                };
-                *places.entry(name).or_insert_with_key(|name| {
-                    let place = base.saturating_add(outside.len() as u64 * 16);
-                    outside.push((name.clone(), place));
-                    place
-                })
-            } else {
-                physical(
-                    relocate::symbol_address(file, &symbol, bases),
+            let place = section
+                .file_range()
+                .and_then(|(start, _)| usize::try_from(start.checked_add(offset)?).ok());
+            let added =
+                place.and_then(|place| relocate::branch_addend(file, &relocation, bytes, place));
+            let target = match added {
+                Some(0) if imported => symbol_name(&symbol).and_then(&mut place_of),
+                Some(added) if !imported => Some(physical(
+                    relocate::symbol_address(file, &symbol, bases).wrapping_add_signed(added),
                     isa == Isa::Arm32,
-                )
+                )),
+                _ => None,
             };
-            relocations.insert(address, target);
+            if let Some(target) = target {
+                relocations.insert(address, target);
+            }
         }
     }
     if let (Some(base), false) = (outside_base, outside.is_empty()) {
@@ -860,8 +859,8 @@ fn branch_or_table(
         return true;
     }
     if matches!(isa, Isa::I386 | Isa::X86_64) {
-        return relocation.kind() == object::RelocationKind::Relative
-            && x86_branch_address(section, 0, offset, bytes).is_some();
+        return relocate::from_place(relocation)
+            && relocate::x86_branch_address(section, 0, offset, bytes).is_some();
     }
     let object::RelocationFlags::Elf { r_type } = relocation.flags() else {
         return false;
@@ -902,6 +901,12 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
                 | object::elf::R_ARM_THM_PC22
                 | object::elf::R_ARM_THM_JUMP24
                 | object::elf::R_ARM_PC24
+                | object::elf::R_ARM_PLT32
+                | object::elf::R_ARM_XPC25
+                | object::elf::R_ARM_THM_XPC22
+                | object::elf::R_ARM_THM_JUMP19
+                | object::elf::R_ARM_THM_PC11
+                | object::elf::R_ARM_THM_PC9
         ),
         Isa::AArch64 => matches!(
             r_type,
@@ -935,31 +940,6 @@ fn has_branch_type(isa: Isa, file: &ObjFile, relocation: &object::Relocation) ->
         ),
         _ => false,
     }
-}
-
-/// The address of the x86 call or jump whose 32-bit field the relocation at
-/// `offset` in `section` fills, or `None` when another instruction holds the
-/// field. The relocation points one byte after the opcode.
-fn x86_branch_address(
-    section: &object::Section,
-    base: u64,
-    offset: u64,
-    bytes: &[u8],
-) -> Option<u64> {
-    let (section_file_offset, _) = section.file_range()?;
-    let field_offset = usize::try_from(section_file_offset).ok().and_then(|base| {
-        usize::try_from(offset)
-            .ok()
-            .and_then(|offset| base.checked_add(offset))
-    })?;
-    let opcode_offset = field_offset.checked_sub(1)?;
-    // A conditional jump has two bytes of opcode.
-    let before = match bytes.get(..=opcode_offset)? {
-        [.., 0xe8 | 0xe9] => 1,
-        [.., 0x0f, 0x80..=0x8f] => 2,
-        _ => return None,
-    };
-    Some(base.wrapping_add(offset.checked_sub(before)?))
 }
 
 /// The named data, and the size of each the symbol table gives one.

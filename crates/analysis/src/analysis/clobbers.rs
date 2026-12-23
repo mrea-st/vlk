@@ -881,6 +881,12 @@ pub(crate) fn clobbers_knowing(
                     outputs,
                     ..
                 } => state.run_machine(instruction, inputs, outputs, clobbered),
+                StmtKind::Assign { dest, value, .. }
+                    if convention == Convention::GoAmd64
+                        && super::go_entry::reloads_goroutine(dest, value) =>
+                {
+                    state.set(dest.index, State::entry_value(sp, usize::from(dest.index)));
+                }
                 StmtKind::Assign { dest, value, .. } => state.assign(*dest, value),
                 // Touching a page of the stack stores what it already holds.
                 StmtKind::Store {

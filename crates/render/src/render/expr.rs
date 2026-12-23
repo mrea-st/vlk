@@ -1153,7 +1153,7 @@ fn register(index: u16, width: u8, ctx: &Ctx<'_>) -> Printed {
     let text = ctx.register(index, width);
     let read = u32::from(width);
     if let Some(precision) = ctx.known(index).float {
-        let bits = float_bits(text, precision);
+        let bits = float_bits(Printed::float(text, precision, 13), precision);
         return if read < u32::from(precision.bits()) {
             bits.cast(read, false, ALL)
         } else {

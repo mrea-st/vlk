@@ -378,18 +378,33 @@ fn low_bits(expr: Expr, bits: u32) -> Expr {
     }
 }
 
-pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
+/// Puts a switch in the place of each jump, and gives the blocks that held one to the
+/// address in a register, with that register.
+pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) -> Vec<(usize, u16)> {
+    let mut held = Vec::new();
     for entry in recovered {
-        let Some(block) = blocks
-            .iter_mut()
-            .find(|block| block.start == entry.block_start)
+        let Some(position) = blocks
+            .iter()
+            .position(|block| block.start == entry.block_start)
         else {
             continue;
         };
+        let block = &mut blocks[position];
         if !ends_in_jump(block) {
             continue;
         }
-        let at = block.stmts.pop().and_then(|stmt| stmt.at);
+        let jump = block.stmts.pop();
+        if let Some(Stmt {
+            kind:
+                StmtKind::BrIndirect {
+                    target: Expr::Reg { index, .. },
+                },
+            ..
+        }) = &jump
+        {
+            held.push((position, *index));
+        }
+        let at = jump.and_then(|stmt| stmt.at);
         let index = match entry.read_at {
             None => entry.index.clone(),
             Some(position) => {
@@ -417,6 +432,7 @@ pub fn apply(blocks: &mut [Block], recovered: &[Recovered]) {
             },
         });
     }
+    held
 }
 
 /// Removes table bytes decoded as instructions when no control-flow path

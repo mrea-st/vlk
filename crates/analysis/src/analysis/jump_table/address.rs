@@ -183,12 +183,14 @@ impl Jump<'_> {
     }
 
     /// The ways to read `address` as a constant and a scaled index, from the index as it
-    /// is added to those it is computed from.
+    /// is added to those it is computed from. What is constant wherever it is computed is
+    /// never a part of the index.
     pub fn indexed(&self, address: &Expr) -> Vec<Indexed> {
         let mut sum = Sum::default();
         self.add(address, 1, &mut sum);
         let mut found = Vec::new();
         loop {
+            while self.settle(&mut sum) {}
             found.extend(self.scaled(&sum));
             if !self.expand(&mut sum) {
                 return found;
@@ -298,9 +300,10 @@ impl Jump<'_> {
         }
         match expr {
             Expr::Const(value, _) => {
-                sum.constant = self.wrap(sum.constant.wrapping_add(value.wrapping_mul(factor)));
-                if factor == 1 {
-                    sum.unscaled = self.wrap(sum.unscaled.wrapping_add(*value));
+                let added = value.wrapping_mul(factor);
+                sum.constant = self.wrap(sum.constant.wrapping_add(added));
+                if factor == 1 || factor == self.wrap(u64::MAX) {
+                    sum.unscaled = self.wrap(sum.unscaled.wrapping_add(added));
                 }
             }
             Expr::SignExtend { value, width }
@@ -316,9 +319,32 @@ impl Jump<'_> {
         sum.terms.retain(|(_, factor)| *factor != 0);
     }
 
-    /// Puts what the value assigned last is assigned in its place, or a spilled address in
-    /// place of the load of it where the sum names no address yet; false when neither is
-    /// there.
+    /// Puts a constant in place of a term that is one, or a spilled address in place of the
+    /// load of it where the sum names no address yet; false when neither is there.
+    fn settle(&self, sum: &mut Sum) -> bool {
+        let constant = |term: &Expr| self.fact(term, false).singleton();
+        let spilled = |(term, factor): &(Expr, u64)| {
+            let (value, _) = part(term).filter(|_| *factor == 1)?;
+            self.spilled(value)
+        };
+        let mut terms = sum.terms.iter().enumerate();
+        let found = terms
+            .find_map(|(at, (term, _))| Some((at, constant(term)?)))
+            .or_else(|| {
+                let mut terms = sum.terms.iter().enumerate();
+                let unnamed = self.image.section_at(sum.constant).is_none();
+                terms.find_map(|(at, term)| Some((at, spilled(term).filter(|_| unnamed)?)))
+            });
+        let Some((at, constant)) = found else {
+            return false;
+        };
+        let (_, factor) = sum.terms.remove(at);
+        self.add(&Expr::address(constant), factor, sum);
+        true
+    }
+
+    /// Puts what the value assigned last is assigned in its place; false when no value of
+    /// the sum is assigned one.
     fn expand(&self, sum: &mut Sum) -> bool {
         let last = sum
             .terms
@@ -330,33 +356,17 @@ impl Jump<'_> {
                 Some((value, at, assigned, width.min(written)))
             })
             .max_by_key(|(value, at, ..)| (*value, *at));
-        if let Some((_, at, assigned, width)) = last {
-            let (mut term, factor) = sum.terms.remove(at);
-            let inner = match &mut term {
-                Expr::Bin { lhs, .. } => lhs.as_mut(),
-                Expr::SignExtend { value, .. } => value.as_mut(),
-                whole => whole,
-            };
-            *inner = super::low_bits(assigned, u32::from(width));
-            self.add(&term, factor, sum);
-            return true;
-        }
-        if self.image.section_at(sum.constant).is_some() {
-            return false;
-        }
-        let spilled = sum
-            .terms
-            .iter()
-            .enumerate()
-            .find_map(|(at, (term, factor))| {
-                let (value, _) = part(term).filter(|_| *factor == 1)?;
-                Some((at, self.spilled(value)?))
-            });
-        let Some((at, constant)) = spilled else {
+        let Some((_, at, assigned, width)) = last else {
             return false;
         };
-        sum.terms.remove(at);
-        self.add(&Expr::address(constant), 1, sum);
+        let (mut term, factor) = sum.terms.remove(at);
+        let inner = match &mut term {
+            Expr::Bin { lhs, .. } => lhs.as_mut(),
+            Expr::SignExtend { value, .. } => value.as_mut(),
+            whole => whole,
+        };
+        *inner = super::low_bits(assigned, u32::from(width));
+        self.add(&term, factor, sum);
         true
     }
 

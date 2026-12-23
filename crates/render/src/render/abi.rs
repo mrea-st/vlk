@@ -59,6 +59,12 @@ enum ResultAddress {
 
 pub use vlk_analysis::passes::abi_plan::prints_declaration;
 
+/// The bits of the float `access` names.
+fn bits_of(access: String, precision: vlk_types::types::Precision) -> String {
+    let value = super::int::Printed::float(access, precision, 13);
+    expr::float_bits(value, precision).text
+}
+
 fn physical(ir: &FunctionIr, register: u16) -> Param {
     ir.params
         .iter()
@@ -348,7 +354,7 @@ impl Plan {
                 declarations.push(format!(
                     "uint64_t {} = {};",
                     capture.name,
-                    expr::float_bits(format!("{}{path}", capture.object), *precision).text
+                    bits_of(format!("{}{path}", capture.object), *precision)
                 ));
                 continue;
             }
@@ -398,7 +404,7 @@ impl Plan {
                     .map(|member| {
                         let access = format!("{}.{}", capture.object, member.name);
                         let value = match member.ty.precision() {
-                            Some(precision) => expr::float_bits(access, precision).text,
+                            Some(precision) => bits_of(access, precision),
                             None if member.width != word_bytes
                                 && member.ty.integer().is_some_and(|(_, signed)| signed) =>
                             {

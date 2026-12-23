@@ -148,7 +148,7 @@ fn value(call: &Stmt, text: &str, ctx: &Ctx<'_>) -> Printed {
         return member(&text, &results, 0);
     }
     if let Some(precision) = super::returned_bits(call, ctx) {
-        return integer(text, u32::from(precision.bits()), false, ALL);
+        return crate::render::expr::float_bits(Printed::float(text, precision, 13), precision);
     }
     let ty = return_type(call, ctx);
     let word = u32::from(vlk_arch::arch::pointer_bits(ctx.isa));
@@ -449,14 +449,26 @@ pub(in crate::render) fn returned(call: &Stmt, value: &Expr, ctx: &Ctx<'_>) -> O
 }
 
 pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> Body {
-    let used: Vec<_> = call
+    let (switched, used): (Vec<_>, Vec<_>) = call
         .call_outputs()
         .iter()
         .enumerate()
         .filter(|(_, output)| {
             ctx.call_outputs.used(call, output) && !identity_output(call, output, ctx)
         })
-        .collect();
+        .partition(|(_, output)| {
+            let goroutine = ctx.goroutine.as_ref();
+            goroutine.is_some_and(|goroutine| goroutine.is(output.dest.index))
+        });
+    let mut lines = results(call, &used, ctx);
+    if let Some(goroutine) = ctx.goroutine.as_ref().filter(|_| !switched.is_empty()) {
+        lines.line(0, goroutine.read_again(ctx), None);
+    }
+    lines
+}
+
+/// The call with the lines that take what it returns into the destinations of `used`.
+fn results(call: &Stmt, used: &[(usize, &CallOutput)], ctx: &Ctx<'_>) -> Body {
     let void = return_type(call, ctx) == Some(&vlk_types::types::CType::Void);
     let undefined =
         crate::render::render_value(&Expr::apply(vlk_ir::ir::Operation::Undefined, vec![]), ctx);
@@ -473,16 +485,16 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> Body {
     if used.is_empty() {
         return Body::of(format!("{text};"));
     }
-    if let Some(lines) = extended(call, &text, &used, ctx) {
+    if let Some(lines) = extended(call, &text, used, ctx) {
         return lines;
     }
     let scalar = scalar_output(call, ctx);
     let preserved = call.preserved_output_sources();
-    if let Some(lines) = members(call, &text, &used, &preserved, ctx) {
+    if let Some(lines) = members(call, &text, used, &preserved, ctx) {
         return lines;
     }
     let scalar_value = value(call, &text, ctx);
-    if let [(index, output)] = used.as_slice()
+    if let [(index, output)] = used
         && scalar == Some(*output)
         && !preserved.iter().any(|(preserved, _)| preserved == index)
     {
@@ -512,7 +524,7 @@ pub(in crate::render) fn render(call: &Stmt, ctx: &Ctx<'_>) -> Body {
             Some(output) => Body::of(assignment(output, scalar_value, ctx)),
             None => Body::of(format!("{text};")),
         };
-        for (index, output) in &used {
+        for (index, output) in used {
             if primary == Some(*output) {
                 continue;
             }

@@ -215,6 +215,144 @@ fn described(file: &ObjFile, relocation: &object::Relocation) -> String {
     }
 }
 
+/// Whether `relocation` is of a distance from the field it patches.
+pub(super) fn from_place(relocation: &object::Relocation) -> bool {
+    matches!(
+        relocation.kind(),
+        RelocationKind::Relative | RelocationKind::PltRelative
+    )
+}
+
+/// How far from its symbol the branch goes that the relocation at `place` in `bytes`
+/// is of: none for a type that is not of a branch.
+pub(super) fn branch_addend(
+    file: &ObjFile,
+    relocation: &object::Relocation,
+    bytes: &[u8],
+    place: usize,
+) -> Option<i64> {
+    use object::elf;
+    let architecture = file.architecture();
+    let given = relocation.addend();
+    let r_type = elf_type(architecture, relocation, || None);
+    match architecture {
+        // The addend counts from the field, and the branch from the end of the field.
+        object::Architecture::I386 | object::Architecture::X86_64 => {
+            let held = if relocation.has_implicit_addend() {
+                i64::from(read_u32(bytes, place)? as i32)
+            } else {
+                0
+            };
+            Some(given.wrapping_add(held).wrapping_add(4))
+        }
+        object::Architecture::Aarch64 => match (relocation.flags(), r_type) {
+            (RelocationFlags::Coff { .. }, Some(r_type)) => {
+                Some(instruction_addend(read_u32(bytes, place)?, r_type))
+            }
+            _ => Some(given),
+        },
+        object::Architecture::Arm => {
+            let field: [u8; 4] = bytes.get(place..place.checked_add(4)?)?.try_into().ok()?;
+            let (held, ahead) = arm_branch(field, !file.is_little_endian(), r_type?)?;
+            // The addend of an ELF branch makes up for what the program counter is ahead.
+            let ahead = if file.format() == object::BinaryFormat::Coff {
+                0
+            } else {
+                ahead
+            };
+            let held = if relocation.has_implicit_addend() {
+                held
+            } else {
+                given
+            };
+            Some(held.wrapping_add(ahead))
+        }
+        // The addend tells which table the code uses.
+        object::Architecture::PowerPc if r_type == Some(elf::R_PPC_PLTREL24) => Some(0),
+        _ => Some(given),
+    }
+}
+
+/// The distance the ARM or Thumb branch `field` holds, and how far ahead of the instruction
+/// it counts from.
+fn arm_branch(
+    field: [u8; 4],
+    big: bool,
+    r_type: object::elf::RelocationType,
+) -> Option<(i64, i64)> {
+    use object::elf;
+    let signed = |value: u32, width: u32| i64::from((value << (32 - width)) as i32 >> (32 - width));
+    let halfword = |at: usize| {
+        let half = [field[at], field[at + 1]];
+        u32::from(if big {
+            u16::from_be_bytes(half)
+        } else {
+            u16::from_le_bytes(half)
+        })
+    };
+    let (first, second) = (halfword(0), halfword(2));
+    let bit = |word: u32, at: u32| word >> at & 1;
+    let distance = match r_type {
+        elf::R_ARM_PC24
+        | elf::R_ARM_PLT32
+        | elf::R_ARM_CALL
+        | elf::R_ARM_JUMP24
+        | elf::R_ARM_XPC25 => {
+            let word = if big {
+                u32::from_be_bytes(field)
+            } else {
+                u32::from_le_bytes(field)
+            };
+            // Bit 24 of a BLX is the halfword.
+            let halfword = if word >> 28 == 0xf {
+                bit(word, 24) << 1
+            } else {
+                0
+            };
+            return Some((signed(word << 2 | halfword, 26), 8));
+        }
+        elf::R_ARM_THM_PC22 | elf::R_ARM_THM_JUMP24 | elf::R_ARM_THM_XPC22 => {
+            let sign = bit(first, 10);
+            let (high, low) = (bit(second, 13) ^ sign ^ 1, bit(second, 11) ^ sign ^ 1);
+            let value =
+                sign << 24 | high << 23 | low << 22 | (first & 0x3ff) << 12 | (second & 0x7ff) << 1;
+            signed(value, 25)
+        }
+        elf::R_ARM_THM_JUMP19 => {
+            let value = bit(first, 10) << 20
+                | bit(second, 11) << 19
+                | bit(second, 13) << 18
+                | (first & 0x3f) << 12
+                | (second & 0x7ff) << 1;
+            signed(value, 21)
+        }
+        elf::R_ARM_THM_PC11 => signed((first & 0x7ff) << 1, 12),
+        elf::R_ARM_THM_PC9 => signed((first & 0xff) << 1, 9),
+        _ => return None,
+    };
+    Some((distance, 4))
+}
+
+/// The address of the x86 call or jump whose 32-bit field the relocation at
+/// `offset` in `section` fills, or `None` when another instruction holds the
+/// field. The relocation points one byte after the opcode.
+pub(super) fn x86_branch_address(
+    section: &object::Section<'_, '_>,
+    base: u64,
+    offset: u64,
+    bytes: &[u8],
+) -> Option<u64> {
+    let (start, _) = section.file_range()?;
+    let field = usize::try_from(start.checked_add(offset)?).ok()?;
+    // A conditional jump has two bytes of opcode.
+    let before = match bytes.get(..field)? {
+        [.., 0x0f, 0x80..=0x8f] => 2,
+        [.., 0xe8 | 0xe9] => 1,
+        _ => return None,
+    };
+    Some(base.wrapping_add(offset.checked_sub(before)?))
+}
+
 /// Base addresses for the sections of an ELF or COFF relocatable object,
 /// whose sections all start at zero: the allocated sections follow one another
 /// in file order, each at its alignment. A Mach-O object's sections keep the
@@ -310,7 +448,7 @@ pub(super) fn symbol_address<'data>(
 
 /// The symbols an object refers to and leaves to another module, other than
 /// by a branch, each placed past `start` as a linker places what another
-/// module defines; the places are `size` bytes apart.
+/// module defines; the places are `size` bytes apart, the last of which stay free.
 pub(super) struct Externals {
     pub places: FxHashMap<SymbolIndex, u64>,
     pub named: Vec<(u64, String)>,
@@ -319,6 +457,12 @@ pub(super) struct Externals {
 }
 
 impl Externals {
+    /// The bytes that belong to each place. A loop that counts from one adds to an address
+    /// before that of its array, which is not one of the data before it.
+    pub fn extent(&self) -> u64 {
+        self.size - self.size / 16
+    }
+
     /// Where the places end.
     pub fn end(&self) -> u64 {
         self.start
@@ -374,8 +518,8 @@ pub(super) fn externals(
     referred.dedup();
     // Within a window a 16-bit displacement reaches, the places share it.
     let size = match room {
-        Some(room) => (room / (referred.len() as u64).max(1)).min(0x100) & !0xf,
-        None => 0x100,
+        Some(room) => (room / (referred.len() as u64).max(1)).min(0x1000) & !0xf,
+        None => 0x1000,
     };
     let mut externals = Externals {
         places: FxHashMap::default(),
@@ -467,10 +611,7 @@ pub(super) fn apply(
     branch: impl Fn(&object::Section<'_, '_>, u64, &object::Relocation) -> bool,
     bytes: &mut Cow<'_, [u8]>,
 ) -> Applied {
-    let Applied {
-        mut addresses,
-        mut unresolved,
-    } = Applied::default();
+    let mut out = Applied::default();
     // Debug information is not loaded: it and the offsets into it start at
     // zero.
     let debug = |index: SectionIndex| {
@@ -510,7 +651,7 @@ pub(super) fn apply(
                     && section.kind() == SectionKind::Text
                     && !branch(&section, offset, &relocation)
                 {
-                    addresses.insert(pc, address);
+                    out.addresses.insert(pc, address);
                 }
             };
             let applied = 'applied: {
@@ -710,14 +851,11 @@ pub(super) fn apply(
                 && bases.contains_key(&section.index())
                 && !branch(&section, offset, &relocation)
             {
-                unresolved.insert(pc, described(file, &relocation));
+                out.unresolved.insert(pc, described(file, &relocation));
             }
         }
     }
-    Applied {
-        addresses,
-        unresolved,
-    }
+    out
 }
 
 pub(super) fn end_of_sections(
@@ -1629,27 +1767,31 @@ fn patch_arm(
     let Some(word) = read_u32(bytes, place) else {
         return Some(symbol);
     };
-    // A Thumb instruction is two halfwords, the first in the low half here.
-    let (imm16, clear) = if thumb {
-        let (first, second) = (word & 0xffff, word >> 16);
-        (
-            (first & 0xf) << 12 | (first >> 10 & 1) << 11 | (second >> 12 & 7) << 8 | second & 0xff,
-            0x70ff_040f_u32,
-        )
-    } else {
-        ((word >> 16 & 0xf) << 12 | word & 0xfff, 0xf_0fff)
-    };
-    let value = symbol.wrapping_add_signed(i64::from(imm16 as u16 as i16));
-    let field = (if high { value >> 16 } else { value }) as u32 & 0xffff;
-    let encoded = if thumb {
-        (field >> 12 & 0xf)
-            | (field >> 11 & 1) << 10
-            | ((field >> 8 & 7) << 12 | field & 0xff) << 16
-    } else {
-        (field >> 12 & 0xf) << 16 | field & 0xfff
-    };
-    write_u32(bytes, place, word & !clear | encoded);
+    let value = symbol.wrapping_add_signed(i64::from(half_of(word, thumb) as u16 as i16));
+    let half = if high { value >> 16 } else { value } as u32 & 0xffff;
+    write_u32(bytes, place, with_half(word, thumb, half));
     Some(value)
+}
+
+/// The 16-bit immediate of a MOVW or MOVT. A Thumb instruction is two halfwords, the first
+/// in the low half of `word`.
+fn half_of(word: u32, thumb: bool) -> u32 {
+    if thumb {
+        let (first, second) = (word & 0xffff, word >> 16);
+        (first & 0xf) << 12 | (first >> 10 & 1) << 11 | (second >> 12 & 7) << 8 | second & 0xff
+    } else {
+        (word >> 16 & 0xf) << 12 | word & 0xfff
+    }
+}
+
+fn with_half(word: u32, thumb: bool, half: u32) -> u32 {
+    if thumb {
+        let first = half >> 12 & 0xf | (half >> 11 & 1) << 10;
+        let second = (half >> 8 & 7) << 12 | half & 0xff;
+        word & !0x70ff_040f | first | second << 16
+    } else {
+        word & !0xf_0fff | (half >> 12 & 0xf) << 16 | half & 0xfff
+    }
 }
 
 fn turned(value: u32, big: bool) -> u32 {

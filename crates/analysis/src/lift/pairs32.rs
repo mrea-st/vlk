@@ -87,8 +87,8 @@ pub(crate) fn wide_float_function(image: &Image, address: u64) -> Option<Functio
     let library = || {
         // The C library names a function on quads so where `long double` may be another
         // format.
-        let quad = name.strip_prefix("__")?.strip_suffix("ieee128");
-        match quad {
+        let quad = name.strip_prefix("__");
+        match quad.and_then(|name| name.strip_suffix("ieee128")) {
             Some(name) => long_double_library(&format!("{name}l"), LongDouble::Quad),
             None => long_double_library(name, image.long_double?),
         }

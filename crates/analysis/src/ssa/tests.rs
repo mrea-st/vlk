@@ -1885,3 +1885,26 @@ fn an_operation_on_32_bits_reads_the_low_half_of_a_register() {
     }
     assert_eq!(super::read_for(&x0(), 33, u64::MAX), None);
 }
+
+#[test]
+fn an_operation_on_half_the_lanes_reads_that_half_of_a_register() {
+    let widen = |high| Operation::Widen {
+        bits: 16,
+        signed: true,
+        high,
+    };
+    for (op, read) in [
+        (Operation::InterleaveLow(32), 0xffff_ffff),
+        (Operation::InterleaveHigh(8), 0xffff_ffff_0000_0000),
+        (widen(false), 0xffff_ffff),
+        (widen(true), 0xffff_ffff_0000_0000),
+    ] {
+        let args = if matches!(op, Operation::Widen { .. }) {
+            vec![Expr::reg(32, 64)]
+        } else {
+            vec![Expr::reg(33, 64), Expr::reg(32, 64)]
+        };
+        let value = Expr::apply(op, args);
+        assert_eq!(super::read_for(&value, 32, u64::MAX), Some(read), "{op:?}");
+    }
+}

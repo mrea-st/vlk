@@ -1383,6 +1383,28 @@ fn a_defined_call_output_keeps_an_integer_return_nonvoid() {
     assert_eq!(ir.ret_type, CType::U64);
 }
 
+/// C widens such an index with its sign before it is scaled, so the scale shifts no
+/// negative number.
+#[test]
+fn an_index_into_memory_of_a_32_bit_target_is_signed_unless_compared_without_a_sign() {
+    use vlk_ir::ir::Cond;
+    let scaled = Expr::bin(BinOp::Shl, Expr::reg(7, 32), Expr::number(2));
+    let element = Expr::load(Expr::bin(BinOp::Add, Expr::reg(8, 32), scaled.clone()), 4);
+    let evidence = |isa, more: Vec<Stmt>| {
+        let mut stmts = more;
+        stmts.push(Stmt::ret(element.clone()));
+        let ir = FunctionIr::single_block(isa, stmts);
+        let evidence = super::SignEvidence::of_variables(&ir);
+        (evidence.signed.contains(&7), evidence.mostly_signed(7))
+    };
+    assert_eq!(evidence(Isa::Arm32, vec![]), (true, true));
+    assert_eq!(evidence(Isa::X86_64, vec![]), (false, false));
+    let below = Stmt::brif(Cond::Cc, Expr::reg(7, 32), Expr::reg(9, 32), 0);
+    assert_eq!(evidence(Isa::Arm32, vec![below]), (true, false));
+    let shifted = Stmt::assign(vlk_ir::ir::RegRef::new(10, 32), scaled);
+    assert_eq!(evidence(Isa::Arm32, vec![shifted]), (true, false));
+}
+
 #[test]
 fn a_register_reads_as_signed_unless_more_unsigned_operations_read_it() {
     use vlk_ir::ir::Cond;

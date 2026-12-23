@@ -127,9 +127,9 @@ pub struct Application {
     /// The stack pointer, when the function hands out an address of its frame, but none that a
     /// callee gets.
     pub unseen_frame: Option<u16>,
-    /// Whether a function that hands out an address of its frame makes a call before it
-    /// does, which leaves the frame as a private one.
-    pub calls_first: bool,
+    /// Whether a function that hands out an address of its frame makes a call or orders its
+    /// memory accesses before it does, which leaves the frame as a private one.
+    pub private_first: bool,
     /// What each side's registers and memory hold of the frame on entry to each
     /// block, where [`frame::frame_addresses`] follows them.
     pub frame_addresses: [Option<Vec<frame::FrameAddresses>>; 2],
@@ -235,7 +235,7 @@ impl Application {
             stack_entries,
             private_frame,
             unseen_frame,
-            calls_first,
+            private_first,
             frame_addresses,
             frames,
             convention,
@@ -272,7 +272,7 @@ impl Application {
              frame_disputed {frame_disputed:?}\nlanding_pads {landing_pads:?}\nnarrow_stack {narrow_stack:?}\n\
              big_endian {big_endian:?}\n\
              stack_entries {stack_entries:?}\nprivate_frame {private_frame:?}\nunseen_frame {unseen_frame:?}\n\
-             calls_first {calls_first:?}\n\
+             calls_first {private_first:?}\n\
              frame_addresses {frame_addresses:?}\n\
              frames {frames:?}\nconvention {convention:?}\n\
              entry_alignment {entry_alignment:?}\nreturned {returned:?}\n\
@@ -701,12 +701,12 @@ impl Model {
             Self::Coarse => Some(Application {
                 private_frame: None,
                 unseen_frame: None,
-                calls_first: false,
+                private_first: false,
                 ..application.clone()
             }),
             Self::Framed => (application.private_frame.is_some()
                 || application.unseen_frame.is_some()
-                || application.calls_first)
+                || application.private_first)
                 .then(|| application.clone()),
             Self::Separated => slots::separated(application),
         }

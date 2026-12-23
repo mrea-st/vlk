@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use vlk_arch::arch::RETURN;
 use vlk_base::target::Isa;
-use vlk_ir::ir::{Block, Call, Expr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_program::program::{Memo, Program, ResultUse, ResultsShown};
 
@@ -284,8 +284,7 @@ fn follow(
     let mut work = vec![(from.0, from.1, all)];
     while let Some((index, from, mut pending)) = work.pop() {
         for stmt in &blocks[index].stmts[from..] {
-            // A write barrier reads none of them and writes only where it leaves its
-            // buffer.
+            // A write barrier writes only where it leaves its buffer.
             let barrier = matches!(
                 &stmt.kind,
                 StmtKind::Call(Call { convention, .. }) if convention.go_write_barrier()
@@ -325,10 +324,8 @@ fn follow(
                 break;
             }
             let mut read = FxHashSet::default();
-            if !barrier {
-                for operand in stmt.operands() {
-                    value_reads(operand, &mut read);
-                }
+            for operand in stmt.operands() {
+                value_reads(operand, &mut read);
             }
             // Writing part of a register keeps bits nobody reads; so does a bit scan,
             // which leaves it as it was only where the code makes no use of it.
@@ -445,8 +442,11 @@ fn further_used(program: &Program, addr: u64) -> Uses {
         &mut |call| returned::integer_results_of(program, call, &mut active).0,
         &mut |call| returned::never_returns(program, call),
         None,
-    )
-    .saturating_sub(1);
+    );
+    // Without the first there is no second.
+    let Some(set) = set.checked_sub(1) else {
+        return none(0);
+    };
     // A caller that returns without reading it tells less: there the
     // function has to set the register itself, on every path.
     let passed_on = go || set >= results.len();
@@ -947,6 +947,43 @@ fn fate(
         }
     }
     worst
+}
+
+/// Leaves no value in a register that held where a jump through a table goes, for each of
+/// `held`, a block and its register, where nothing reads it after the jump but the returns
+/// it may still be in: no program returns the address of one of its cases.
+pub(super) fn forget_jump_targets(isa: Isa, blocks: &mut [Block], held: &[(usize, u16)]) {
+    if held.is_empty() {
+        return;
+    }
+    let successors = vlk_ir::ir::cfg::Cfg::normal(blocks).successors;
+    for &(block, register) in held {
+        let jump = blocks[block].stmts.len() - 1;
+        let result = Followed {
+            register,
+            instead: None,
+        };
+        // A call that counts the floats it passes there sets the count itself.
+        let mut handed = |call: &Stmt| match &call.kind {
+            StmtKind::Call(Call { convention, .. })
+                if crate::lift::counts_floats_in(*convention) == Some(register) =>
+            {
+                Fate::Unused
+            }
+            _ => Fate::Read,
+        };
+        if fate(blocks, &successors, (block, jump), result, &mut handed) == Fate::Read {
+            continue;
+        }
+        let forgotten = Stmt::assign(
+            vlk_ir::ir::RegRef {
+                index: register,
+                width: vlk_arch::arch::pointer_bits(isa),
+            },
+            Expr::apply(Operation::Undefined, Vec::new()),
+        );
+        blocks[block].stmts.insert(jump, forgotten);
+    }
 }
 
 /// Whether `register` is the first argument of a call, or where it counts the floats it

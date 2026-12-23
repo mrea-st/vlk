@@ -22,7 +22,7 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
             StmtKind::Assign { dest, value, .. } => {
                 write(dest.index, 0);
                 if variable(dest.index) {
-                    assigned.push((dest.index, value));
+                    assigned.push((dest.index, u32::from(dest.width), value));
                 }
             }
             StmtKind::Unsupported { .. } => for_each_write(stmt, |index| write(index, 64)),
@@ -39,11 +39,12 @@ pub fn value_bits(ir: &FunctionIr) -> FxHashMap<u16, u32> {
     let mut grown: FxHashMap<u16, u32> = FxHashMap::default();
     for _ in 0..=64 {
         let mut changed = false;
-        for (index, value) in &assigned {
+        for (index, width, value) in &assigned {
             let mut bits = if address(value, &ir.addresses) {
                 pointer
             } else {
-                value_width_in(value, &known).min(range_bits(value, &known))
+                let bits = value_width_in(value, &known).min(range_bits(value, &known));
+                bits.min(*width)
             };
             let entry = known.entry(*index).or_insert(0);
             if bits > *entry {

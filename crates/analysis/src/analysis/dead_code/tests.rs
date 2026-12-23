@@ -161,15 +161,26 @@ fn an_unused_read_goes_where_a_register_holds_the_scaled_index() {
     });
     let scaled = Expr::bin(BinOp::Shl, Expr::reg(4, 64), Expr::number(2));
     let moved = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(2));
-    for (held, kept) in [(scaled, 1), (moved, 2)] {
+    let whole = Expr::reg(5, 64);
+    let extended = Expr::SignExtend {
+        value: Box::new(whole.clone()),
+        width: 4,
+    };
+    for (held, width, index, kept) in [
+        (&scaled, 64, &whole, 1),
+        (&scaled, 32, &extended, 1),
+        (&moved, 64, &whole, 2),
+        (&moved, 32, &extended, 2),
+    ] {
+        let set = Stmt::assign(vlk_ir::ir::RegRef::new(5, width), held.clone());
         let address = Expr::bin(
             BinOp::Add,
-            Expr::reg(5, 64),
+            index.clone(),
             Expr::literal(0x2000, Origin::Unknown),
         );
         let mut ir = FunctionIr::single_block(Isa::Mips32, Vec::new());
         ir.blocks = vec![
-            block(0, vec![crate::testing::assign(5, held)]),
+            block(0, vec![set]),
             block(
                 4,
                 vec![

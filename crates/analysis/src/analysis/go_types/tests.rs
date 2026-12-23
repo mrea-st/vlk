@@ -59,6 +59,31 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
     }
 }
 
+#[test]
+fn a_method_on_a_pointer_takes_one() {
+    for (fixture, name) in [
+        ("go_probe", "runtime.(*consistentHeapStats).acquire"),
+        ("go_probe_arm64", "runtime.(*mheap).freeManual"),
+    ] {
+        let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .join("tests/fixtures")
+            .join(fixture);
+        let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+        let function = program
+            .image()
+            .functions
+            .values()
+            .find(|function| function.name.as_deref() == Some(name))
+            .unwrap();
+        let kinds = crate::analysis::summary::parameter_kinds(&program, function.addr);
+        assert_eq!(kinds.pointers & 1, 1, "{name}");
+        let ir = crate::analysis::analyze(&program, function, None)
+            .unwrap()
+            .ir;
+        assert!(ir.params[0].ty.is_pointer(), "{name}: {}", ir.params[0].ty);
+    }
+}
+
 /// The code has a return after the store to address zero that ends it.
 #[test]
 fn a_runtime_function_that_never_returns_has_no_return() {

@@ -2,7 +2,8 @@ use super::extended::extended_parameter;
 use super::memory::{copied_load, lvalue};
 use super::{Ctx, binary, integral, print, signed_constant, type_of};
 use crate::render::float_conversions::rounding_function;
-use crate::render::int::{ALL, Int, Printed, Range, ValueKind};
+use crate::render::int::{ALL, Form, Int, Printed, Range, ValueKind};
+use std::sync::Arc;
 use vlk_ir::ir::{BinOp, Expr, Operation, RoundedOperation, StringFunction};
 use vlk_types::types::{CType, Precision};
 
@@ -203,6 +204,11 @@ fn loaded(addr: &Expr, width: u8, precision: Precision, ctx: &Ctx<'_>) -> Printe
 }
 
 pub(in crate::render) fn bits_to_float(bits: Printed, precision: Precision) -> Printed {
+    if let Form::Bits(value) = &bits.form
+        && value.kind == ValueKind::Float(precision)
+    {
+        return value.as_ref().clone();
+    }
     let (float, integer) = (precision.name(), type_of(precision.bits() / 8, false));
     let bits = bits.address_integer().text;
     Printed::float(
@@ -524,7 +530,15 @@ fn wide_division(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed {
     };
     let divisor = match &args[2] {
         Expr::Const(value, _) if signed => signed_constant(*value, bits),
-        divisor => part(divisor, signed),
+        divisor => {
+            let printed = part(divisor, signed);
+            // An unsigned one as wide as the dividend would make the division unsigned.
+            if signed && !printed.ty.signed && printed.ty.bits >= (2 * bits).max(32) {
+                printed.cast(bits, signed, bits)
+            } else {
+                printed
+            }
+        }
     };
     // The IR holds a narrower result with zeros above it, where C extends a
     // signed one with its sign.
@@ -635,15 +649,22 @@ fn implicit_conversion(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Opti
     }
 }
 
-pub(in crate::render) fn float_bits(value: String, precision: Precision) -> Printed {
+pub(in crate::render) fn float_bits(value: Printed, precision: Precision) -> Printed {
     let (float, integer) = (precision.name(), type_of(precision.bits() / 8, false));
-    Printed::new(
-        format!("((union {{ {float} value; {integer} bits; }}){{ .value = {value} }}).bits"),
-        Int::promoted(u32::from(precision.bits()), false),
-        ALL,
-        13,
-    )
-    .ranging(Range::Unsigned(u32::from(precision.bits())))
+    let text = format!(
+        "((union {{ {float} value; {integer} bits; }}){{ .value = {} }}).bits",
+        value.text
+    );
+    Printed {
+        form: Form::Bits(Arc::new(value)),
+        range: Range::Unsigned(u32::from(precision.bits())),
+        ..Printed::new(
+            text,
+            Int::promoted(u32::from(precision.bits()), false),
+            ALL,
+            13,
+        )
+    }
 }
 
 pub(super) fn is_comparison(op: Operation) -> bool {

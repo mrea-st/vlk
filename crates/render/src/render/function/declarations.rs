@@ -171,7 +171,11 @@ fn declare_machine_registers(input: Input<'_>, out: &mut Vec<Declaration>) {
                     .held(ctx.isa, ctx.ir.float_abi)
                     .precision()
                     .expect("a floating entry representation");
-                let bits = expr::float_bits(param.name.clone(), precision).text;
+                let bits = expr::float_bits(
+                    crate::render::int::Printed::float(param.name.clone(), precision, 13),
+                    precision,
+                )
+                .text;
                 out.push(Declaration::Fixed(format!("uint64_t {name} = {bits};")));
             } else {
                 let note = if entered.first().is_some_and(|live| live.contains(index)) {

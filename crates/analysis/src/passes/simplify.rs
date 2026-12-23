@@ -402,7 +402,7 @@ pub(crate) fn cancel_in_comparisons(stmt: &mut Stmt) {
 /// Drops from `expr`, of which a comparison reads the low `width` bits, each term of the
 /// sum that is taken away again: `(a - b) + b` is `a` modulo two to the `width`. Each read
 /// of memory stays, as it may be volatile.
-pub(crate) fn cancel_terms(expr: &mut Expr, width: u8) {
+fn cancel_terms(expr: &mut Expr, width: u8) {
     fn terms<'a>(expr: &'a Expr, width: u8, added: bool, found: &mut Vec<(&'a Expr, bool)>) {
         match vlk_ir::ir::visit::unmasked(expr, u32::from(width)) {
             Expr::Bin {
@@ -899,8 +899,9 @@ fn multiple(expr: &Expr, word: bool) -> (&Expr, u64) {
     (term, scale.wrapping_mul(factor))
 }
 
-/// `(x * 2^k) >> n` as `x >> (n - k)`, where the product loses none of its bits.
-fn shifted_back(expr: &Expr) -> Option<Expr> {
+/// `(x * 2^k) >> n` as `x >> (n - k)`, where the product loses none of its bits
+/// with `x` at most what `highest` says.
+pub fn shifted_back(expr: &Expr, highest: impl Fn(&Expr) -> Option<u64>) -> Option<Expr> {
     let Expr::Bin {
         op: BinOp::Shr,
         lhs,
@@ -917,7 +918,7 @@ fn shifted_back(expr: &Expr) -> Option<Expr> {
     if scale < 2 || !scale.is_power_of_two() {
         return None;
     }
-    crate::ssa::ranges::of(term).hi.checked_mul(scale)?;
+    highest(term)?.checked_mul(scale)?;
     let left = amount.checked_sub(u64::from(scale.trailing_zeros()))?;
     Some(Expr::bin(BinOp::Shr, term.clone(), Expr::number(left)))
 }
@@ -1149,7 +1150,7 @@ pub fn algebraic(expr: Expr) -> Expr {
             combined_words(lhs).map(|sum| algebraic(Expr::bin(BinOp::And, sum, Expr::number(WORD))))
         }
         BinOp::Mul | BinOp::Shl => scaled(&expr),
-        BinOp::Shr => shifted_back(&expr),
+        BinOp::Shr => shifted_back(&expr, |term| Some(crate::ssa::ranges::of(term).hi)),
         _ => None,
     };
     if let Some(whole) = whole {
@@ -1230,6 +1231,7 @@ fn own_bits(lhs: &Expr, rhs: &Expr) -> Option<Expr> {
 
 /// `value & mask` without what the mask makes no difference to.
 fn masked(value: &Expr, mask: u64) -> Option<Expr> {
+    use vlk_ir::ir::{ExtendedOp, Operation};
     let and = |value, mask| Some(Expr::bin(BinOp::And, value, Expr::number(mask)));
     // `((r & keep) | v) & mask` with `keep & mask == 0` is `v & mask`: the
     // kept bits of a partial register write fall outside the mask.
@@ -1248,6 +1250,13 @@ fn masked(value: &Expr, mask: u64) -> Option<Expr> {
             signed: false,
             ..
         } if mask == vlk_ir::ir::semantics::mask(u32::from(*width) * 8) => Some(value.clone()),
+        // So is the sign and exponent of an x87 value.
+        Expr::Apply {
+            op:
+                Operation::ExtendTop(_)
+                | Operation::Extended(ExtendedOp::Top(_) | ExtendedOp::IntegerTop),
+            ..
+        } if mask == 0xffff => Some(value.clone()),
         Expr::Bin {
             op: BinOp::And,
             lhs: inner,

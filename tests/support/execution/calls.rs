@@ -7,7 +7,8 @@ use std::fmt::Write as _;
 use vlk::eval;
 use vlk::ir::{Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk::service::Binary;
-use vlk::types::{CType, Precision};
+use vlk::target::Isa;
+use vlk::types::{CType, CallKind, Convention, Precision, Registers};
 
 use super::oracle::{FLOATS, identifiers};
 use super::{Candidate, as_double, declared_functions, replace_c_identifier};
@@ -15,8 +16,20 @@ use super::{Candidate, as_double, declared_functions, replace_c_identifier};
 /// How many calls of a run are compared; `vlk_called` notes as many.
 const NOTED: u64 = 256;
 
-/// The numbers `vlk_called` and the interpreter return as floats.
-pub fn support() -> String {
+/// Where a change of Go's running goroutine is noted to call.
+const GOROUTINE_SET: u64 = u64::MAX;
+
+fn go_convention(isa: Isa) -> Convention {
+    match isa {
+        Isa::AArch64 => Convention::GoArm64,
+        _ => Convention::GoAmd64,
+    }
+}
+
+/// The numbers `vlk_called` and the interpreter return as floats, and the helpers that
+/// read and write the running goroutine.
+pub fn support(isa: Isa) -> String {
+    let goroutine = go_convention(isa).goroutine().expect("a Go convention");
     let bits = |of: fn(f64) -> u64| {
         FLOATS
             .iter()
@@ -25,11 +38,49 @@ pub fn support() -> String {
             .join(", ")
     };
     format!(
-        "static const uint64_t vlk_floats[2][{}] = {{{{{}}}, {{{}}}}};\n#define VLK_NOTED {NOTED}\n{STUB}",
+        "static const uint64_t vlk_floats[2][{}] = {{{{{}}}, {{{}}}}};\n#define VLK_NOTED {NOTED}\n{STUB}\
+         uint64_t vlk_goroutine(void) {{ return vlk_hash(vlk_seed ^ vlk_ordinal, 0x{:x}); }}\n\
+         void vlk_set_goroutine(uint64_t value) {{\n    \
+         vlk_called(0x{GOROUTINE_SET:x}ULL, 0, 0, 0, (struct vlk_argument[]){{{{64, value}}, {{0, 0}}}});\n}}\n",
         FLOATS.len(),
         bits(|value| u64::from((value as f32).to_bits())),
         bits(f64::to_bits),
+        result_key(goroutine),
     )
+}
+
+/// What the interpreter hashes for the result a call leaves in `register`.
+fn result_key(register: u16) -> u64 {
+    0x2_0000 + u64::from(register)
+}
+
+/// `ir` with each change of the running goroutine noted as a call, where it has any.
+pub fn noting_goroutine(ir: &FunctionIr) -> Option<FunctionIr> {
+    let register = ir.convention.goroutine()?;
+    let sets =
+        |stmt: &Stmt| matches!(&stmt.kind, StmtKind::Assign { dest, .. } if dest.index == register);
+    if !ir.blocks.iter().flat_map(|block| &block.stmts).any(sets) {
+        return None;
+    }
+    let mut noting = ir.clone();
+    for block in &mut noting.blocks {
+        block.stmts = std::mem::take(&mut block.stmts)
+            .into_iter()
+            .flat_map(|stmt| {
+                let note = sets(&stmt).then(|| Stmt {
+                    at: stmt.at,
+                    kind: StmtKind::Call(Call {
+                        target: Some(GOROUTINE_SET),
+                        args: Some(vec![Expr::reg(register, 64)]),
+                        clobbers: Some(Registers::default()),
+                        ..Call::new(CallKind::Invoke, ir.convention)
+                    }),
+                });
+                std::iter::once(stmt).chain(note)
+            })
+            .collect();
+    }
+    Some(noting)
 }
 
 const STUB: &str = r#"
@@ -146,7 +197,7 @@ impl Answer {
     }
 
     fn key(&self) -> u64 {
-        0x2_0000 + u64::from(self.registers.first().copied().unwrap_or_default())
+        result_key(self.registers.first().copied().unwrap_or_default())
     }
 
     fn value(&self, seed: u64, ordinal: u64) -> u64 {

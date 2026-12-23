@@ -34,8 +34,14 @@ fn exact(term: &str) {
     let translation = Translation {
         unknown: std::cell::RefCell::default(),
         symbols: [
-            ("ix".to_owned(), Symbol::Value(Sort::Bits(8), None, 0xff)),
-            ("iy".to_owned(), Symbol::Value(Sort::Bits(8), None, 0xff)),
+            (
+                "ix".to_owned(),
+                Symbol::Value(Sort::Bits(8), None, 0xff, None),
+            ),
+            (
+                "iy".to_owned(),
+                Symbol::Value(Sort::Bits(8), None, 0xff, None),
+            ),
         ]
         .into_iter()
         .collect(),
@@ -265,4 +271,51 @@ fn a_quotient_by_a_reciprocal_is_proved_over_integers() {
         )),
         "unsat"
     );
+}
+
+/// The quotient is multiplied back from two parts of the high word of one product.
+#[test]
+fn a_remainder_from_parts_of_a_product_is_the_remainder() {
+    let query = "(declare-const x (_ BitVec 32))\n\
+         (define-fun w () (_ BitVec 64) ((_ zero_extend 32) x))\n\
+         (define-fun h () (_ BitVec 64) (bvlshr (bvmul w #x00000000cccccccd) #x0000000000000020))\n\
+         (define-fun r () (_ BitVec 64) (bvsub w (bvadd (bvand h #x00000000fffffffc) (bvlshr h #x0000000000000002))))\n\
+         (assert (not (= ((_ extract 31 0) r) (bvurem x #x00000005))))\n";
+    let translated = translate(query).expect("a linear query");
+    assert!(translated.contains("(div x 5)"), "{translated}");
+    let solved = |translated: &str| {
+        let check = crate::Strategy::Integer.check();
+        available().then(|| z3(&format!("{translated}{check}\n")))
+    };
+    assert!(solved(&translated).is_none_or(|answer| answer == "unsat"));
+    // The next multiplier on either side, or a dividend of one more bit, is no reciprocal.
+    for (from, to) in [
+        ("cccccccd", "ccccccce"),
+        ("cccccccd", "cccccccc"),
+        (
+            "((_ zero_extend 32) x)",
+            "((_ zero_extend 31) (concat x #b1))",
+        ),
+    ] {
+        let wrong = query.replace(from, to);
+        let translated = translate(&wrong).expect("a linear query");
+        assert_eq!(translated.matches(" 5)").count(), 1, "{translated}");
+        assert!(solved(&translated).is_none_or(|answer| answer != "unsat"));
+    }
+}
+
+#[test]
+fn a_multiple_beside_the_bits_below_it_is_a_sum() {
+    exact("(bvor (bvand X #x03) (bvmul Y #x04))");
+    exact("(bvor (bvand X #x03) (bvmul (bvand Y #xfe) #x06))");
+    let with = |factor: &str| {
+        let query = format!(
+            "(declare-const x (_ BitVec 8))\n(declare-const y (_ BitVec 8))\n\
+             (assert (= #x01 (bvor (bvand x #x03) (bvmul y {factor}))))\n"
+        );
+        translate(&query).expect("a linear query")
+    };
+    assert!(!with("#x04").contains("bvor"));
+    // The multiple may have a bit that is also in the other operand.
+    assert!(with("#x02").contains("bvor8_2"));
 }

@@ -336,6 +336,8 @@ pub(super) fn recover_for(
         landing_pads,
         image.isa,
         convention,
+        crate::lift::write_barrier_arguments(image, function.addr)
+            .unwrap_or_else(|| convention.arguments()),
         image.go_code(function.addr),
         &|stmt| vlk_prototypes::prototypes::called(image, stmt),
         &takes_single,
@@ -365,6 +367,24 @@ pub(super) fn recover_for(
         .and_then(|module| module.type_at(function.addr))
     {
         follow_wasm_type(&mut signature, ty);
+    }
+    if typing == Typing::Typed
+        && image.go_code(function.addr)
+        && function
+            .name
+            .as_deref()
+            .is_some_and(vlk_loader::loader::go::pointer_method)
+        && let Some(receiver) = convention.arguments().first()
+        && let Some(param) = signature
+            .params
+            .iter_mut()
+            .find(|param| param.index == *receiver)
+        && param
+            .ty
+            .integer()
+            .is_some_and(|(bits, _)| bits == u32::from(vlk_arch::arch::pointer_bits(image.isa)))
+    {
+        param.ty = CType::pointer_to(CType::Void);
     }
     // The program's entry and an exception handler are not called with the
     // convention's arguments: what they read on the stack is no argument
@@ -702,6 +722,7 @@ pub fn recover_with(
         landing_pads,
         isa,
         convention,
+        convention.arguments(),
         go,
         callees,
         &|_, _| false,
@@ -723,6 +744,7 @@ fn recover_in(
     landing_pads: &[(u64, Vec<(u64, u64)>)],
     isa: Isa,
     convention: Convention,
+    arguments: &[u16],
     go: bool,
     callees: CalleePrototypeLookup<'_>,
     takes_single: &dyn Fn(&Stmt, u16) -> bool,
@@ -732,7 +754,7 @@ fn recover_in(
 ) -> Signature {
     let (arguments, float_arguments) = match isa {
         Isa::Unsupported => (&[][..], &[][..]),
-        _ => (convention.arguments(), convention.float_arguments()),
+        _ => (arguments, convention.float_arguments()),
     };
     let mut recovered = register_inputs(
         blocks,
@@ -2008,8 +2030,12 @@ fn expression_type(expr: &Expr) -> CType {
     }
 }
 
-/// The register `expr` counts from, and how far past it.
+/// The register `expr` counts from, and how far past it. One added to the address of a
+/// datum is an index.
 fn split_address(expr: &Expr) -> Option<(u16, u64)> {
+    if matches!(expr, Expr::Bin { rhs, .. } if rhs.is_address()) {
+        return None;
+    }
     match vlk_ir::ir::memory::split_offset(expr) {
         (Expr::Reg { index, .. }, offset) => Some((*index, offset as u64)),
         (base, offset) if !std::ptr::eq(base, expr) => {

@@ -6,7 +6,7 @@ use vlk_loader::loader::Image;
 /// Drops the stack protector's guard copy on entry and its check before each return,
 /// with the blocks only that check reached.
 pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
-    use vlk_ir::ir::Expr;
+    use vlk_ir::ir::{BinOp, Expr};
     let fails = |block: &vlk_ir::ir::Block| {
         block.stmts.iter().any(|stmt| {
             matches!(&stmt.kind, StmtKind::Call(Call { target: Some(target), .. })
@@ -69,15 +69,30 @@ pub(super) fn drop_stack_protector(ir: &mut FunctionIr, image: &Image) {
         else {
             continue;
         };
-        // Code that subtracts the two compares the difference with their sum.
-        let compared = |side: &Expr| {
-            let mut side = side.clone();
-            if let Expr::Bin { lhs, .. } = &mut side
-                && let Some(difference @ Expr::Bin { .. }) = held(ir, lhs)
-            {
-                **lhs = difference;
+        // Code that subtracts the two compares the difference with what it took away: the
+        // sum of both is the other, whatever reads them.
+        let whole = |side: &Expr| {
+            let Expr::Bin {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+                ..
+            } = vlk_ir::ir::visit::unmasked(side, u32::from(*width))
+            else {
+                return None;
+            };
+            match held(ir, lhs).unwrap_or_else(|| lhs.as_ref().clone()) {
+                Expr::Bin {
+                    op: BinOp::Sub,
+                    lhs: whole,
+                    rhs: taken,
+                    ..
+                } if taken == *rhs => Some(*whole),
+                _ => None,
             }
-            crate::passes::simplify::cancel_terms(&mut side, *width);
+        };
+        let compared = |side: &Expr| {
+            let side = whole(side).unwrap_or_else(|| side.clone());
             held(ir, &side).unwrap_or(side)
         };
         let (lhs, rhs) = (compared(lhs), compared(rhs));
@@ -192,6 +207,34 @@ mod tests {
                     Cond::Ne,
                     Expr::unfolded(BinOp::Add, Expr::reg(difference.index, 64), copy()),
                     copy(),
+                    0x20,
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_guard_subtracted_from_its_copy_in_memory_is_dropped() {
+        let isa = Isa::X86_64;
+        let sp = vlk_arch::arch::stack_pointer(isa);
+        let slot = || Expr::bin(BinOp::Sub, Expr::reg(sp, 64), Expr::number(16));
+        let guard = || load(Expr::address(0x3000), 8);
+        let difference = vlk_ir::ir::RegRef {
+            index: vlk_ir::ir::VARIABLE_BASE,
+            width: 64,
+        };
+        assert_dropped(
+            isa,
+            vec![
+                Stmt::store(slot(), guard(), 8),
+                Stmt::assign(
+                    difference,
+                    Expr::unfolded(BinOp::Sub, load(slot(), 8), guard()),
+                ),
+                Stmt::brif(
+                    Cond::Ne,
+                    Expr::unfolded(BinOp::Add, Expr::reg(difference.index, 64), guard()),
+                    guard(),
                     0x20,
                 ),
             ],

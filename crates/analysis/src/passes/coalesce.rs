@@ -98,15 +98,17 @@ fn coalesce(
     // How many low bits each variable's values can have: a read of fewer
     // bits of another variable holds the same value only when it covers
     // them all.
+    let held = |stmt: &Stmt, width: u8| match &stmt.kind {
+        StmtKind::Assign { value, .. } => {
+            u32::from(width).min(64 - crate::ssa::ranges::of(value).hi.leading_zeros())
+        }
+        _ => u32::from(width),
+    };
     let mut bits: FxHashMap<u16, u32> = FxHashMap::default();
     for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
         for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
-            let mut held = u32::from(dest.width);
-            if let StmtKind::Assign { value, .. } = &stmt.kind {
-                held = held.min(64 - crate::ssa::ranges::of(value).hi.leading_zeros());
-            }
             let most = bits.entry(dest.index).or_default();
-            *most = (*most).max(held);
+            *most = (*most).max(held(stmt, dest.width));
         }
     }
     let same_value = |stmt: &Stmt| {
@@ -238,6 +240,41 @@ fn coalesce(
                 .collect()
         })
         .collect();
+    if matches!(mode, CoalesceMode::Analysis) {
+        // An integer type given to one of the joined variables stays where it holds what
+        // the others are set to.
+        let mut widest: FxHashMap<u16, u32> = FxHashMap::default();
+        for (stmt, removed) in ir
+            .blocks
+            .iter()
+            .flat_map(|block| &block.stmts)
+            .zip(removable.iter().flatten())
+        {
+            if *removed {
+                continue;
+            }
+            let extended = match &stmt.kind {
+                StmtKind::Assign { value, .. } => crate::analysis::value_width::sign_bits(value),
+                _ => None,
+            };
+            for dest in vlk_ir::ir::visit::statement_destinations(stmt) {
+                let given = ir.value_types.get(&dest.index).and_then(|ty| ty.integer());
+                let needed = given
+                    .map(|(bits, _)| bits)
+                    .or(extended)
+                    .unwrap_or_else(|| held(stmt, dest.width));
+                let most = widest.entry(class(dest.index)).or_default();
+                *most = (*most).max(needed);
+            }
+        }
+        ir.value_types.retain(|variable, ty| {
+            ty.integer().is_none_or(|(bits, _)| {
+                widest
+                    .get(&class(*variable))
+                    .is_none_or(|needed| *needed <= bits)
+            })
+        });
+    }
     for (index, block) in ir.blocks.iter_mut().enumerate() {
         if matches!(mode, CoalesceMode::Analysis) {
             let mut at = 0;

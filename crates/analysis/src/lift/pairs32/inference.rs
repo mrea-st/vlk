@@ -239,6 +239,8 @@ enum Base {
 enum Computed {
     Word(u32),
     Constant(u64),
+    /// What a statement wrote, by the id [`Evidence::name`] gave it.
+    Written(u32),
     Operation(BinOp, u32, u32),
 }
 
@@ -645,7 +647,7 @@ impl Evidence {
             self.take_float(word, precision);
         }
         let in_words = self.isa == Isa::I386 || {
-            let params = word_params(self, 64 - self.used.leading_zeros());
+            let params = word_params(self, 64 - self.used.leading_zeros(), 0);
             let places = super::locations(self.isa, self.convention, abi, &params, None);
             let floats = found.keys().map(|word| {
                 (*word < u32::from(super::register_words(self.convention)))
@@ -1202,6 +1204,10 @@ impl Evidence {
                 .number
                 .or_else(|| value.word.map(|word| of(Computed::Word(word))))
                 .or_else(|| value.constant.map(|value| of(Computed::Constant(value))))
+                .or_else(|| match value.held {
+                    Some(Operand::Written(id)) => Some(of(Computed::Written(id))),
+                    _ => None,
+                })
         };
         let (left, right) = (operand(left)?, operand(right)?);
         let (left, right) = if matches!(op, BinOp::Add | BinOp::Mul) {
@@ -2203,7 +2209,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         None
     };
     let undecided = ret.is_none() || partial;
-    let ret = float_as_bits(program, &blocks, address, depth)
+    let ret = made_result(program, &blocks, address, depth)
         .filter(|ret| ret.precision() != Some(Precision::Single) || !caller_evidence.high_result)
         .or(ret);
     if let Some(floats) = evidence.floats.take()
@@ -2254,7 +2260,9 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         let count = if stack > 0 {
             usize::from(super::register_words(convention)) + stack
         } else {
-            signature.params.len()
+            let floats = convention.float_arguments();
+            let words = signature.params.iter();
+            words.filter(|param| !floats.contains(&param.index)).count()
         };
         if count > 16 {
             return None;
@@ -2283,14 +2291,16 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         words = words.max(taken);
     }
     Some(Declaration {
-        params: word_params(&evidence, words),
+        params: float_params(program, &blocks, &evidence, words, address)
+            .unwrap_or_else(|| word_params(&evidence, words, 0)),
         ret,
         homogeneous: None,
     })
 }
 
-/// The float the function at `address` returns as its bits in general registers.
-fn float_as_bits(
+/// The type of what the function at `address` returns, where that is the bits of a float it
+/// made: the float itself where the ABI returns it so, and else an integer as wide.
+fn made_result(
     program: &Program,
     blocks: &[vlk_ir::ir::Block],
     address: u64,
@@ -2315,8 +2325,14 @@ fn float_as_bits(
     };
     let convention = crate::lift::convention_of(program, address);
     let (low, high) = super::result_registers(image);
-    let precision = super::stack_floats::result(convention, blocks, [low, high], &returned)?;
-    Some(super::vfp::float(precision)).filter(|float| as_bits(address, float))
+    let precision =
+        super::stack_floats::result(image.isa, convention, blocks, [low, high], &returned)?;
+    let float = super::vfp::float(precision);
+    match precision {
+        _ if as_bits(address, &float) => Some(float),
+        Precision::Double => Some(CType::U64),
+        Precision::Single => None,
+    }
 }
 
 /// `expr` without the mask that keeps it to a word.
@@ -2379,11 +2395,64 @@ fn shifted_apart(low: &Value, high: &Value) -> bool {
             .is_some_and(|((word, up), (other, down))| word == other && up + down == 32)
 }
 
-/// The parameters of the first `words` argument words: a word, or a pair
+/// The parameters of the function at `address` where it reads some in float registers.
+/// Those of ARM take [`float_declaration`].
+fn float_params(
+    program: &Program,
+    blocks: &[vlk_ir::ir::Block],
+    evidence: &Evidence,
+    words: u32,
+    address: u64,
+) -> Option<Vec<CType>> {
+    let image = program.image();
+    let abi = crate::lift::soft_float::float_abi_at(image, address);
+    if image.isa == Isa::Arm32 || !abi.in_registers(4) {
+        return None;
+    }
+    let convention = evidence.convention;
+    let signature = crate::analysis::signature::recover_with(
+        blocks,
+        &[],
+        image.isa,
+        convention,
+        false,
+        &|stmt| vlk_prototypes::prototypes::called(image, stmt),
+    );
+    let widest = if abi.in_registers(8) {
+        Precision::Double
+    } else {
+        Precision::Single
+    };
+    let registers = convention.float_arguments();
+    let floats: Vec<Precision> = signature
+        .params
+        .iter()
+        .filter(|param| registers.contains(&param.index))
+        .map(|param| param.ty.precision().unwrap_or(widest))
+        .collect();
+    if floats.is_empty() {
+        return None;
+    }
+    let types = floats.iter().copied().map(super::vfp::float);
+    if convention != Convention::O32 {
+        let words = word_params(evidence, words, 0);
+        return Some(words.into_iter().chain(types).collect());
+    }
+    // They come first, and the words they would take stay unused.
+    let taken = floats.iter().fold(0u32, |word, precision| {
+        let words = u32::from(precision.bits()) / 32;
+        word.next_multiple_of(words) + words
+    });
+    let skipped = (1 << taken) - 1;
+    ((evidence.reads | evidence.pairs) & skipped == 0)
+        .then(|| types.chain(word_params(evidence, words, taken)).collect())
+}
+
+/// The parameters of the first `words` argument words, from `first` on: a word, or a pair
 /// where one starts, past a word that only aligns a pair.
-fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
+fn word_params(evidence: &Evidence, words: u32, first: u32) -> Vec<CType> {
     let mut params = Vec::new();
-    let mut index = 0;
+    let mut index = first;
     while index < words {
         if let Some(precision) = evidence.stack_floats.get(&index) {
             params.push(super::vfp::float(*precision));
@@ -2392,7 +2461,8 @@ fn word_params(evidence: &Evidence, words: u32) -> Vec<CType> {
         }
         if super::pair_starts(evidence.isa, evidence.convention) >> index & 1 == 0
             && evidence.reads & (1 << index) == 0
-            && evidence.pairs & (1 << (index + 1)) != 0
+            && (evidence.pairs & (1 << (index + 1)) != 0
+                || evidence.stack_floats.get(&(index + 1)) == Some(&Precision::Double))
         {
             index += 1;
             continue;
@@ -2546,7 +2616,7 @@ fn float_declaration(
         word += if wide { 2 } else { 1 };
     }
     let params = super::vfp::parameters(
-        word_params(evidence, core_words),
+        word_params(evidence, core_words, 0),
         core_full,
         floats.singles,
         floats.doubles,

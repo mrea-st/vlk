@@ -105,6 +105,7 @@ fn decorated_and_demangled_names_find_their_prototypes() {
     assert_eq!(runtime("__rustc::__rust_alloc").map(|p| p.fixed()), Some(2));
     assert_eq!(runtime("runtime.memmove").map(|p| p.fixed()), Some(3));
     assert_eq!(runtime("runtime.mcall").map(|p| p.fixed()), Some(1));
+    assert_eq!(runtime("runtime.gopanic").map(|p| p.fixed()), Some(2));
     assert_eq!(runtime("runtime.gopark").map(|p| p.fixed()), Some(5));
     assert_eq!(runtime("runtime.semacquire1").map(|p| p.fixed()), Some(5));
     assert!(runtime("strlen").is_none());

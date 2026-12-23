@@ -124,7 +124,7 @@ const UNKNOWN_ARGUMENTS: &str = "/* unknown call arguments */";
 
 pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
     let text = typed_expression(call, ctx);
-    let text = if let StmtKind::Call(Call {
+    if let StmtKind::Call(Call {
         undecided: true, ..
     }) = &call.kind
         && !text.contains(UNKNOWN_ARGUMENTS)
@@ -132,10 +132,6 @@ pub(in crate::render) fn expression(call: &Stmt, ctx: &Ctx<'_>) -> String {
         format!("{UNKNOWN_ARGUMENTS} {text}")
     } else {
         text
-    };
-    match super::returned_bits(call, ctx) {
-        Some(precision) => super::super::expr::float_bits(text, precision).text,
-        None => text,
     }
 }
 

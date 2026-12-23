@@ -68,25 +68,7 @@ pub(super) fn arguments(
     {
         return BTreeMap::new();
     }
-    let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
-    // A call whose arguments are not known would count as reading and writing the frame,
-    // where a function may keep a double it was given. As values of two words, of which the
-    // conventions pass that many in registers.
-    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
-        if let StmtKind::Call(Call {
-            args, convention, ..
-        }) = &mut stmt.kind
-        {
-            args.get_or_insert_with(|| {
-                let (pairs, _) = convention.arguments().as_chunks();
-                pairs
-                    .iter()
-                    .map(|&[one, other]| super::join(Expr::reg(one, 64), Expr::reg(other, 64)))
-                    .collect()
-            });
-        }
-    }
-    crate::passes::memory::promote_frame_slots(&mut ir);
+    let mut ir = kept_in_variables(FunctionIr::new(isa, convention, blocks.to_vec()));
     let mut uses = Uses {
         high_first,
         ..Uses::default()
@@ -137,21 +119,56 @@ pub(super) fn arguments(
     uses.settled()
 }
 
+/// `ir` with the slots of its frame as variables.
+fn kept_in_variables(mut ir: FunctionIr) -> FunctionIr {
+    // A call whose arguments are not known would count as reading and writing the frame,
+    // where a function may keep a double it was given. As values of two words, of which the
+    // conventions pass that many in registers.
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Call(Call {
+            args, convention, ..
+        }) = &mut stmt.kind
+        {
+            args.get_or_insert_with(|| {
+                let (pairs, _) = convention.arguments().as_chunks();
+                pairs
+                    .iter()
+                    .map(|&[one, other]| super::join(Expr::reg(one, 64), Expr::reg(other, 64)))
+                    .collect()
+            });
+        }
+    }
+    crate::passes::memory::promote_frame_slots(&mut ir);
+    ir
+}
+
 /// The float whose bits the function returns in the general registers `low` and `high`: an
 /// operation or a call made it on one path, and every other returns such a float too, a
 /// constant or an argument as it came. `returned` tells the float a call returns so.
 pub(super) fn result(
+    isa: Isa,
     convention: Convention,
     blocks: &[Block],
     [low, high]: [u16; 2],
     returned: &dyn Fn(&Stmt) -> Option<Precision>,
 ) -> Option<Precision> {
+    let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Ret { value, .. } = &mut stmt.kind {
+            *value = super::join(Expr::reg(low, 64), Expr::reg(high, 64));
+        }
+    }
+    let ir = kept_in_variables(ir);
     let mut copies = analysis(
         |held: &mut Copies, _, stmt| {
             copy(held, stmt);
             if let Some(precision) = returned(stmt) {
-                held.insert(low, [Half::Made(precision, false), Half::Unknown]);
-                held.insert(high, [Half::Made(precision, true), Half::Unknown]);
+                for output in stmt.call_outputs() {
+                    if [low, high].contains(&output.register) {
+                        let half = Half::Made(precision, output.register == high);
+                        held.insert(output.dest.index, [half, Half::Unknown]);
+                    }
+                }
             }
         },
         either,
@@ -160,31 +177,31 @@ pub(super) fn result(
         .zip(convention.arguments())
         .map(|(word, register)| (*register, [Half::Word(word), Half::Zero]))
         .collect();
-    let entries = forward(&mut copies, blocks, &Cfg::normal(blocks), [(0, taken)]);
-    let mut left: Option<Copies> = None;
+    let entries = forward(
+        &mut copies,
+        &ir.blocks,
+        &Cfg::normal(&ir.blocks),
+        [(0, taken)],
+    );
+    let mut left: Option<Halves> = None;
     for (block, entry) in entries.into_iter().enumerate() {
         let Some(mut held) = entry else {
             continue;
         };
-        for (position, stmt) in blocks[block].stmts.iter().enumerate() {
-            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
-                match &mut left {
-                    Some(left) => {
-                        either(left, &held);
-                    }
-                    None => left = Some(held.clone()),
-                }
+        for (position, stmt) in ir.blocks[block].stmts.iter().enumerate() {
+            if let StmtKind::Ret { value, .. } = &stmt.kind {
+                let halves = moved(value, &held)?;
+                left = Some(left.map_or(halves, |left| one_of(left, halves)));
             }
             copies.step(&mut held, Place { block, position }, stmt);
         }
     }
-    let left = left?;
-    let half = |register| left.get(&register).map(|halves| halves[0]);
-    match (half(low)?, half(high)) {
-        (Half::Made(Precision::Single, false), _) => Some(Precision::Single),
-        (Half::Made(Precision::Double, false), Some(Half::Made(Precision::Double, true))) => {
-            Some(Precision::Double)
-        }
+    match left? {
+        [Half::Made(Precision::Single, false), _] => Some(Precision::Single),
+        [
+            Half::Made(Precision::Double, false),
+            Half::Made(Precision::Double, true),
+        ] => Some(Precision::Double),
         _ => None,
     }
 }
@@ -631,7 +648,7 @@ mod tests {
                 (0x20, returning(other)),
             ]
             .map(|(start, stmts)| Block { start, stmts });
-            super::result(Convention::Aapcs32, &blocks, [0, 1], &|_| None)
+            super::result(Isa::Arm32, Convention::Aapcs32, &blocks, [0, 1], &|_| None)
         };
         assert_eq!(of(&float), Some(Precision::Single));
         assert_eq!(of(&constant), Some(Precision::Single));

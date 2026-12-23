@@ -54,6 +54,7 @@ mod memory;
 mod metrics;
 mod mips;
 mod objc_metadata;
+mod object_relocations;
 mod output_polish;
 mod outside_calls;
 mod packed_input;

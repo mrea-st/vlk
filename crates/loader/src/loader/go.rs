@@ -272,6 +272,13 @@ pub(super) fn is_linker_mark(name: &str) -> bool {
     name.starts_with("go:") || name == "go.buildid"
 }
 
+/// Whether `name` is that of a method on a pointer, as `pkg.(*T).Method`: the pointer is
+/// its first argument. A function written inside a method takes only what it declares.
+pub fn pointer_method(name: &str) -> bool {
+    name.rsplit_once(").")
+        .is_some_and(|(receiver, method)| receiver.contains(".(*") && !method.contains(['.', '-']))
+}
+
 /// The functions Go's table lists, by address.
 pub fn functions(image: &Image) -> Vec<GoFunction> {
     let Some(module) = module(image) else {

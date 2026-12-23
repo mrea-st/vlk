@@ -189,14 +189,7 @@ impl Cfg {
             if open && outside {
                 next.push(anywhere);
             }
-            outside |= early
-                || matches!(
-                    code.stmts.last(),
-                    Some(Stmt {
-                        kind: StmtKind::Switch { open: true, .. },
-                        ..
-                    })
-                );
+            outside |= early || has_unknown_cases(code);
             branches.push(next.len());
             for (pad, sites) in landing_pads {
                 let pad = index.get(pad);
@@ -262,36 +255,40 @@ impl Cfg {
     }
 
     /// The edges of [`Cfg::of`] and one from each switch with cases its table does
-    /// not show to every block after it, as a case may lead to any of them.
+    /// not show to every block such a case may lead to.
     pub fn with_unknown_cases(ir: &FunctionIr) -> Cfg {
         let mut cfg = Cfg::of(ir);
-        let open: Vec<usize> = (0..cfg.len())
-            .filter(|block| {
-                matches!(
-                    ir.blocks[*block].stmts.last(),
-                    Some(Stmt {
-                        kind: StmtKind::Switch { open: true, .. },
-                        ..
-                    })
-                )
-            })
+        let open: Vec<usize> = (0..ir.blocks.len())
+            .filter(|block| has_unknown_cases(&ir.blocks[*block]))
             .collect();
         if open.is_empty() {
             return cfg;
         }
-        // A new edge leads only where a path led already, so no block waits for another.
-        for block in open {
-            let after = cfg.after([block]);
-            let known = &mut cfg.successors[block];
-            let further: Vec<usize> = (0..after.len())
-                .filter(|next| after[*next] && !known.contains(next))
-                .collect();
+        let further: Vec<Vec<usize>> = open
+            .iter()
+            .map(|block| {
+                cfg.unknown_cases(*block)
+                    .filter(|next| !cfg.successors[*block].contains(next))
+                    .collect()
+            })
+            .collect();
+        for (block, further) in open.into_iter().zip(further) {
             let end = cfg.branches[block];
             cfg.branches[block] += further.len();
-            known.splice(end..end, further);
+            cfg.successors[block].splice(end..end, further);
         }
         cfg.predecessors = predecessors(&cfg.successors);
         cfg
+    }
+
+    /// The blocks a case that its table does not show may lead to from the switch that
+    /// ends `block`: any after it, and any but the first that no edge leads to.
+    pub fn unknown_cases(&self, block: usize) -> impl Iterator<Item = usize> {
+        self.after([block])
+            .into_iter()
+            .enumerate()
+            .filter(|(next, after)| *after || *next != 0 && self.predecessors[*next].is_empty())
+            .map(|(next, _)| next)
     }
 
     pub fn len(&self) -> usize {
@@ -528,6 +525,17 @@ fn loop_components(successors: &[Vec<usize>], predecessors: &[Vec<usize>]) -> Ve
         number += 1;
     }
     component
+}
+
+/// Whether `block` ends in a switch with cases its table does not show.
+pub fn has_unknown_cases(block: &Block) -> bool {
+    matches!(
+        block.stmts.last(),
+        Some(Stmt {
+            kind: StmtKind::Switch { open: true, .. },
+            ..
+        })
+    )
 }
 
 /// Whether `block` holds an instruction with unmodeled effects or may lead to

@@ -24,20 +24,41 @@ pub fn convention_of(program: &Program, addr: u64) -> vlk_types::types::Conventi
             vlk_types::types::Convention::GoAbi0
         };
     }
-    if image.go_code(addr)
-        && image
-            .functions
-            .get(&addr)
-            .and_then(|function| function.name.as_deref())
-            .is_some_and(|name| name.starts_with("runtime.gcWriteBarrier"))
-    {
-        match image.isa {
-            Isa::X86_64 => return vlk_types::types::Convention::GoWriteBarrier,
-            Isa::AArch64 => return vlk_types::types::Convention::GoWriteBarrierArm64,
-            _ => {}
-        }
+    if write_barrier_arguments(image, addr).is_some() {
+        return if image.isa == Isa::AArch64 {
+            vlk_types::types::Convention::GoWriteBarrierArm64
+        } else {
+            vlk_types::types::Convention::GoWriteBarrier
+        };
     }
     language_convention(image, addr)
+}
+
+/// The registers the function at `addr` takes its arguments in, if it is a write barrier
+/// of Go. Up to Go 1.20 it writes a pointer: they are the address and the pointer, which
+/// the end of the name may place. Since then it returns a buffer to record pointers in,
+/// and one function, which the others set the size for, takes that size.
+pub(crate) fn write_barrier_arguments(image: &Image, addr: u64) -> Option<&'static [u16]> {
+    if !image.go_code(addr) {
+        return None;
+    }
+    let name = image.functions.get(&addr)?.name.as_deref()?;
+    let end = name.strip_prefix("runtime.gcWriteBarrier");
+    match (image.isa, end) {
+        (Isa::X86_64, None) if name == "gcWriteBarrier" => Some(&[11]),
+        (Isa::AArch64, None) if name == "gcWriteBarrier" => Some(&[25]),
+        (Isa::X86_64, Some("")) => Some(&[7, 0]),
+        (Isa::X86_64, Some("CX")) => Some(&[7, 1]),
+        (Isa::X86_64, Some("DX")) => Some(&[7, 2]),
+        (Isa::X86_64, Some("BX")) => Some(&[7, 3]),
+        (Isa::X86_64, Some("BP")) => Some(&[7, 5]),
+        (Isa::X86_64, Some("SI")) => Some(&[7, 6]),
+        (Isa::X86_64, Some("R8")) => Some(&[7, 8]),
+        (Isa::X86_64, Some("R9")) => Some(&[7, 9]),
+        (Isa::AArch64, Some("")) => Some(&[2, 3]),
+        (Isa::X86_64 | Isa::AArch64, Some(_)) => Some(&[]),
+        _ => None,
+    }
 }
 
 /// The convention of the language of the function at `addr`, which it

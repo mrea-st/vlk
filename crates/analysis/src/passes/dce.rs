@@ -1,5 +1,5 @@
 use rustc_hash::FxHashSet;
-use vlk_ir::ir::cfg::{Cfg, Place, unneeded};
+use vlk_ir::ir::cfg::{Place, unneeded};
 use vlk_ir::ir::visit::{faults, reads_memory};
 use vlk_ir::ir::{BinOp, Expr, FunctionIr, Stmt, StmtKind};
 
@@ -16,7 +16,7 @@ fn dce_unchecked(ir: &mut FunctionIr) {
     let volatile = MayBeVolatile::of(ir);
     let popped = pops(ir);
     // A read that may be volatile stays; dead arithmetic, even a division, is removed.
-    let dropped = unneeded(ir, &Cfg::of(ir), |stmt| match &stmt.kind {
+    let dropped = unneeded(ir, |stmt| match &stmt.kind {
         StmtKind::Assign { value, .. } => {
             !volatile.reads(value) || stmt.at.is_some_and(|at| popped.contains(&at))
         }

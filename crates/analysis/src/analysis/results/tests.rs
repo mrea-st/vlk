@@ -127,7 +127,7 @@ fn a_call_through_the_second_result_reads_it() {
     for (table, read) in [(RDX, 1), (RCX, 0)] {
         let method = Expr::load(
             Expr::bin(BinOp::Add, Expr::reg(table, 64), Expr::number(0x18)),
-            64,
+            8,
         );
         let blocks = [Block {
             start: 0x1000,
@@ -762,6 +762,62 @@ fn a_function_that_returns_in_memory_returns_no_pair() {
         .join("tests/fixtures/rust_probe_stripped");
     let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
     assert_eq!(super::further_results(&program, 0x40b90), 0);
+}
+
+/// `jmp rax` through a table: a case that only returns leaves the address of itself in the
+/// register, which is no result, but one that reads it needs it.
+#[test]
+fn a_register_a_table_jump_went_through_holds_no_result() {
+    use vlk_base::target::Isa;
+    use vlk_ir::ir::Operation;
+    let rax = vlk_arch::arch::RETURN;
+    let returns = || Stmt::ret(Expr::reg(rax, 64));
+    let reads = Stmt::store(Expr::reg(7, 64), Expr::reg(rax, 64), 8);
+    let index = 1;
+    for (name, first, index, forgotten) in [
+        ("a case returns", vec![returns()], index, true),
+        ("a case reads it", vec![reads, returns()], index, false),
+        ("the switch reads it", vec![returns()], rax, false),
+    ] {
+        let switch = Stmt {
+            at: None,
+            kind: StmtKind::Switch {
+                width: 64,
+                index: Expr::reg(index, 64),
+                cases: vec![(0, 0x10), (1, 0x20)],
+                default: None,
+                open: false,
+            },
+        };
+        let second = vec![assign(rax, Expr::number(1)), returns()];
+        let mut blocks = crate::testing::function(
+            Isa::X86_64,
+            vec![vec![assign(rax, Expr::number(0x10)), switch], first, second],
+        )
+        .blocks;
+        super::forget_jump_targets(Isa::X86_64, &mut blocks, &[(0, rax)]);
+        let left = blocks[0].stmts.iter().rev().nth(1).unwrap();
+        let found = matches!(
+            &left.kind,
+            StmtKind::Assign {
+                value: Expr::Apply {
+                    op: Operation::Undefined,
+                    ..
+                },
+                ..
+            }
+        );
+        assert_eq!(found, forgotten, "{name}");
+        let set = super::returned::set_on_every_path(
+            &blocks,
+            &[rax],
+            0,
+            &mut |_| None,
+            &mut |_| false,
+            None,
+        );
+        assert_eq!(set == 0, forgotten, "{name}");
+    }
 }
 
 #[test]

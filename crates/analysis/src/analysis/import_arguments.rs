@@ -609,7 +609,8 @@ pub(crate) fn shown(program: &Program, addr: u64, summary: Summary) -> Summary {
 
 /// Which arguments of the import at `addr` go in floating-point registers, where nothing
 /// declares it and every call in `ir` passes as many. Where its name does not tell the type,
-/// each is passed as a `double`, which keeps all the bits of its register.
+/// each is passed as a `double`, which keeps all the bits of its register, or as a `float`
+/// where the registers hold no more.
 pub(super) fn floats(
     program: &Program,
     addr: u64,
@@ -631,11 +632,15 @@ pub(super) fn floats(
     let mut precisions = Named::of(program.image(), addr, convention)
         .map_or_else(Vec::new, |named| named.precisions())
         .into_iter();
+    let held = if program.image().float_abi.in_registers(8) {
+        Precision::Double
+    } else {
+        Precision::Single
+    };
     let params = arguments
         .pieces()
         .map(|piece| {
-            (piece.class == Some(RegisterClass::Simd))
-                .then(|| precisions.next().unwrap_or(Precision::Double))
+            (piece.class == Some(RegisterClass::Simd)).then(|| precisions.next().unwrap_or(held))
         })
         .collect::<Vec<_>>();
     ir.blocks
@@ -658,6 +663,40 @@ pub(super) fn floats(
             arguments: params,
             result: None,
         })
+}
+
+/// The types of the parameters of the import at `addr`, which takes `floats`, where a call
+/// without them would pass a float elsewhere: C makes a `double` of it, for which some
+/// ABIs have no floating-point register. None where some call may pass more.
+pub(super) fn parameter_types(
+    program: &Program,
+    addr: u64,
+    floats: &vlk_ir::ir::FloatBits,
+) -> Option<Vec<CType>> {
+    let image = program.image();
+    if image.float_abi.in_registers(8) {
+        return None;
+    }
+    let decided = |caller: &u64| {
+        super::results::body(program, *caller).is_some_and(|blocks| {
+            let mut stmts = blocks.iter().flat_map(|block| &block.stmts);
+            stmts.all(|stmt| {
+                crate::lift::called(image, stmt) != Some(addr)
+                    || may_pass_more(program, stmt).is_none()
+            })
+        })
+    };
+    let word = CType::int(vlk_arch::arch::pointer_bytes(image.isa), false);
+    let ty = |float: &Option<Precision>| {
+        float.map_or_else(
+            || word.clone(),
+            |precision| CType::Named(precision.name().to_owned()),
+        )
+    };
+    super::results::callers(program, addr)
+        .iter()
+        .all(decided)
+        .then(|| floats.arguments.iter().map(ty).collect())
 }
 
 /// Marks the calls in `ir` of imports nothing declares that may pass more than is known,

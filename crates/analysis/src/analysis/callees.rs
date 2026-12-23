@@ -48,8 +48,13 @@ pub(super) fn record(ir: &mut FunctionIr, program: &Program) {
                 callee.float_return = float_return(program, called);
             }
             if args.is_some() && asked.insert(called) {
-                callee.float_bits = soft_float::bits(program, called)
-                    .or_else(|| import_arguments::floats(program, called, ir));
+                callee.float_bits = soft_float::bits(program, called);
+                if callee.float_bits.is_none()
+                    && let Some(floats) = import_arguments::floats(program, called, ir)
+                {
+                    callee.arguments = import_arguments::parameter_types(program, called, &floats);
+                    callee.float_bits = Some(floats);
+                }
             }
         }
         let Some(target) = *target else {

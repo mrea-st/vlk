@@ -15,6 +15,7 @@ mod frame_registers;
 pub(crate) mod function;
 mod globals;
 mod go_values;
+mod goroutine;
 mod helpers;
 mod host_addresses;
 mod initializers;
@@ -141,13 +142,21 @@ use vlk_types::types::CType;
 use vlk_types::types::type_of;
 
 /// The loaded, non-executable ranges, where a constant address names data: in order, those
-/// that overlap as one.
+/// that overlap as one. What other objects define has a range for each datum.
 pub fn data_ranges(image: &vlk_loader::loader::Image) -> Vec<(u64, u64)> {
     let mut ranges: Vec<(u64, u64)> = image
         .sections
         .iter()
-        .filter(|section| section.loaded && !section.executable)
+        .filter(|section| {
+            section.loaded && !section.executable && !image.undefined.contains(&section.vaddr)
+        })
         .map(|section| (section.vaddr, section.size))
+        .chain(
+            image
+                .data_sizes
+                .range(image.undefined.clone())
+                .map(|(start, size)| (*start, *size)),
+        )
         .collect();
     ranges.sort_unstable();
     ranges.dedup_by(|(start, size), (first, whole)| {

@@ -2,22 +2,47 @@ use std::ops::Range;
 
 use rustc_hash::FxHashSet;
 
-use super::{Cfg, Place, backward, opaque};
+use super::{Cfg, Place, backward, has_unknown_cases, opaque};
 use crate::ir::visit::{
     for_each_read, for_each_write, statement_reads_register, statement_writes_register,
 };
-use crate::ir::{FunctionIr, Stmt, StmtKind};
+use crate::ir::{Block, Expr, FunctionIr, Operation, Stmt, StmtKind, TEMP_BASE};
 
 /// The registers live as each block is entered and left, as bits over the
 /// registers the function names; a block with an unmodeled effect may read
 /// any of them.
 pub struct Liveness {
     registers: Registers,
-    sp: u16,
+    implicit: Implicit,
     entering: Vec<Vec<u64>>,
     leaving: Vec<Vec<u64>>,
     /// The landing pads each block's calls unwind into.
     unwinds: Vec<Vec<super::Unwind>>,
+}
+
+/// The registers that hold a state every function shares, which no statement names.
+#[derive(Clone, Copy)]
+struct Implicit {
+    sp: u16,
+    goroutine: Option<u16>,
+}
+
+impl Implicit {
+    fn of(ir: &FunctionIr) -> Self {
+        Self {
+            sp: vlk_arch::arch::stack_pointer(ir.isa),
+            goroutine: ir.convention.goroutine(),
+        }
+    }
+
+    /// A callee is entered with the stack pointer, and the caller goes on with the goroutine.
+    fn read_by(self, stmt: &Stmt) -> Option<u16> {
+        match &stmt.kind {
+            StmtKind::Call(_) => Some(self.sp),
+            StmtKind::Ret { .. } => self.goroutine,
+            _ => None,
+        }
+    }
 }
 
 /// The registers live at a point of a block, carried from its end to its start
@@ -112,7 +137,7 @@ fn add(held: &mut [u64], other: &[u64]) {
 
 /// Goes from what is live after `stmt` to what is live before it, where it
 /// does not unwind.
-fn step(registers: &Registers, sp: u16, stmt: &Stmt, held: &mut [u64]) {
+fn step(registers: &Registers, implicit: Implicit, stmt: &Stmt, held: &mut [u64]) {
     if matches!(&stmt.kind, StmtKind::Unsupported { .. }) {
         held.fill(u64::MAX);
         return;
@@ -128,22 +153,93 @@ fn step(registers: &Registers, sp: u16, stmt: &Stmt, held: &mut [u64]) {
         }
     };
     for_each_read(stmt, &mut read);
-    // A callee is entered with the stack pointer.
-    if matches!(&stmt.kind, StmtKind::Call(_)) {
-        read(sp);
+    if let Some(register) = implicit.read_by(stmt) {
+        read(register);
+    }
+}
+
+/// Whether `stmt` leaves no value in the register it sets.
+fn holds_nothing(stmt: &Stmt) -> bool {
+    matches!(
+        &stmt.kind,
+        StmtKind::Assign {
+            value: Expr::Apply {
+                op: Operation::Undefined,
+                ..
+            },
+            ..
+        }
+    )
+}
+
+/// What is read past the end of each block that no edge tells.
+struct Ends {
+    /// The blocks that read every register, wherever they are entered.
+    opaque: Vec<bool>,
+    /// For a block that ends in a switch with cases its table does not show, the
+    /// registers of the machine that hold a value there: one of those cases may lead out
+    /// of the function, to code that reads no others.
+    outside: Vec<Option<Vec<u64>>>,
+}
+
+impl Ends {
+    fn of(ir: &FunctionIr, registers: &Registers) -> Self {
+        let mut machine = vec![0; registers.ascending.len().div_ceil(64)];
+        for (at, _) in registers
+            .ascending
+            .iter()
+            .enumerate()
+            .take_while(|(_, register)| **register < TEMP_BASE)
+        {
+            machine[at / 64] |= 1 << (at % 64);
+        }
+        let held = |block: &Block| {
+            let mut held = machine.clone();
+            for stmt in &block.stmts {
+                let value = !holds_nothing(stmt);
+                for_each_write(stmt, |written| {
+                    if let Some((word, bit)) = registers.place(written) {
+                        held[word] &= !bit;
+                        if value {
+                            held[word] |= machine[word] & bit;
+                        }
+                    }
+                });
+            }
+            held
+        };
+        Self {
+            opaque: ir
+                .blocks
+                .iter()
+                .map(|block| !has_unknown_cases(block) && opaque(block))
+                .collect(),
+            outside: ir
+                .blocks
+                .iter()
+                .map(|block| has_unknown_cases(block).then(|| held(block)))
+                .collect(),
+        }
+    }
+
+    /// Sets `live` to what is live where `block` ends.
+    fn live(&self, cfg: &Cfg, block: usize, entering: &[Vec<u64>], live: &mut [u64]) {
+        live.fill(if self.opaque[block] { u64::MAX } else { 0 });
+        if let Some(outside) = &self.outside[block] {
+            add(live, outside);
+        }
+        for next in cfg.branches(block) {
+            add(live, &entering[*next]);
+        }
     }
 }
 
 impl Liveness {
     pub fn of(ir: &FunctionIr) -> Self {
-        Self::with(ir, &Cfg::of(ir))
-    }
-
-    /// The liveness of `ir`, whose graph is `cfg`.
-    pub fn with(ir: &FunctionIr, cfg: &Cfg) -> Self {
+        let cfg = &Cfg::with_unknown_cases(ir);
         let registers = Registers::of(ir);
         let words = registers.ascending.len().div_ceil(64);
-        let sp = vlk_arch::arch::stack_pointer(ir.isa);
+        let implicit = Implicit::of(ir);
         // What the statements between two calls that unwind read before they
         // write it, and what they write: one pair for each such stretch, the
         // last of the block first.
@@ -160,8 +256,8 @@ impl Liveness {
                     let mut uses = vec![0; words];
                     let mut kept = vec![u64::MAX; words];
                     for stmt in block.stmts[start..end].iter().rev() {
-                        step(&registers, sp, stmt, &mut uses);
-                        step(&registers, sp, stmt, &mut kept);
+                        step(&registers, implicit, stmt, &mut uses);
+                        step(&registers, implicit, stmt, &mut kept);
                     }
                     stretches.push((uses, kept));
                     end = start;
@@ -169,15 +265,11 @@ impl Liveness {
                 stretches
             })
             .collect();
-        let opaque: Vec<bool> = ir.blocks.iter().map(opaque).collect();
+        let ends = Ends::of(ir, &registers);
         let entering = backward(cfg, &vec![0u64; words], |block, entering, live| {
-            live.fill(0);
-            if opaque[block] {
-                live.fill(u64::MAX);
+            ends.live(cfg, block, entering, live);
+            if ends.opaque[block] {
                 return;
-            }
-            for next in cfg.branches(block) {
-                add(live, &entering[*next]);
             }
             let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
             for (uses, kept) in &stretches[block] {
@@ -195,16 +287,14 @@ impl Liveness {
         });
         let leaving = (0..cfg.len())
             .map(|block| {
-                let mut leaving = vec![if opaque[block] { u64::MAX } else { 0 }; words];
-                for next in cfg.branches(block) {
-                    add(&mut leaving, &entering[*next]);
-                }
+                let mut leaving = vec![0; words];
+                ends.live(cfg, block, &entering, &mut leaving);
                 leaving
             })
             .collect();
         Self {
             registers,
-            sp,
+            implicit,
             entering,
             leaving,
             unwinds: cfg.unwinds.clone(),
@@ -251,6 +341,8 @@ impl Liveness {
     pub fn read_after(&self, block: usize, stmts: &[Stmt], from: usize, register: u16) -> bool {
         for (position, stmt) in stmts.iter().enumerate().skip(from) {
             if statement_reads_register(stmt, register)
+                || matches!(&stmt.kind, StmtKind::Ret { .. })
+                    && self.implicit.goroutine == Some(register)
                 || matches!(&stmt.kind, StmtKind::Unsupported { .. })
             {
                 return true;
@@ -278,7 +370,7 @@ impl Live<'_> {
     pub fn before(&mut self, position: usize, stmt: &Stmt) {
         step(
             &self.liveness.registers,
-            self.liveness.sp,
+            self.liveness.implicit,
             stmt,
             &mut self.held,
         );
@@ -295,10 +387,12 @@ impl Live<'_> {
 
 /// The statements `droppable` takes that set only registers no path reads but to compute
 /// others such.
-pub fn unneeded(ir: &FunctionIr, cfg: &Cfg, droppable: impl Fn(&Stmt) -> bool) -> FxHashSet<Place> {
+pub fn unneeded(ir: &FunctionIr, droppable: impl Fn(&Stmt) -> bool) -> FxHashSet<Place> {
+    let cfg = &Cfg::with_unknown_cases(ir);
     let registers = Registers::of(ir);
+    let ends = Ends::of(ir, &registers);
     let words = registers.ascending.len().div_ceil(64);
-    let sp = vlk_arch::arch::stack_pointer(ir.isa);
+    let implicit = Implicit::of(ir);
     let droppable: Vec<Vec<bool>> = ir
         .blocks
         .iter()
@@ -308,13 +402,9 @@ pub fn unneeded(ir: &FunctionIr, cfg: &Cfg, droppable: impl Fn(&Stmt) -> bool) -
     // statements that are not needed.
     let walk =
         |block: usize, entering: &[Vec<u64>], live: &mut [u64], see: &mut dyn FnMut(Place)| {
-            if opaque(&ir.blocks[block]) {
-                live.fill(u64::MAX);
+            ends.live(cfg, block, entering, live);
+            if ends.opaque[block] {
                 return;
-            }
-            live.fill(0);
-            for next in cfg.branches(block) {
-                add(live, &entering[*next]);
             }
             let mut unwinds = cfg.unwinds[block].iter().rev().peekable();
             for (position, stmt) in ir.blocks[block].stmts.iter().enumerate().rev() {
@@ -327,7 +417,7 @@ pub fn unneeded(ir: &FunctionIr, cfg: &Cfg, droppable: impl Fn(&Stmt) -> bool) -
                     });
                 }
                 if needed {
-                    step(&registers, sp, stmt, live);
+                    step(&registers, implicit, stmt, live);
                 } else {
                     see(Place { block, position });
                 }

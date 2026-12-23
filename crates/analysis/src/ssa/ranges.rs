@@ -1432,10 +1432,9 @@ impl<'a> Ranges<'a> {
         ranges
     }
 
-    /// What `value` is assigned, where that is all of it.
+    /// What `value` is assigned, of which it may keep the low bits alone.
     pub(crate) fn assigned(&self, value: u16) -> Option<&'a Expr> {
-        let (assigned, width) = self.definitions.get(&value)?;
-        (*width == 64).then_some(*assigned)
+        self.definitions.get(&value).map(|(assigned, _)| *assigned)
     }
 
     /// The constant `value` is wherever it is defined.
@@ -1585,6 +1584,7 @@ fn covered(fact: Fact, width: u8, cases: &[(i64, u64)]) -> bool {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Changes {
     pub masks: usize,
+    pub shifts: usize,
     pub extensions: usize,
     pub constants: usize,
     pub branches: usize,
@@ -1934,8 +1934,17 @@ fn rewrite(expr: &mut Expr, ranges: &Ranges, block: usize, context: Width, chang
                     return;
                 }
             }
+            let shifted = *op == BinOp::Shr;
             if let (Expr::Const(..), Expr::Const(..)) = (lhs.as_ref(), rhs.as_ref()) {
                 *expr = Expr::op(*op, *width, (**lhs).clone(), (**rhs).clone());
+            }
+            let highest = |term: &Expr| Some(ranges.eval(term, block, MAX_GUARD_DEPTH)?.hi);
+            if shifted
+                && let Some(shorter) = crate::passes::simplify::shifted_back(expr, highest)
+                && (vlk_ir::ir::semantics::width(&shorter) == outer || context == Width::Free)
+            {
+                *expr = shorter;
+                changes.shifts += 1;
             }
         }
         Expr::Select {

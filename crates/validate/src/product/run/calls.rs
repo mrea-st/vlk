@@ -619,7 +619,7 @@ impl Execution<'_> {
                 .before
                 .frame
                 .as_ref()
-                .filter(|_| application.calls_first)?;
+                .filter(|_| application.private_first)?;
             frame.kept_past(old_stmt, sp).then_some(sp)
         };
         let owned = application

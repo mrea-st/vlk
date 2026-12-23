@@ -1346,3 +1346,18 @@ fn what_no_c_function_computes_runs_its_x87_instruction() {
         }
     }
 }
+
+/// Only the bits as they are, and at the precision of the float, are the float again.
+#[test]
+fn a_float_taken_from_its_own_bits_is_the_float() {
+    use super::{bits_to_float, float_bits};
+    use crate::render::int::{ALL, Printed};
+    let double = Precision::Double;
+    let bits = || float_bits(Printed::float("half(a0)".to_owned(), double, 13), double);
+    let again = bits_to_float(bits(), double);
+    assert_eq!((again.text.as_str(), again.precedence), ("half(a0)", 13));
+    let low = bits_to_float(bits().cast(32, false, ALL), double).text;
+    assert!(low.contains(".bits = (uint32_t)"), "{low}");
+    let single = bits_to_float(bits(), Precision::Single).text;
+    assert!(single.contains("float value;"), "{single}");
+}

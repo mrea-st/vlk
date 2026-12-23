@@ -4,7 +4,7 @@ use std::hash::Hash;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Cfg;
-use crate::ir::{Block, Stmt, StmtKind};
+use crate::ir::{Block, Stmt};
 
 /// A statement by the index of its block and its position there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -73,8 +73,8 @@ pub fn analysis<S: Clone>(
 
 /// What holds as each block is entered, none for a block no edge of `cfg`
 /// leads to from `starts`, the blocks entered from outside with what holds
-/// there. A switch with cases its table does not show may go to any block the
-/// known ones lead to, and to any that no edge leads to.
+/// there. A switch with cases its table does not show may go where
+/// [`Cfg::unknown_cases`] says.
 pub fn forward<A: Forward>(
     analysis: &mut A,
     blocks: &[Block],
@@ -127,9 +127,7 @@ fn solve<A: Forward>(
             pending.insert((rank[block], block));
         }
     };
-    let mut unentered: Vec<bool> = cfg.predecessors.iter().map(Vec::is_empty).collect();
     for (block, state) in starts {
-        unentered[block] = false;
         enter(analysis, &mut entries, &mut pending, block, &state);
     }
     while let Some((_, block)) = pending.pop_first() {
@@ -155,17 +153,9 @@ fn solve<A: Forward>(
         for &next in cfg.branches(block) {
             enter(analysis, &mut entries, &mut pending, next, &state);
         }
-        if unknown_cases
-            && matches!(
-                stmts.last(),
-                Some(Stmt {
-                    kind: StmtKind::Switch { open: true, .. },
-                    ..
-                })
-            )
-        {
-            for (next, after) in cfg.after([block]).into_iter().enumerate() {
-                if (after || unentered[next]) && analysis.may_enter(&state, next) {
+        if unknown_cases && blocks.get(block).is_some_and(super::has_unknown_cases) {
+            for next in cfg.unknown_cases(block) {
+                if analysis.may_enter(&state, next) {
                     enter(analysis, &mut entries, &mut pending, next, &state);
                 }
             }

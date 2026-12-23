@@ -481,7 +481,7 @@ fn powerpc_vectors_are_shown_by_their_registers() {
         ("zero", "vlk_vector128 zero(void) {"),
         (
             "mixed",
-            "vlk_vector128 mixed(int64_t a0, vlk_vector128 a1, vlk_vector128 a2) {",
+            "vlk_vector128 mixed(uint64_t a0, vlk_vector128 a1, vlk_vector128 a2) {",
         ),
         (
             "passed",

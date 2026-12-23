@@ -723,6 +723,20 @@ pub fn prepare_function(name: &Path, function: &str, mode: Mode) -> Fixture {
     }
 }
 
+/// `code` with the variables for the registers of `entry` starting with the values the
+/// interpreter gives these.
+fn with_entry_values(code: &str, isa: Isa, entry: &[(u16, u64)]) -> String {
+    entry
+        .iter()
+        .fold(code.to_owned(), |code, (register, value)| {
+            let name = vlk::ir::reg_name(isa, *register, 64);
+            code.replace(
+                &format!("; /* {name} on entry */"),
+                &format!(" = 0x{value:x}ULL; /* {name} on entry */"),
+            )
+        })
+}
+
 /// The function as the comparison of `mode` runs it, once for each value it
 /// returns, or why the comparison leaves it out.
 pub fn function_candidates(
@@ -744,17 +758,20 @@ pub fn function_candidates(
         .map_err(|_| "does not lift")?;
     qualifies(&analysis.ir, analysis.references.is_empty(), mode)?;
     let ir = analysis.ir.clone();
-    let rendered = binary
+    let mut rendered = binary
         .decompile_with_dependencies(function.addr, None)
         .unwrap_or_else(|error| panic!("{error}"));
     if mode == Mode::Registers && !rendered.segment_bases.is_empty() {
         return Err("requires segment state");
     }
     let callees = calls::callees(binary, &ir, &rendered.code)?;
-    // Register inputs outside the signature have no defined C value.
+    let entry = trials::entry_state(binary.image());
+    rendered.code = with_entry_values(&rendered.code, ir.isa, &entry);
+    // Other register inputs outside the signature have no defined C value.
     // Inspect the IR so the exclusion does not depend on local names.
     let foreign = |index: u16| {
         index < vlk::ir::TEMP_BASE
+            && !entry.iter().any(|(register, _)| *register == index)
             && index != vlk::arch::stack_pointer(ir.isa)
             && !ir.params.iter().any(|param| param.index == index)
             && machine_register(&vlk::ir::reg_name(ir.isa, index, 64))
@@ -2019,6 +2036,8 @@ fn interpret_noting(
         relocated = Some(ir);
     }
     let ir = relocated.as_ref().unwrap_or(&candidate.ir);
+    let noting = calls::noting_goroutine(ir);
+    let ir = noting.as_ref().unwrap_or(ir);
     let run = |setup: &eval::Setup<'_>| {
         let mut noted = calls::Noted::new(candidate, ir, trial);
         let mut outcome = eval::run_with_data(ir, setup, &region, &mut noted);
@@ -2734,7 +2753,7 @@ pub fn program(
         .map_or(Isa::Unsupported, |candidate| candidate.ir.isa);
     let region = region_start(isa);
     let frame = frame_base(isa);
-    let mut text = format!("{HEADER}{}", calls::support());
+    let mut text = format!("{HEADER}{}", calls::support(isa));
     let entry_reads: BTreeSet<(&str, EntryState)> = alive
         .iter()
         .flat_map(|&index| &candidates[index].entry_reads)

@@ -245,3 +245,97 @@ fn a_call_through_a_pointer_with_the_stack_rounded_is_to_c() {
         );
     }
 }
+
+fn fixture(file: &str) -> Program {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures")
+        .join(file);
+    Program::new(crate::lift::load(&path).unwrap())
+}
+
+/// The registers the calls of `callee` in `caller` pass and return in.
+fn barrier_calls(program: &Program, caller: &str, callee: &str) -> Vec<(Vec<u16>, Vec<u16>)> {
+    use vlk_ir::ir::{Call, Expr, StmtKind};
+    let functions = &program.image().functions;
+    let named = |name: &str| {
+        let mut all = functions.values();
+        all.find(|function| function.name.as_deref() == Some(name))
+            .expect("a function of the name")
+    };
+    let (caller, callee) = (named(caller), named(callee).addr);
+    let size = caller.size.unwrap();
+    let blocks = crate::lift::lift(program, caller.addr, size, &Default::default()).unwrap();
+    let mut calls = Vec::new();
+    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
+        let StmtKind::Call(Call {
+            target: Some(target),
+            args: Some(args),
+            outputs,
+            ..
+        }) = &stmt.kind
+        else {
+            continue;
+        };
+        if *target != callee {
+            continue;
+        }
+        let args = args.iter().map(|arg| match arg {
+            Expr::Reg { index, width: 64 } => *index,
+            _ => panic!("{arg:?}"),
+        });
+        let outputs = outputs.iter().map(|output| output.register);
+        calls.push((args.collect(), outputs.collect()));
+    }
+    assert!(!calls.is_empty());
+    calls
+}
+
+#[test]
+fn the_shared_write_barrier_of_go_1_21_takes_a_size_and_returns_a_buffer() {
+    for (file, register) in [
+        ("compilers/go_probe.go1.21", 11),
+        ("go_probe", 11),
+        ("go_probe_arm64_1_27", 25),
+    ] {
+        let program = fixture(file);
+        let calls = barrier_calls(&program, "runtime.gcWriteBarrier2", "gcWriteBarrier");
+        assert_eq!(calls, [(vec![register], vec![register])], "{file}");
+    }
+}
+
+#[test]
+fn the_write_barrier_up_to_go_1_20_writes_the_pointer_itself() {
+    let program = fixture("compilers/go_probe.go1.20");
+    for (callee, pointer) in [
+        ("runtime.gcWriteBarrier", 0),
+        ("runtime.gcWriteBarrierDX", 2),
+        ("runtime.gcWriteBarrierR9", 9),
+    ] {
+        for call in barrier_calls(&program, "internal/cpu.doinit", callee) {
+            assert_eq!(call, (vec![7, pointer], vec![]), "{callee}");
+        }
+    }
+
+    let words: [u32; 3] = [
+        0x9400_0002, // bl 0x1008
+        0xd65f_03c0, // ret
+        0xd65f_03c0, // ret
+    ];
+    let code = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let mut image = Image::from_code(Isa::AArch64, 0x1000, code);
+    image.go = true;
+    for (address, name, size) in [
+        (0x1000, "main.store", 8),
+        (0x1008, "runtime.gcWriteBarrier", 4),
+    ] {
+        vlk_loader::loader::upsert(
+            &mut image.functions,
+            address,
+            Some(name.into()),
+            Some(size),
+            vlk_loader::loader::NameSource::Pclntab,
+        );
+    }
+    let calls = barrier_calls(&Program::new(image), "main.store", "runtime.gcWriteBarrier");
+    assert_eq!(calls, [(vec![2, 3], vec![])]);
+}

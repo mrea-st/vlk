@@ -726,7 +726,10 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
     let mut candidates = Vec::new();
     for bits in [8u8, 16, 32, 64] {
         for signed in [false, true] {
-            for ty in [CType::I64, CType::U64, CType::I32, CType::U32] {
+            for (ty, small) in [CType::I64, CType::U64, CType::I32, CType::U32]
+                .into_iter()
+                .flat_map(|ty| [(ty.clone(), false), (ty, true)])
+            {
                 let mask = semantics::mask(u32::from(bits));
                 let part = |value: Expr| {
                     if bits == 64 {
@@ -746,7 +749,17 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
                     64 => constant(0),
                     _ => part(op(BinOp::Shr, param(7), constant(u64::from(bits)))),
                 };
-                let halves = vec![high, part(param(7)), part(param(6))];
+                // A divisor of a few bits may be printed as the type of its operands.
+                let divisor = if small {
+                    op(
+                        BinOp::Add,
+                        op(BinOp::And, param(6), constant(0x3f)),
+                        constant(1),
+                    )
+                } else {
+                    part(param(6))
+                };
+                let halves = vec![high, part(param(7)), divisor];
                 let divide = |remainder| {
                     Expr::apply(
                         Operation::WideDivide {
@@ -766,7 +779,7 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
                     let params = [(7, "x"), (6, "y")]
                         .map(|(index, name)| Param::new(index, name, ty.clone()));
                     let ir = synthetic_ir(
-                        &format!("wide_{bits}_{signed}_{ty}_{what}").replace(' ', "_"),
+                        &format!("wide_{bits}_{signed}_{ty}_{small}_{what}").replace(' ', "_"),
                         params.to_vec(),
                         CType::U64,
                         vec![Stmt::ret(value)],
@@ -777,6 +790,7 @@ fn printed_wide_divisions_read_and_write_their_own_bits() {
                         .filter(|[x, y]| {
                             let own = semantics::mask(u32::from(width));
                             let (x, y) = (x & own, y & own);
+                            let y = if small { (y & 0x3f) + 1 } else { y };
                             let high = match bits {
                                 64 if signed => {
                                     (semantics::sign_extend(x, u32::from(width)) >> 63) as u64

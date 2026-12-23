@@ -116,6 +116,9 @@ pub(crate) struct SignEvidence {
     any_unsigned: bool,
     /// Local C declarations also account for left shifts.
     variables: bool,
+    /// Registers that hold addresses of a 32-bit target. C adds an index to one with its
+    /// sign, at the width of the host's pointers, and shifts only the wide value.
+    addresses: rustc_hash::FxHashSet<u16>,
     /// Registers compared unsigned with a constant.
     range_checked: rustc_hash::FxHashSet<u16>,
 }
@@ -128,6 +131,7 @@ impl SignEvidence {
     pub(crate) fn of_variables(ir: &FunctionIr) -> Self {
         Self {
             variables: true,
+            addresses: narrow_addresses(ir),
             ..Self::default()
         }
         .collect(ir)
@@ -144,8 +148,11 @@ impl SignEvidence {
                 StmtKind::Store {
                     addr, value, width, ..
                 } => {
-                    self.walk(addr);
+                    self.walk_address(addr);
                     self.walk_demanded(value, mask(u32::from(*width) * 8));
+                }
+                StmtKind::Assign { dest, value, .. } if self.addresses.contains(&dest.index) => {
+                    self.walk_address(value);
                 }
                 StmtKind::Brif { cond, lhs, rhs, .. } => self.compare(*cond, lhs, rhs),
                 _ => {
@@ -270,6 +277,28 @@ impl SignEvidence {
         self.walk(rhs);
     }
 
+    fn walk_address(&mut self, addr: &vlk_ir::ir::Expr) {
+        use vlk_ir::ir::visit::{address_terms, collect_reads, scaled};
+        let mut terms = Vec::new();
+        address_terms(addr, false, 4, &mut terms);
+        let based = terms.iter().any(|(term, _)| {
+            matches!(term, vlk_ir::ir::Expr::Reg { index, .. } if self.addresses.contains(index))
+        });
+        if !based {
+            return self.walk(addr);
+        }
+        for (term, _) in terms {
+            self.wrap(term);
+            match scaled(term) {
+                (index, 2..) => {
+                    collect_reads(index, &mut self.signed);
+                    self.walk(index);
+                }
+                _ => self.walk(term),
+            }
+        }
+    }
+
     fn walk(&mut self, expr: &vlk_ir::ir::Expr) {
         self.walk_demanded(expr, u64::MAX);
     }
@@ -382,6 +411,7 @@ impl SignEvidence {
             Expr::SignExtend { value, width } => {
                 self.walk_demanded(value, mask(u32::from(*width) * 8));
             }
+            Expr::Load { addr, .. } => self.walk_address(addr),
             _ => {
                 for child in vlk_ir::ir::visit::children(expr) {
                     self.walk(child);
@@ -411,6 +441,28 @@ impl SignEvidence {
             }
         }
     }
+}
+
+/// The registers `ir` reads and writes memory through, where an address has 32 bits.
+fn narrow_addresses(ir: &FunctionIr) -> rustc_hash::FxHashSet<u16> {
+    if vlk_arch::arch::pointer_bytes(ir.isa) != 4 {
+        return rustc_hash::FxHashSet::default();
+    }
+    ir.blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .flat_map(|stmt| {
+            let stored = match &stmt.kind {
+                vlk_ir::ir::StmtKind::Store { addr, .. } => Some(addr),
+                _ => None,
+            };
+            let loaded = vlk_ir::ir::visit::statement_loads(stmt);
+            stored
+                .into_iter()
+                .chain(loaded.into_iter().map(|(addr, _)| addr))
+        })
+        .filter_map(super::variables::base)
+        .collect()
 }
 
 /// Whether `value` is a sum or a difference with a parameter among its terms that a signed

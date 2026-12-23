@@ -72,9 +72,14 @@ pub fn call_reach(
             );
         return aapcs64.then_some(CallReach::Entry);
     };
+    // Go's write barrier takes its arguments in registers and keeps to its own frame.
+    let args = if convention.go_write_barrier() {
+        &[][..]
+    } else {
+        args
+    };
     let start = match convention.stack_arguments() {
         Some(start) => start - convention.pushed_by_call(),
-        // Go's write barrier takes its operands in registers and keeps to its own frame.
         None if convention.go_write_barrier() => 0,
         None => return None,
     };

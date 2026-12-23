@@ -411,9 +411,19 @@ const REFUSED: &[Refused] = &[
         t32(
             0xffe0_d020,
             0xf380_8000,
-            "MSR: bits 7 to 0 are zero, or the number of a special register of the M profile",
+            "MSR: bits 7 to 0 are zero and a field is named, or they name a register of the \
+             M profile, bits 9 and 8 are zero and only the flags have a mask other than 2",
         ),
-        |word| matches!(word & 0xff, 4 | 12..=15 | 21..=31),
+        |word| {
+            let mask = word >> 10 & 3;
+            let named = match word & 0xff {
+                0 if word & 0xf00 != 0 => return false,
+                0..=3 => mask != 0,
+                5..=11 | 16..=20 | 0x88..=0x8b | 0x90 | 0x91 | 0x93 | 0x94 | 0x98 => mask == 2,
+                _ => false,
+            };
+            !named || word & 0x300 != 0
+        },
     ),
     refused(
         t32(0xffe0_0000, 0xeac0_0000, "PKH: S, T and bit 15 are zero"),

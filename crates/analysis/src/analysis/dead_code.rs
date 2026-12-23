@@ -147,20 +147,9 @@ fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> O
     let sum = vlk_ir::ir::visit::low_word(addr);
     let mut terms = Vec::new();
     vlk_ir::ir::visit::sum_terms(sum, false, &mut terms);
-    let scaled = terms.iter().all(|&(term, _)| {
-        let value = match term {
-            Expr::Reg { index, .. } => assigned(*index).unwrap_or(term),
-            _ => term,
-        };
-        matches!(term, Expr::Const(..))
-            || matches!(
-                vlk_ir::ir::visit::low_word(value),
-                Expr::Bin {
-                    op: BinOp::Mul | BinOp::Shl,
-                    ..
-                }
-            )
-    });
+    let scaled = terms
+        .iter()
+        .all(|&(term, _)| matches!(term, Expr::Const(..)) || is_scaled(term, assigned));
     terms
         .iter()
         .any(|(term, negative)| !negative && term.is_address() || scaled && term.place().is_some())
@@ -172,6 +161,20 @@ fn based_at<'a>(addr: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> O
                 base & 0xffff_ffff
             }
         })
+}
+
+/// Whether `value`, of whatever width, is a multiple of something, itself or by what the
+/// register it is was assigned.
+fn is_scaled<'a>(value: &'a Expr, assigned: &dyn Fn(u16) -> Option<&'a Expr>) -> bool {
+    match vlk_ir::ir::visit::low_word(value) {
+        Expr::Bin {
+            op: BinOp::Mul | BinOp::Shl,
+            ..
+        } => true,
+        Expr::SignExtend { value, .. } => is_scaled(value, assigned),
+        Expr::Reg { index, .. } => assigned(*index).is_some_and(|value| is_scaled(value, assigned)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

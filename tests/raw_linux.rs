@@ -25,6 +25,14 @@ fn symbol(path: &Path, name: &str) -> u64 {
         .address()
 }
 
+/// `code` with the variable it names for `address` at that address.
+fn placed(code: &str, address: u64) -> String {
+    let note = format!("/* address: {address:#x} */\n");
+    let name = format!("g_{address:x}");
+    let define = format!("#define {name} (*(__typeof__({name}) *){address:#x}ul)\n");
+    code.replacen(&note, &format!("{note}{define}"), 1)
+}
+
 /// A program that prints the system calls `io_entry` makes and what it returns:
 /// the call numbered `read` gives 3, and the other 7 and then the error `EFAULT`.
 fn recorded_system_calls(code: &str, read: u64) -> String {
@@ -87,7 +95,7 @@ fn linux_syscalls_capture_short_reads_writes_exit_and_unknown_numbers() {
         let buffer = symbol(&fixtures().join(format!("{arch}.elf")), "buffer");
         let calls = format!("{read} 0 {buffer} 4\n{write} 1 {buffer} 3\n");
         assert_eq!(
-            common::compiler::run_c(arch, &recorded_system_calls(&code, read)),
+            common::compiler::run_c(arch, &recorded_system_calls(&placed(&code, buffer), read)),
             format!("{calls}returned 7\n{calls}returned -14\n"),
             "{arch}: {code}"
         );

@@ -32,7 +32,7 @@ pub(super) fn float_result_of(
             |register| read_after_calls(program, addr, register, &mut FxHashSet::default());
         float_return_slot(image).is_some_and(after_calls) && !after_calls(vlk_arch::arch::RETURN)
     };
-    let only_float = |results: CallResults| {
+    let serving = |results: CallResults| {
         let slot = float_return_slot(image)?;
         let made = made_to_return(
             super::summary::whole(image, addr, blocks),
@@ -49,20 +49,21 @@ pub(super) fn float_result_of(
         // register may be nobody's result; a float the function itself puts in the register
         // for nothing else is one.
         let integer = vlk_arch::arch::RETURN;
-        Some(match made[..] {
-            [_, Made::Nothing] => false,
-            [Made::Nothing, _] => true,
+        match made[..] {
+            [Made::Own, Made::Nothing] => Some(Returned::Integer),
+            [_, Made::Nothing] => None,
+            [Made::Nothing, _] => Some(Returned::Float),
             [Made::Beside | Made::Call, Made::Own] => {
-                left_alone_by_callers(program, addr, integer, slot)
+                left_alone_by_callers(program, addr, integer, slot).then_some(Returned::Float)
             }
-            _ => false,
-        })
+            _ => None,
+        }
     };
     let ignored = || {
         float_return_slot(image)
             .is_some_and(|slot| left_alone_by_callers(program, addr, slot, vlk_arch::arch::RETURN))
     };
-    float_result_read(blocks, image, callee_float, read, ignored, only_float).filter(|precision| {
+    float_result_read(blocks, image, callee_float, read, ignored, serving).filter(|precision| {
         image
             .float_abi
             .in_registers(u64::from(precision.bits() / 8))
@@ -132,18 +133,32 @@ pub(super) enum CallResults {
     Dropped,
 }
 
+/// Which register holds what a function returns.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Returned {
+    Integer,
+    Float,
+}
+
 /// Who makes a value that serves nothing but the return of a function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Made {
     /// There is no such value.
     Nothing,
     /// An instruction leaves it that makes a value the function uses as well, as a division
-    /// leaves the quotient beside the remainder.
+    /// leaves the quotient beside the remainder and a product its low word beside the high.
     Beside,
     /// A call leaves it.
     Call,
     /// The function's own code does.
     Own,
+}
+
+impl Made {
+    /// Whether the code shows the value to be returned.
+    pub fn shown(self) -> bool {
+        self > Made::Beside
+    }
 }
 
 /// Who makes the values `ir` leaves in each of `registers` that serve nothing but its return: a
@@ -173,7 +188,9 @@ pub(super) fn made_to_return(
     let joined: FxHashSet<u16> = sources.keys().copied().collect();
     // The values the function makes, but the ones that free the stack.
     let mut made: FxHashMap<u16, Made> = FxHashMap::default();
-    let mut together: FxHashMap<u64, Vec<u16>> = FxHashMap::default();
+    // The values each instruction leaves in registers, and whether it only loads them.
+    let mut together: FxHashMap<(usize, u64), Vec<(u16, bool)>> = FxHashMap::default();
+    let mut held: FxHashMap<u16, &Expr> = FxHashMap::default();
     let mut returned: Vec<Vec<u16>> = vec![Vec::new(); registers.len()];
     let mut pending = Vec::new();
     for (block, body) in ssa.ir.blocks.iter().enumerate() {
@@ -193,8 +210,22 @@ pub(super) fn made_to_return(
                 }
                 Stmt {
                     kind: StmtKind::Assign { dest, value, .. },
-                    ..
+                    at,
                 } => {
+                    let whole = match value {
+                        Expr::Reg { index, .. } => held.get(index).copied().unwrap_or(value),
+                        value => value,
+                    };
+                    if ssa.register_of(dest.index) >= vlk_ir::ir::TEMP_BASE {
+                        held.insert(dest.index, whole);
+                    } else if let Some(at) = at {
+                        let loads = match whole {
+                            Expr::SignExtend { value, .. } => value.as_ref(),
+                            value => value,
+                        };
+                        let values = together.entry((block, *at)).or_default();
+                        values.push((dest.index, matches!(loads, Expr::Load { .. })));
+                    }
                     let mut read = Vec::new();
                     vlk_ir::ir::visit::for_each_expr_read(value, &mut |value| read.push(value));
                     sources.insert(dest.index, read);
@@ -204,11 +235,15 @@ pub(super) fn made_to_return(
                             value: Expr::Load { addr, width: 8, .. },
                             ..
                         } if dest.index == vlk_arch::arch::RETURN && at_stack(addr));
-                    if !frees {
+                    let nothing = matches!(
+                        value,
+                        Expr::Apply {
+                            op: vlk_ir::ir::Operation::Undefined,
+                            ..
+                        }
+                    );
+                    if !frees && !nothing {
                         made.insert(dest.index, Made::Own);
-                    }
-                    if let Some(at) = stmt.at {
-                        together.entry(at).or_default().push(dest.index);
                     }
                 }
                 stmt => {
@@ -258,21 +293,34 @@ pub(super) fn made_to_return(
         }
         found
     };
+    for block in &ssa.ir.blocks {
+        pending.extend(case_addresses(block));
+    }
     let used = made_of(pending);
-    for values in together.values() {
-        let serves =
-            |value: &u16| ssa.register_of(*value) < vlk_ir::ir::TEMP_BASE && used.contains(value);
-        if values.iter().any(serves) {
-            let mut results = values.iter();
-            if let Some(result) =
-                results.find(|value| ssa.register_of(**value) == vlk_arch::arch::RETURN)
-                && let Some(by) = made.get_mut(result)
+    let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
+    for values in together.values().filter(|values| values.len() > 1) {
+        for &(value, loaded) in values {
+            // Loading a value is work of its own: what comes beside it is the address moved
+            // on, or the other value of a pair.
+            if loaded {
+                continue;
+            }
+            let register = ssa.register_of(value);
+            let serves = |other: u16| {
+                let own = [register, ssa.register_of(other)];
+                let mut results = registers.iter().zip(&sources_of);
+                used.contains(&other)
+                    || results
+                        .any(|(result, sources)| !own.contains(result) && sources.contains(&other))
+            };
+            let mut others = values.iter().map(|(other, _)| *other);
+            if others.any(|other| ssa.register_of(other) != register && serves(other))
+                && let Some(by) = made.get_mut(&value)
             {
                 *by = Made::Beside;
             }
         }
     }
-    let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
     let maker = |(register, mut pending): (usize, Vec<u16>)| {
         let serves_another = |value: u16| {
             let mut others = sources_of.iter().enumerate();
@@ -296,6 +344,45 @@ pub(super) fn made_to_return(
         most
     };
     Some(returned.into_iter().enumerate().map(maker).collect())
+}
+
+/// The entries of its table that a block ending in a switch still loads, and the addresses
+/// made of them.
+fn case_addresses(block: &Block) -> FxHashSet<u16> {
+    let mut entries = FxHashSet::default();
+    let Some(Stmt {
+        kind: StmtKind::Switch { index, .. },
+        ..
+    }) = block.stmts.last()
+    else {
+        return entries;
+    };
+    let reads = |value: &Expr| {
+        let mut read = Vec::new();
+        vlk_ir::ir::visit::for_each_expr_read(value, &mut |value| read.push(value));
+        read
+    };
+    let assigned = block.stmts.iter().filter_map(|stmt| match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => Some((dest.index, value, reads(value))),
+        _ => None,
+    });
+    // What an entry is found by: the index and where the table is.
+    let mut place = FxHashSet::from_iter(reads(index));
+    for (dest, _, read) in assigned.clone().rev() {
+        if place.contains(&dest) {
+            place.extend(read);
+        }
+    }
+    for (dest, value, read) in assigned {
+        let from = |known: &FxHashSet<u16>| read.iter().any(|value| known.contains(value));
+        let loads = || !vlk_ir::ir::visit::loads(value).is_empty();
+        if from(&entries) || from(&place) && loads() {
+            entries.insert(dest);
+        } else if matches!(value, Expr::Const(..)) || from(&place) {
+            place.insert(dest);
+        }
+    }
+    entries
 }
 
 /// Whether the function pushes the integer return register on entry, which
@@ -322,6 +409,8 @@ enum Held {
     Unknown,
     /// Zero, or what the caller passed: a value of either precision.
     Either,
+    /// The upper half was written by itself, as only a double is.
+    Upper,
     Float(Precision),
 }
 
@@ -410,8 +499,16 @@ fn written_at_returns(
                 state.float = true;
                 state.float_last = true;
                 state.entered = false;
-                state.held = match value {
-                    Expr::Const(0, _) => Held::Either,
+                state.held = match (half_kept(value, slot), value) {
+                    (Some((LOWER, _)), _) => Held::Upper,
+                    // A word beside it is the other half, but no result of arithmetic is.
+                    (Some((_, written)), _)
+                        if state.held == Held::Upper
+                            && !matches!(written, Some(Expr::Apply { .. })) =>
+                    {
+                        Held::Upper
+                    }
+                    (_, Expr::Const(0, _)) => Held::Either,
                     _ => Held::of(written_precision(value, slot)),
                 };
             }
@@ -509,14 +606,15 @@ pub(super) fn left_on_every_path(
 /// the integer one as it came in or every path writes it first. On `AArch64` an
 /// untouched integer register is the first argument, which says nothing. Where a path
 /// returns the register as it was passed, or all callers leave alone what it holds, the
-/// value another leaves there has to serve nothing else.
+/// value another leaves there has to serve nothing else. Where
+/// only the integer serves nothing else, it is the result.
 pub(super) fn float_result_read(
     blocks: &[Block],
     image: &Image,
     callee_float: &dyn Fn(u64) -> u8,
     read_by_callers: impl FnOnce() -> bool,
     ignored_by_callers: impl FnOnce() -> bool,
-    only_float: impl FnOnce(CallResults) -> Option<bool>,
+    serving: impl FnOnce(CallResults) -> Option<Returned>,
 ) -> Option<Precision> {
     let Some(slot) = float_return_slot(image) else {
         return None;
@@ -547,45 +645,82 @@ pub(super) fn float_result_read(
         } else {
             CallResults::Returned
         };
-        integer_unwritten_or_float_last && !ignored || only_float(results) == Some(true)
+        if integer_unwritten_or_float_last && !ignored {
+            // A float written last may only be stored, and the integer be the result.
+            !returns.iter().any(|state| state.int) || serving(results) != Some(Returned::Integer)
+        } else {
+            serving(results) == Some(Returned::Float)
+        }
     };
     (returned || left()).then(|| precision_left(&returns).unwrap_or(Precision::Double))
 }
 
-/// x86 merges a single into the register's other bits, and `AArch64` clears them.
+const LOWER: u64 = 0xffff_ffff;
+const UPPER: u64 = !LOWER;
+
+/// The half of the register `slot` that a write of `value` leaves as it was, and what it puts
+/// in the other where that is not zero.
+fn half_kept(value: &Expr, slot: u16) -> Option<(u64, Option<&Expr>)> {
+    use vlk_ir::ir::BinOp;
+    let half = |side: &Expr| match side {
+        Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } => match (lhs.as_ref(), rhs.as_ref()) {
+            (Expr::Reg { index, .. }, Expr::Const(kept @ (LOWER | UPPER), _)) if *index == slot => {
+                Some(*kept)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(kept) = half(value) {
+        return Some((kept, None));
+    }
+    let Expr::Bin {
+        op: BinOp::Or,
+        lhs,
+        rhs,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    half(lhs)
+        .map(|kept| (kept, Some(rhs.as_ref())))
+        .or_else(|| half(rhs).map(|kept| (kept, Some(lhs.as_ref()))))
+}
+
+/// The precision of the float that `value` writes to the register `slot`. The bits above a
+/// single are zero, all ones on RISC-V, or what the register held.
 pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
     use vlk_ir::ir::BinOp;
+    if let Some((kept, written)) = half_kept(value, slot) {
+        return written
+            .filter(|_| kept == UPPER)
+            .and_then(|written| written_precision(written, slot));
+    }
     match value {
         Expr::Apply { op, .. } => op.result_precision(),
         Expr::Load { width: 4, .. } => Some(Precision::Single),
         Expr::Load { width: 8, .. } => Some(Precision::Double),
+        Expr::Const(1..=LOWER | UPPER..=0xffff_ffff_ffff_fffe, _) => Some(Precision::Single),
         Expr::Bin {
             op: op @ (BinOp::And | BinOp::Or),
             lhs,
             rhs,
             ..
-        } => {
-            let kept = |side: &Expr| match side {
-                Expr::Const(..) => true,
-                Expr::Bin { lhs, rhs, .. } => {
-                    matches!(lhs.as_ref(), Expr::Reg { index, .. } if *index == slot)
-                        && matches!(rhs.as_ref(), Expr::Const(..))
-                }
-                _ => false,
-            };
-            let found = match (kept(lhs), kept(rhs)) {
-                (true, false) => written_precision(rhs, slot),
-                (false, true) => written_precision(lhs, slot),
-                _ => None,
-            };
-            // Bits above a single are zero or, on RISC-V, all ones.
-            let single = matches!(
-                (op, rhs.as_ref()),
-                (BinOp::And, Expr::Const(0xffff_ffff, _))
-                    | (BinOp::Or, Expr::Const(0xffff_ffff_0000_0000, _))
-            );
-            found.or(single.then_some(Precision::Single))
-        }
+        } => match (op, lhs.as_ref(), rhs.as_ref()) {
+            (BinOp::And, _, Expr::Const(LOWER, _)) | (BinOp::Or, _, Expr::Const(UPPER, _)) => {
+                Some(Precision::Single)
+            }
+            (_, changed, Expr::Const(..)) | (_, Expr::Const(..), changed) => {
+                written_precision(changed, slot)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -636,6 +771,10 @@ mod tests {
         let boxed = Expr::bin(BinOp::Or, low, Expr::number(0xffff_ffff_0000_0000));
         assert_eq!(written_precision(&boxed, 32), Some(Precision::Single));
         assert_eq!(written_precision(&Expr::reg(50, 64), 32), None);
+        let constant = |value| written_precision(&Expr::number(value), 32);
+        assert_eq!(constant(0x3f80_0000), Some(Precision::Single));
+        assert_eq!(constant(0xffff_ffff_3f80_0000), Some(Precision::Single));
+        assert_eq!(constant(0x3ff0_0000_0000_0000), None);
     }
 
     /// `runtime.modf` clears bits of its argument in the integer return register and moves

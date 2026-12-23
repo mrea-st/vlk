@@ -7,11 +7,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::cfg::{Cfg, LandingPads, Place};
 use vlk_ir::ir::frame::{Address, Base, Frame, Rules, State, Value};
-use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Stmt, StmtKind};
+use vlk_ir::ir::{Block, Call, Expr, FunctionIr, Operation, Stmt, StmtKind};
 use vlk_types::types::{CallKind, Convention};
 
 use own::Own;
 
+use crate::analysis::x87_result::EXTENDED_BYTES;
 use crate::analysis::{Program, variadic};
 
 /// A value stored since the last call.
@@ -34,6 +35,8 @@ struct Shown {
     /// Whether what it passes on the stack are doubles: the registers for
     /// them are full, and those for integers are not.
     doubles_follow: bool,
+    /// Whether registers are left, so that only what no register takes is on the stack.
+    registers_left: bool,
 }
 
 /// The arguments a call passes on the stack past its registers.
@@ -44,6 +47,51 @@ pub(super) struct Passed {
     /// Whether all of them are known to be arguments: the last may be a
     /// variable of the caller.
     pub(super) certain: bool,
+}
+
+/// Where the significand is that the instruction at `at` stored before the sign and
+/// exponent it stores at `top`.
+fn significand(code: &Code<'_>, at: Place, state: &State, top: Address) -> Option<Address> {
+    let before = at.position.checked_sub(1)?;
+    let addr = halves(&code.blocks[at.block].stmts[before..=at.position])?;
+    let place = state.value(addr).in_frame()?;
+    (place.base == top.base && place.offset + 8 == top.offset).then_some(place)
+}
+
+/// The address of the significand where one instruction stores it and then the sign and
+/// exponent.
+fn halves(stmts: &[Stmt]) -> Option<&Expr> {
+    match stmts {
+        [
+            Stmt {
+                at: Some(first),
+                kind: StmtKind::Store { addr, width: 8, .. },
+            },
+            Stmt {
+                at: Some(second),
+                kind: StmtKind::Store { width: 2, .. },
+            },
+        ] if first == second => Some(addr),
+        _ => None,
+    }
+}
+
+/// The long doubles `stacked` starts with: they go on the stack whatever registers are left.
+pub(super) fn in_memory(stacked: &[Expr]) -> &[Expr] {
+    let long_double = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Apply {
+                op: Operation::LongDouble,
+                ..
+            }
+        )
+    };
+    let count = stacked
+        .iter()
+        .take_while(|value| long_double(value))
+        .count();
+    &stacked[..count]
 }
 
 /// How far the first argument of `call` on the stack is from the stack pointer.
@@ -60,16 +108,24 @@ impl Passed {
             return Vec::new();
         };
         let sp = Expr::reg(vlk_arch::arch::stack_pointer(isa), 64);
-        let load = |(at, width): &(i64, u8)| Expr::Load {
+        let load = |at: i64, width: u8| Expr::Load {
             addr: Box::new(Expr::bin(
                 vlk_ir::ir::BinOp::Add,
                 sp.clone(),
                 Expr::number((first + at) as u64),
             )),
-            width: *width,
+            width,
             signed: false,
         };
-        self.places.iter().map(load).collect()
+        self.places
+            .iter()
+            .map(|(at, width)| match *width {
+                EXTENDED_BYTES => {
+                    Expr::apply(Operation::LongDouble, vec![load(*at, 8), load(at + 8, 2)])
+                }
+                width => load(*at, width),
+            })
+            .collect()
     }
 }
 
@@ -84,8 +140,9 @@ fn full(args: &[Expr], registers: &[u16]) -> bool {
 
 /// What is known of the arguments of `call`, where it may pass more on the
 /// stack: one of an import nothing declares or of a variadic function of the
-/// program, once the registers for a kind of argument are full.
-fn shown(program: &Program, stmt: &Stmt) -> Option<Shown> {
+/// program, once the registers for a kind of argument are full, or where the code
+/// `stores_extended` values, which no register takes.
+fn shown(program: &Program, stmt: &Stmt, stores_extended: bool) -> Option<Shown> {
     let image = program.image();
     let callee = crate::lift::called(image, stmt)?;
     let StmtKind::Call(Call {
@@ -106,7 +163,7 @@ fn shown(program: &Program, stmt: &Stmt) -> Option<Shown> {
     let more = if further {
         integers || doubles || stacked
     } else {
-        integers
+        (integers || stores_extended)
             && !registers.is_empty()
             && crate::analysis::import_arguments::undeclared(image, callee)
     };
@@ -126,6 +183,7 @@ fn shown(program: &Program, stmt: &Stmt) -> Option<Shown> {
         registers,
         words: words.sum(),
         doubles_follow: further && doubles && !integers && !stacked,
+        registers_left: !further && !integers,
     })
 }
 
@@ -266,13 +324,18 @@ impl Setup {
                 held => table.is_some() && held.number() == table,
             };
             if !saved && !own.holds(at, place) {
-                self.stored.insert(
-                    place,
-                    Word {
-                        width: *width,
-                        certain: certain || !self.set.is_empty(),
-                    },
-                );
+                let word = Word {
+                    width: *width,
+                    certain: certain || !self.set.is_empty(),
+                };
+                match significand(code, at, state, place)
+                    .and_then(|start| self.stored.get_mut(&start))
+                {
+                    Some(value) => value.width = EXTENDED_BYTES,
+                    None => {
+                        self.stored.insert(place, word);
+                    }
+                }
             }
         }
         if !self.set.is_empty() {
@@ -308,6 +371,10 @@ struct Code<'a> {
 pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMap<u64, Passed> {
     let mut shown_calls = FxHashMap::default();
     let mut open = false;
+    let stores_extended = ir
+        .blocks
+        .iter()
+        .any(|block| block.stmts.windows(2).any(|pair| halves(pair).is_some()));
     for (block, body) in ir.blocks.iter().enumerate() {
         for (position, stmt) in body.stmts.iter().enumerate() {
             let (StmtKind::Call(call), Some(at)) = (&stmt.kind, stmt.at) else {
@@ -321,7 +388,7 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
             if !doubles.is_empty() {
                 ir.double_arguments.insert(at, doubles);
             }
-            if let Some(shown) = shown(program, stmt) {
+            if let Some(shown) = shown(program, stmt, stores_extended) {
                 shown_calls.insert(Place { block, position }, shown);
             }
         }
@@ -361,7 +428,13 @@ pub(super) fn decide(ir: &mut FunctionIr, program: Option<&Program>) -> FxHashMa
             call.floats_named = false;
             continue;
         }
-        let stacked = passed.loads(ir.isa, call);
+        let mut stacked = passed.loads(ir.isa, call);
+        if shown.registers_left {
+            stacked.truncate(in_memory(&stacked).len());
+            if stacked.is_empty() {
+                continue;
+            }
+        }
         let address = crate::lift::take_result_address(call.convention, &mut shown.registers);
         if shown.doubles_follow {
             let first = shown.registers.len();
@@ -411,6 +484,7 @@ pub(crate) fn place_stacked(
                     registers: Vec::new(),
                     words,
                     doubles_follow: false,
+                    registers_left: false,
                 };
                 least.insert(Place { block, position }, shown);
             }
@@ -522,6 +596,7 @@ fn passed(
         stored.get(&start).copied().filter(|Word { width, .. }| {
             *width == word
                 || word == 4 && *width == 8
+                || *width == EXTENDED_BYTES
                 || !code.big_endian
                     && *width < word
                     && !stored.keys().any(|other| {
@@ -556,7 +631,7 @@ fn passed(
         } else if let Some(value) = whole(at) {
             found.places.push((at, value.width));
             found.certain = value.certain;
-            at += i64::from(value.width.max(word));
+            at += i64::from(value.width.next_multiple_of(word));
         } else if word == 4
             && aligned(next)
             && (whole(next).is_some_and(|value| value.width == 8) || halves(next).is_some())

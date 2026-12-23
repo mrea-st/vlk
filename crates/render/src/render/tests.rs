@@ -1566,6 +1566,67 @@ fn results(values: &[Expr]) -> Stmt {
 }
 
 #[test]
+fn a_change_of_the_running_goroutine_reaches_callees_and_callers() {
+    use vlk_types::types::Convention;
+    let goroutine = Convention::GoArm64.goroutine().unwrap();
+    let g = || Expr::reg(goroutine, 64);
+    let call = |changes: bool| {
+        let output = vlk_ir::ir::CallOutput {
+            register: goroutine,
+            dest: vlk_ir::ir::RegRef {
+                index: goroutine,
+                width: 64,
+            },
+        };
+        let mut clobbers = vlk_types::types::Registers::default();
+        if changes {
+            clobbers.insert(goroutine);
+        }
+        Stmt::from(Call {
+            args: Some(Vec::new()),
+            outputs: changes.then_some(output).into_iter().collect(),
+            clobbers: Some(clobbers),
+            ..Call::to(0x1000, Convention::GoArm64)
+        })
+    };
+    let printed = |stmts: Vec<Stmt>| {
+        let mut ir = FunctionIr::single_block(Isa::AArch64, stmts);
+        ir.convention = Convention::GoArm64;
+        ir.params = vec![Param::new(0, "a0", CType::I64)];
+        vlk_analysis::ssa::split_variables(&mut ir, &[]);
+        vlk_analysis::passes::dce::dce(&mut ir);
+        rendered(&ir)
+    };
+    let store = |value| Stmt::store(Expr::number(0x2000), value, 8);
+    let returned = || Stmt::ret(Expr::number(0));
+
+    let set = printed(vec![
+        assign(goroutine, Expr::reg(0, 64)),
+        call(false),
+        returned(),
+    ]);
+    assert!(set.contains("void vlk_set_goroutine(uint64_t);"), "{set}");
+    let write = set.find("    vlk_set_goroutine(a0);").expect(&set);
+    assert!(write < set.find("    sub_1000();").expect(&set), "{set}");
+    let left = printed(vec![assign(goroutine, Expr::reg(0, 64)), returned()]);
+    assert!(left.contains("    vlk_set_goroutine(a0);"), "{left}");
+
+    let again = printed(vec![call(true), store(g()), returned()]);
+    assert!(
+        again.contains("sub_1000();\n    g = vlk_goroutine();"),
+        "{again}"
+    );
+    // The caller finds it there without help.
+    let returned_to = printed(vec![store(g()), call(true), returned()]);
+    assert!(!returned_to.contains("goroutine()"), "{returned_to}");
+    // What a callee puts there is no concern of a function that does not read it.
+    let unread = printed(vec![call(true), returned()]);
+    assert!(!unread.contains("goroutine"), "{unread}");
+    let kept = printed(vec![call(false), store(g()), returned()]);
+    assert!(!kept.contains("goroutine()"), "{kept}");
+}
+
+#[test]
 fn a_jump_out_of_a_function_of_several_results_returns_them_all() {
     let mut ir = FunctionIr::single_block(
         Isa::X86_64,
@@ -2955,6 +3016,39 @@ fn a_register_keeps_its_own_bits_of_a_constant() {
     }
 }
 
+/// `v = a0; if (a1) v = (uint32_t)(a0 * 3); return v;`
+#[test]
+fn a_wide_variable_takes_the_part_of_a_value_its_register_keeps() {
+    let product = Expr::bin(BinOp::Mul, Expr::reg(0, 64), Expr::number(3));
+    let mut ir = FunctionIr::single_block(
+        Isa::RiscV64,
+        vec![
+            assign(VARIABLE_BASE, Expr::reg(0, 64)),
+            Stmt::brif(Cond::Eq, Expr::reg(1, 64), Expr::number(0), 0x20),
+        ],
+    );
+    ir.blocks.extend([
+        vlk_ir::ir::Block {
+            start: 0x10,
+            stmts: vec![Stmt::assign(RegRef::new(VARIABLE_BASE, 32), product)],
+        },
+        vlk_ir::ir::Block {
+            start: 0x20,
+            stmts: vec![Stmt::ret(Expr::reg(VARIABLE_BASE, 64))],
+        },
+    ]);
+    ir.ret_type = CType::U64;
+    ir.params = [0, 1]
+        .map(|index| Param {
+            index,
+            name: format!("a{index}"),
+            ty: CType::U64,
+        })
+        .to_vec();
+    let code = rendered(&ir);
+    assert!(code.contains("= (a0 * 3) & 0xffffffff;"), "{code}");
+}
+
 #[test]
 fn readonly_floating_views_reject_formals_written_or_read_after_a_clobber() {
     let low = vlk_arch::arch::aarch64::V0;
@@ -4320,6 +4414,21 @@ fn a_value_of_thousands_of_dependent_operations_is_printed() {
     let analysis = vlk_analysis::analysis::analyze(&program, &function, None).unwrap();
     let text = rendered(&analysis.ir);
     assert_eq!(text.matches('^').count(), STEPS);
+}
+
+#[test]
+fn what_other_objects_define_is_no_part_of_the_datum_before_it() {
+    let mut image = vlk_loader::loader::Image::from_code(Isa::X86_64, 0x1000, vec![0xc3]);
+    let mut outside = image.sections[0].clone();
+    outside.name = ".extern".to_owned();
+    (outside.vaddr, outside.size, outside.executable) = (0x2000, 0x200, false);
+    image.sections = vec![outside].into();
+    image.undefined = 0x2000..0x2200;
+    image.data_sizes = [(0x2000, 0xf0), (0x2100, 0xf0)].into();
+    assert_eq!(
+        crate::render::data_ranges(&image),
+        [(0x2000, 0xf0), (0x2100, 0xf0)]
+    );
 }
 
 fn debug_local(name: &str, slot: i64) -> vlk_types::types::DebugLocal {

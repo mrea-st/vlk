@@ -149,7 +149,8 @@ fn value(arg: Arg, ctx: &Ctx<'_>) -> String {
 pub(super) fn read(arg: Arg, dest: RegRef, ctx: &Ctx<'_>) -> String {
     let value = value(arg, ctx);
     if arg.float && ctx.known(dest.index).float.is_none() {
-        super::expr::float_bits(value, vlk_types::types::Precision::Double).text
+        let precision = vlk_types::types::Precision::Double;
+        super::expr::float_bits(super::int::Printed::float(value, precision, 13), precision).text
     } else {
         value
     }

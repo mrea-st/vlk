@@ -438,9 +438,14 @@ fn round(value: f64, rounding: Rounding) -> f64 {
     }
 }
 
-pub fn argument_bits(op: Operation) -> u32 {
-    u32::from(match op {
-        Operation::Rounded { operation, .. } => return argument_bits(operation.nearest()),
+/// The bits `op` reads of each of its arguments.
+pub fn argument_mask(op: Operation) -> u64 {
+    mask(u32::from(match op {
+        Operation::Rounded { operation, .. } => return argument_mask(operation.nearest()),
+        Operation::InterleaveHigh(_) | Operation::Widen { high: true, .. } => {
+            return mask(32) << 32;
+        }
+        Operation::InterleaveLow(_) | Operation::Widen { high: false, .. } => 32,
         Operation::FloatAdd(p)
         | Operation::FloatSub(p)
         | Operation::FloatMul(p)
@@ -475,9 +480,6 @@ pub fn argument_bits(op: Operation) -> u32 {
         } => 64,
         Operation::ReciprocalEstimate { .. } => 32,
         Operation::Lanes(..)
-        | Operation::InterleaveLow(_)
-        | Operation::InterleaveHigh(_)
-        | Operation::Widen { .. }
         | Operation::Narrow(_)
         | Operation::SignBits(_)
         | Operation::SumLanes(_)
@@ -509,7 +511,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::CountTrailingZeros(bits)
         | Operation::PopCount(bits)
         | Operation::ReverseBits(bits) => bits,
-    })
+    }))
 }
 
 /// Whether `op` on `args` faults instead of giving a value: a wide division

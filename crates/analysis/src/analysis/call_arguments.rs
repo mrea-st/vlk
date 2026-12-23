@@ -525,6 +525,15 @@ pub(super) fn set_up_arguments(
             // arguments, and one too few gives a wrong value. Where the
             // callee removes them, it would move the stack too far.
             let stacked = (certain || !convention.callee_removes_arguments()).then_some(stacked);
+            let in_memory = stacked
+                .as_deref()
+                .filter(|_| {
+                    args.is_none()
+                        && declared.is_none()
+                        && !registers.is_empty()
+                        && set.max(fixed) != Some(registers.len())
+                })
+                .map_or(Vec::new(), |stacked| stacked::in_memory(stacked).to_vec());
             if args.is_none()
                 && let Some(count) = declared
                     .or(set.max(fixed))
@@ -593,6 +602,10 @@ pub(super) fn set_up_arguments(
                 && !registers.iter().any(|register| written.contains(register))
             {
                 *args = Some(Vec::new());
+            }
+            if !in_memory.is_empty() {
+                *undecided |= !certain;
+                args.get_or_insert_default().extend(in_memory);
             }
             if let Some(address) = result_address {
                 args.get_or_insert_default().push(address.clone());

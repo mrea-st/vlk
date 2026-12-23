@@ -107,6 +107,8 @@ pub(crate) enum Form {
     /// A pointer converted to another or to an integer as wide, which keeps its bits:
     /// converted once more, it is converted from the start.
     Converted(Arc<Printed>),
+    /// The bits of the float.
+    Bits(Arc<Printed>),
 }
 
 /// The C type of a printed expression: an integer's is its `ty`.
@@ -266,7 +268,7 @@ impl Printed {
     /// without scaling by an element's size or converting to a number.
     pub(crate) fn address_integer(self) -> Printed {
         if let ValueKind::Float(precision) = self.kind {
-            crate::render::expr::float_bits(self.text, precision)
+            crate::render::expr::float_bits(self, precision)
         } else if self.is_pointer() {
             let exact = self.exact;
             let pointer = self.unconverted();

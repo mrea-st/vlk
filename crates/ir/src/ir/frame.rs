@@ -804,16 +804,7 @@ impl Frame {
         }
         let start = (!blocks.is_empty()).then(|| (0, State::on_entry(rules, read)));
         let mut follow = Follow::default();
-        let open = |block: &Block| {
-            matches!(
-                block.stmts.last(),
-                Some(Stmt {
-                    kind: StmtKind::Switch { open: true, .. },
-                    ..
-                })
-            )
-        };
-        if blocks.iter().any(open) {
+        if blocks.iter().any(super::cfg::has_unknown_cases) {
             follow.heights = forward_on_known_ways(&mut follow, blocks, cfg, start.clone())
                 .into_iter()
                 .map(|state| state?.displacement())

@@ -38,6 +38,27 @@ fn the_marks_of_the_linker_are_no_functions() {
     }
 }
 
+#[test]
+fn a_method_on_a_pointer_is_told_by_its_name() {
+    for (name, expected) in [
+        ("runtime.(*mheap).alloc", true),
+        (
+            "sync/atomic.(*Pointer[go.shape.struct { F int }]).Load",
+            true,
+        ),
+        ("time.Time.String", false),
+        ("runtime.(*mheap).alloc.func1", false),
+        (
+            "runtime.(*sweepLocked).sweep.(*mheap).freeSpan.func3",
+            false,
+        ),
+        ("runtime.(*mheap).alloc-fm", false),
+        ("runtime.gopanic", false),
+    ] {
+        assert_eq!(super::pointer_method(name), expected, "{name}");
+    }
+}
+
 fn table_image(isa: Isa) -> Image {
     let mut image = Image::from_code(isa, 0x1000, vec![0xc3; 64]);
     let mut data = vec![0; 184];

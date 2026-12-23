@@ -1100,3 +1100,30 @@ fn a_register_every_caller_leaves_unset_is_no_parameter() {
         assert_eq!(declared.matches(',').count() + 1, parameters, "{code}");
     }
 }
+
+/// What a function adds to the address of its own table is an index in its callers too.
+#[test]
+fn an_index_into_a_table_is_no_pointer_in_the_caller() {
+    let source = "const unsigned char table[64] = {1, 2, 3, 4, 5, 6, 7, 8};\n\
+         int pick(long i) { return table[i]; }\n\
+         int ask(long i) { return pick(i) + 1; }\n";
+    for target in [
+        "x86_64-linux-gnu",
+        "aarch64-linux-gnu",
+        "powerpc64le-linux-gnu",
+    ] {
+        let target_flag = format!("--target={target}");
+        let flags = [target_flag.as_str(), "-O2", "-fno-inline", "-fno-pic"];
+        let Some(mut binary) = common::compiler::object("table-index", &flags, source) else {
+            continue;
+        };
+        for name in ["pick", "ask"] {
+            let code = common::printed(&mut binary, name);
+            let line = code.lines().find(|line| line.ends_with(" {"));
+            assert!(
+                line.is_some_and(|line| !line.contains('*')),
+                "{target}: {code}"
+            );
+        }
+    }
+}

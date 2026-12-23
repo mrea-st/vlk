@@ -1102,3 +1102,42 @@ fn hard_float_functions_convert_wide_integers_and_take_floats_where_declared() {
         );
     }
 }
+
+/// The registers show that a function without debug information takes a float beside a
+/// 64-bit value. They tell their order under o32 only, where a float after an integer goes
+/// in a general register.
+#[test]
+fn floats_beside_wide_integers_are_parameters_without_debug_information() {
+    for (target, flags, float_first) in [
+        (
+            "riscv32-linux-gnu",
+            &["-march=rv32gc", "-mabi=ilp32d"][..],
+            false,
+        ),
+        ("powerpc-linux-gnu", &["-mhard-float"], false),
+        ("mipsel-linux-gnu", &["-mhard-float", "-mno-abicalls"], true),
+        ("mips-linux-gnu", &["-mhard-float", "-mno-abicalls"], true),
+    ] {
+        let beside = |name: &str, float: &str, wide: &str| {
+            if float_first {
+                format!("{name}({float}, {wide})")
+            } else {
+                format!("{name}({wide}, {float})")
+            }
+        };
+        printed_functions_run(
+            "hard-float-stripped",
+            target,
+            flags,
+            "long long sum(double x, long long y) { return (long long)(int)(x * 2) + y; }\n\
+             long long square(double x) { long long v = (int)(x * 2); return v * v; }\n\
+             float scaled(float x, long long y) { return x * 2 + (float)y; }\n",
+            &["sum", "square", "scaled"],
+            &format!(
+                "(int64_t){} == 0x700000002ll && square(-50000.5) == 10000200001ll && {} == 21474836480.0f",
+                beside("sum", "-1.5", "0x700000005ll"),
+                beside("scaled", "4294967296.0f", "0x300000000ll"),
+            ),
+        );
+    }
+}

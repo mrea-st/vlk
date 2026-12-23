@@ -227,6 +227,52 @@ fn values_a_register_held_one_after_another_become_one_variable() {
 }
 
 #[test]
+fn a_joined_variable_keeps_only_a_type_that_holds_the_values_of_all() {
+    // v1 = a0 & 0xffff; if (a1 != 0) v2 = v1; else v2 = a2 & high; return v2.
+    let (v1, v2) = (VARIABLE_BASE, VARIABLE_BASE + 1);
+    let masked =
+        |register, mask| Expr::bin(BinOp::And, Expr::reg(register, 64), Expr::number(mask));
+    let (short, word) = (CType::int(2, false), CType::int(4, false));
+    let jump = Stmt {
+        at: None,
+        kind: StmtKind::Br { target: 0x30 },
+    };
+    for (high, given, kept) in [
+        (0xffff_ffff, vec![(v1, short.clone())], None),
+        (
+            0xffff_ffff,
+            vec![(v1, short.clone()), (v2, word.clone())],
+            None,
+        ),
+        (0xff, vec![(v1, short.clone())], Some(short)),
+        (0xffff_ffff, vec![(v1, word.clone())], Some(word)),
+    ] {
+        let mut ir = FunctionIr::single_block(
+            Isa::X86_64,
+            vec![
+                assign(v1, masked(7, 0xffff)),
+                Stmt::brif(Cond::Eq, Expr::reg(6, 64), Expr::number(0), 0x20),
+            ],
+        );
+        for (start, stmts) in [
+            (0x10, vec![assign(v2, Expr::reg(v1, 64)), jump.clone()]),
+            (0x20, vec![assign(v2, masked(2, high))]),
+            (0x30, vec![Stmt::ret(Expr::reg(v2, 64))]),
+        ] {
+            ir.blocks.push(Block { start, stmts });
+        }
+        ir.value_types = given.into_iter().collect();
+        coalesce_copies(&mut ir);
+        assert!(
+            matches!(&ir.blocks[2].stmts[0].kind, StmtKind::Assign { dest, .. } if dest.index == v1),
+            "{}",
+            ir.render()
+        );
+        assert_eq!(ir.value_types.get(&v1), kept.as_ref(), "{}", ir.render());
+    }
+}
+
+#[test]
 fn a_register_reused_for_a_pointer_copy_keeps_the_values_apart() {
     // v1 = a0 + 1; v2 = v1 * 2; v3 = a1 + 3; v4 = v3; return *v4 + v2,
     // with v1 and v3 from one register: v3 moves on to an address, so

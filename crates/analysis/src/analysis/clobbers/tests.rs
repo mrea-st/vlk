@@ -967,3 +967,29 @@ fn a_vector_register_past_the_first_ones_is_changed_where_a_way_writes_it() {
     ];
     assert_eq!(changed(restored), Vec::<u16>::new());
 }
+
+#[test]
+fn a_function_of_go_that_sets_the_goroutine_says_so() {
+    for (convention, sp) in [(Convention::GoAmd64, 4), (Convention::GoArm64, 31)] {
+        let goroutine = convention.goroutine().unwrap();
+        let blocks = [block(0x1000, vec![assign(goroutine, reg(0)), ret()])];
+        let changed = clobbers(&blocks, convention, sp).unwrap();
+        assert!(changed.contains(goroutine), "{convention:?}");
+    }
+}
+
+#[test]
+fn go_code_that_reloads_the_goroutine_keeps_it() {
+    use vlk_arch::arch::x86::FS_BASE;
+    let slot = Expr::bin(BinOp::Add, reg(FS_BASE), Expr::number((-8i64) as u64));
+    let blocks = [block(
+        0x1000,
+        vec![
+            assign(14, Expr::number(0)),
+            assign(14, Expr::load(slot, 8)),
+            ret(),
+        ],
+    )];
+    let changed = clobbers(&blocks, Convention::GoAmd64, 4).unwrap();
+    assert!(!changed.contains(14));
+}

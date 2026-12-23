@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::walk::{Graph, Walk, Way, walk};
 use vlk_ir::ir::memory::NARROW_FRAME;
-use vlk_ir::ir::{BinOp, Block, Call, Expr, RegRef, Stmt, StmtKind, cfg, visit};
+use vlk_ir::ir::{
+    BinOp, Block, Call, Expr, MachineInstruction, RegRef, Stmt, StmtKind, cfg, visit,
+};
 
 /// The registers holding an address in the function's frame, each with how
 /// far past the stack pointer's entry value it points.
@@ -470,16 +472,31 @@ pub fn frame_kept(blocks: &[Block], sp: u16, narrow: bool) -> bool {
     })
 }
 
-/// Whether the function makes a call before it hands out an address of its frame, `entries`
-/// being what is held of it on entry to each block.
-pub fn calls_first(blocks: &[Block], entries: &[FrameAddresses], sp: u16) -> bool {
+/// Whether the function makes a call or orders its memory accesses before it hands out an
+/// address of its frame, `entries` being what is held of it on entry to each block.
+pub fn private_first(blocks: &[Block], entries: &[FrameAddresses], sp: u16) -> bool {
     blocks.iter().zip(entries).any(|(block, entry)| {
         let mut state = entry.clone();
         block.stmts.iter().any(|stmt| {
-            let first = stmt.call().is_some() && state.kept_past(stmt, sp);
+            let leaves = stmt.call().is_some() || orders_memory(stmt);
+            let first = leaves && state.kept_past(stmt, sp);
             first || state.step(stmt, sp).is_none()
         })
     })
+}
+
+/// Whether `stmt` lets other threads' writes be seen and itself writes at most where its
+/// operands point.
+pub fn orders_memory(stmt: &Stmt) -> bool {
+    vlk_ir::ir::memory::memory_ordering_barrier(stmt)
+        && !matches!(
+            &stmt.kind,
+            StmtKind::Machine {
+                instruction: MachineInstruction::ArmCacheZero
+                    | MachineInstruction::ArmExclusive { .. },
+                ..
+            }
+        )
 }
 
 /// How far each statement of each block finds the stack pointer from its

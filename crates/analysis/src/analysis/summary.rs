@@ -1915,10 +1915,10 @@ fn kinds_of(
                 .enumerate()
                 .take(32)
                 .filter(|(_, register)| {
-                    signature
-                        .params
-                        .iter()
-                        .any(|param| param.index == **register && param.ty.is_pointer())
+                    let mut params = signature.params.iter();
+                    let mut accesses = signature.accesses.iter();
+                    params.any(|param| param.index == **register && param.ty.is_pointer())
+                        || accesses.any(|access| access.register == **register)
                 })
                 .fold(
                     runtime.map_or(0, vlk_prototypes::prototypes::Prototype::pointers),

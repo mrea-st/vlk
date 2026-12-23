@@ -1239,6 +1239,29 @@ fn a_table_whose_cases_lead_back_to_its_jump_keeps_its_address() {
 }
 
 #[test]
+fn an_address_a_register_holds_is_no_part_of_the_index() {
+    // r3 = the table + 0x100; r0 = a byte ^ 1; goto *(t + *(t + r0 * 4)), t = r3 - 0x100
+    let base = || Expr::bin(BinOp::Sub, Expr::reg(3, 64), Expr::number(0x100));
+    let scaled = Expr::bin(BinOp::Shl, Expr::reg(0, 64), Expr::number(2));
+    let entry = Expr::Load {
+        addr: Box::new(Expr::bin(BinOp::Add, base(), scaled)),
+        width: 4,
+        signed: true,
+    };
+    let blocks = blocks_of(vec![vec![
+        set(3, Expr::number(TABLE + 0x100)),
+        set(0, Expr::bin(BinOp::Xor, byte_at(5), Expr::number(1))),
+        Stmt::jump(Expr::bin(BinOp::Add, entry, base())),
+    ]]);
+    let recovered = recover(&blocks, &table_of(6), START..TABLE, &FxHashSet::default());
+    let [table] = &recovered[..] else {
+        panic!("{recovered:?}");
+    };
+    assert_eq!(labels(table), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(table.index, Expr::reg(0, 64));
+}
+
+#[test]
 fn an_index_set_before_the_loop_and_by_the_cases_is_read() {
     let mut blocks = loop_through_a_table();
     let index = blocks[1].stmts.remove(0);

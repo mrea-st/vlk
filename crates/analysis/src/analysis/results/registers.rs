@@ -44,7 +44,9 @@ pub(crate) fn result_registers(program: &Program, addr: u64) -> Vec<ResultRegist
     let integers = if floats.is_empty() || further > 0 {
         further + 1
     } else if !convention.go_registers() {
-        usize::from(first_integer_used(program, addr))
+        // Of one float alone the code shows only that an integer comes with it.
+        let made = floats.len() == 1 && floats_made(program, addr, PASSED_ON) == 1;
+        usize::from(made || first_integer_used(program, addr))
     } else if let Some(stated) = super::stated_results(image, addr) {
         stated
     } else {
@@ -362,9 +364,11 @@ fn floats_read(program: &Program, addr: u64) -> Vec<Option<Precision>> {
 
 /// How many floats the code of the function at `addr`, outside Go, shows it to return in a
 /// structure: up to the last register past the first in which it leaves a value that
-/// serves nothing else, or as many as a call left whose structure it keeps. Where the
-/// function has callers, they tell whether it returns what a call left. `passes` is the
-/// number of calls in a row whose floats it may return.
+/// serves nothing else, or as many as a call left whose structure it keeps. One is the
+/// member beside an integer that the code makes for nothing else either, unless all
+/// callers leave one of the two alone. Where the function has callers, they tell whether
+/// it returns what a call left. `passes` is the number of calls in a row whose floats it
+/// may return.
 fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
     program.facts().floats_made.get_or((addr, passes), || {
         let image = program.image();
@@ -381,7 +385,10 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
                 return 0;
             };
             if undeclared(image, callee) {
-                floats_left(program, callee, passes).len()
+                // One alone may be all that it returns.
+                Some(floats_left(program, callee, passes).len())
+                    .filter(|left| *left > 1)
+                    .unwrap_or(0)
             } else if floats_unstated(image, callee) {
                 floats_made(program, callee, passes)
             } else {
@@ -394,21 +401,42 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
                 super::super::summary::whole(image, addr, &blocks),
                 addr,
                 &registers,
-                &|stmt| Some(floats[..of_call(stmt)].to_vec()),
+                &|stmt| {
+                    let count = of_call(stmt);
+                    let beside = if count == 1 { &integers[..1] } else { &[] };
+                    Some([beside, &floats[..count]].concat())
+                },
             );
-            made.map_or_else(Vec::new, |made| {
-                let floats = made[integers.len()..].iter();
-                floats.map(|made| *made != Made::Nothing).collect()
-            })
+            made.unwrap_or_default()
         };
         let stmts = || blocks.iter().flat_map(|block| &block.stmts);
-        let assigned = stmts().any(|stmt| {
-            matches!(&stmt.kind, StmtKind::Assign { dest, .. }
-                if floats.iter().skip(1).any(|register| *register == dest.index))
-        });
-        let own = if assigned {
-            let last = made(&|_| 0).iter().rposition(|made| *made);
-            last.filter(|last| *last > 0).map_or(0, |last| last + 1)
+        let assigned = |registers: &[u16]| {
+            stmts().any(|stmt| {
+                matches!(&stmt.kind, StmtKind::Assign { dest, .. }
+                    if registers.contains(&dest.index))
+            })
+        };
+        let mixed =
+            convention.mixed_results() && assigned(&integers[..1]) && assigned(&floats[..1]);
+        let own = if mixed || assigned(floats.get(1..).unwrap_or_default()) {
+            let made = made(&|_| 0);
+            let (of_integers, of_floats) = made.split_at(integers.len().min(made.len()));
+            let last = of_floats.iter().rposition(|made| made.shown());
+            let left_alone = |one, other| super::left_alone_by_callers(program, addr, one, other);
+            match last {
+                Some(0)
+                    if mixed
+                        && of_floats[0] == Made::Own
+                        && of_integers[0] == Made::Own
+                        && !of_integers[1..].iter().any(|made| made.shown())
+                        && !left_alone(integers[0], floats[0])
+                        && !left_alone(floats[0], integers[0]) =>
+                {
+                    1
+                }
+                Some(0) | None => 0,
+                Some(last) => last + 1,
+            }
         } else {
             0
         };
@@ -417,11 +445,16 @@ fn floats_made(program: &Program, addr: u64, passes: u8) -> usize {
         } else {
             0
         };
-        if passed > own.max(1) && made(&of_call).iter().take(passed).skip(1).all(|made| *made) {
-            passed
-        } else {
-            own
-        }
+        let keeps = || {
+            let made = made(&of_call);
+            let kept = |at: usize| made.get(at).is_none_or(|made| made.shown());
+            if passed == 1 {
+                kept(0) && kept(integers.len())
+            } else {
+                (1..passed).all(|at| kept(integers.len() + at))
+            }
+        };
+        if passed > own && keeps() { passed } else { own }
     })
 }
 
@@ -505,6 +538,79 @@ mod tests {
         let results = results_of_code(Isa::X86_64, &code, &[0, 9]);
         assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
         assert!(results[1].len() < 2, "{:?}", results[1]);
+    }
+
+    #[test]
+    fn a_function_that_leaves_the_first_register_unset_returns_no_second() {
+        // test edi, edi; `skip`; mov eax, 1; mov edx, 2; ret
+        // push rax; call 0; mov eax, edx; pop rcx; ret
+        let code = |skip: [u8; 2]| {
+            [
+                &[0x85, 0xff][..],
+                &skip,
+                &[0xb8, 1, 0, 0, 0, 0xba, 2, 0, 0, 0, 0xc3],
+                &[0x50, 0xe8, 0xeb, 0xff, 0xff, 0xff, 0x89, 0xd0, 0x59, 0xc3],
+            ]
+            .concat()
+        };
+        let nops = results_of_code(Isa::X86_64, &code([0x90, 0x90]), &[0, 15]);
+        assert_eq!(nops[0].len(), 2, "{:?}", nops[0]);
+        let je = results_of_code(Isa::X86_64, &code([0x74, 0x05]), &[0, 15]);
+        assert!(je[0].len() < 2, "{:?}", je[0]);
+    }
+
+    #[test]
+    fn an_integer_and_a_float_made_for_nothing_else_are_both_returned() {
+        // lea rax, [rdi + 1]; addsd xmm0, xmm0; ret
+        let both = [0x48, 0x8d, 0x47, 0x01, 0xf2, 0x0f, 0x58, 0xc0, 0xc3];
+        let results = results_of_code(Isa::X86_64, &both, &[0]);
+        assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
+        // The same, and push rax; addsd xmm0, xmm0; call 0; pop rcx; ret
+        let passed_on = [
+            0x48, 0x8d, 0x47, 0x01, 0xf2, 0x0f, 0x58, 0xc0, 0xc3, 0x50, 0xf2, 0x0f, 0x58, 0xc0,
+            0xe8, 0xed, 0xff, 0xff, 0xff, 0x59, 0xc3,
+        ];
+        let results = results_of_code(Isa::X86_64, &passed_on, &[0, 9]);
+        assert_eq!(results[0], named(&[(0, "int64_t"), (18, "double")]));
+        assert_eq!(results[1], results[0]);
+        // lea rax, [rdi + 1]; cvtsi2sd xmm0, rax; ret
+        let one = [0x48, 0x8d, 0x47, 0x01, 0xf2, 0x48, 0x0f, 0x2a, 0xc0, 0xc3];
+        let results = results_of_code(Isa::X86_64, &one, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
+        // addsd xmm0, xmm0; cvttsd2si rax, xmm0; ret
+        let other = [0xf2, 0x0f, 0x58, 0xc0, 0xf2, 0x48, 0x0f, 0x2c, 0xc0, 0xc3];
+        let results = results_of_code(Isa::X86_64, &other, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
+        // mov rax, rdi; mul rsi; cvtsi2sd xmm0, rdx; ret
+        let high = [
+            0x48, 0x89, 0xf8, 0x48, 0xf7, 0xe6, 0xf2, 0x48, 0x0f, 0x2a, 0xc2, 0xc3,
+        ];
+        let results = results_of_code(Isa::X86_64, &high, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
+    }
+
+    #[test]
+    fn the_address_a_switch_goes_to_is_not_returned_beside_a_float() {
+        let mut code = vec![
+            // cmp edi, 3; ja 0x2d; mov eax, edi; lea rcx, [rip + 0x37]
+            0x83, 0xff, 0x03, 0x77, 0x28, 0x89, 0xf8, 0x48, 0x8d, 0x0d, 0x32, 0x00, 0x00, 0x00,
+            // movsxd rax, dword ptr [rcx + 4*rax]; add rax, rcx; jmp rax
+            0x48, 0x63, 0x04, 0x81, 0x48, 0x01, 0xc8, 0xff, 0xe0,
+            // 0x17: addsd xmm0, xmm1; ret
+            0xf2, 0x0f, 0x58, 0xc1, 0xc3, // 0x1c: mulsd xmm0, xmm1; ret
+            0xf2, 0x0f, 0x59, 0xc1, 0xc3, // 0x21: subsd xmm0, xmm1; ret
+            0xf2, 0x0f, 0x5c, 0xc1, 0xc3, // 0x26: divsd xmm0, xmm1; ret
+            0xf2, 0x0f, 0x5e, 0xc1, 0xc3,
+        ];
+        code.resize(0x2d, 0x90);
+        // 0x2d: sqrtsd xmm0, xmm1; ret
+        code.extend([0xf2, 0x0f, 0x51, 0xc1, 0xc3]);
+        code.resize(0x40, 0xcc);
+        for case in [0x17_i32, 0x1c, 0x21, 0x26] {
+            code.extend((case - 0x40).to_le_bytes());
+        }
+        let results = results_of_code(Isa::X86_64, &code, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
     }
 
     #[test]

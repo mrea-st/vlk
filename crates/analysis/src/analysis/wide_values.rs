@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vlk_base::target::Isa;
-use vlk_ir::ir::visit::for_each_expr_read;
+use vlk_ir::ir::visit::{for_each_expr_read, reads_memory};
 use vlk_ir::ir::{BinOp, Call, CallOutput, Expr, Operation, Stmt, StmtKind};
 use vlk_loader::loader::Image;
 use vlk_loader::loader::dwarf::FunctionTypes;
@@ -207,10 +207,10 @@ fn read(program: &Program, address: u64, passes: u8) -> Option<WideValues> {
     }
     let lows = low_halves(convention);
     let first = *lows.first()?;
-    // Either the vector or a scalar in another register is what it returns.
+    // Either the vector or scalars in other registers are what it returns.
     let mut returned = vec![first, upper_half(image.isa, first), vlk_arch::arch::RETURN];
-    let float = convention.float_results().first().copied();
-    returned.extend(float.filter(|float| *float != first));
+    let floats = convention.float_results().iter();
+    returned.extend(floats.filter(|float| !lows.contains(float)));
     let scalars = 2..returned.len();
     let returned = returned.into_iter().map(|register| Expr::reg(register, 64));
     let returned = Expr::apply(Operation::Results, returned.collect());
@@ -495,11 +495,30 @@ impl<'a> Values<'a> {
                     }
                     // What masks a value may be loaded before.
                     None if masked && matches!(expr, Expr::Load { .. }) => {}
+                    None if self.constant(value) => found.push((value, Origin::Constant)),
                     None => found.push((value, Origin::Made(None))),
                 },
             }
         }
         found
+    }
+
+    /// Whether instructions compute `value` from constants alone.
+    fn constant(&self, value: u16) -> bool {
+        let mut seen = FxHashSet::default();
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            if !seen.insert(value) {
+                continue;
+            }
+            match self.made.get(&value) {
+                Some(Made::Computed(expr)) if !reads_memory(expr) => {
+                    for_each_expr_read(expr, &mut |value| pending.push(value));
+                }
+                _ => return false,
+            }
+        }
+        true
     }
 
     /// What each return leaves in the registers `at` of those it lists.

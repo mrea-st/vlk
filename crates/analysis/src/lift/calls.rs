@@ -1663,13 +1663,29 @@ fn placed_call(
         Some(target) => crate::lift::convention_of(program, target),
         None => crate::lift::language_convention(image, caller),
     };
-    if convention.go_write_barrier() {
+    if let Some(registers) =
+        target.and_then(|target| crate::lift::write_barrier_arguments(image, target))
+    {
+        // One that takes the pointer to write returns no buffer.
+        let clobbers = (registers.len() == 2).then(|| {
+            let mut clobbers: Registers = convention.clobbered().iter().copied().collect();
+            for result in convention.results() {
+                clobbers.remove(*result);
+            }
+            clobbers
+        });
         return Stmt {
             at: None,
             kind: StmtKind::Call(Call {
                 target,
-                args: Some(Vec::new()),
-                outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, None),
+                args: Some(
+                    registers
+                        .iter()
+                        .map(|register| Expr::reg(*register, 64))
+                        .collect(),
+                ),
+                outputs: vlk_ir::ir::fallback_call_outputs(convention, image.isa, clobbers),
+                clobbers,
                 ..Call::new(kind, convention)
             }),
         };

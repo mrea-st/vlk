@@ -609,8 +609,13 @@ fn render_with(
     for value in &segment_bases {
         names.insert(value.register, &value.name);
     }
-    let mut call_outputs =
-        calls::Outputs::new(printed.as_ref().unwrap_or(ir), &machine, &mut taken);
+    let goroutine = super::goroutine::Goroutine::of(ir, &mut taken);
+    let mut call_outputs = calls::Outputs::new(
+        printed.as_ref().unwrap_or(ir),
+        &machine,
+        goroutine.as_ref(),
+        &mut taken,
+    );
     if !symbols.objc_selectors.is_empty() {
         call_outputs.find_selector_slots(ir);
     }
@@ -719,6 +724,7 @@ fn render_with(
         block_addresses,
         jump_provider: vacant_name("vlk_jump_target", &mut taken),
         condition_provider: vacant_name("vlk_unknown_condition", &mut taken),
+        goroutine,
         isa: ir.isa,
         results: results.clone(),
         void_return: interface.ret_type == CType::Void,
@@ -1182,6 +1188,22 @@ fn provider_prototypes(
             "int {}(const char *condition);",
             ctx.condition_provider
         )));
+    }
+    if let Some(goroutine) = &ctx.goroutine {
+        for (name, declaration) in [
+            (
+                &goroutine.read,
+                format!("uint64_t {}(void);", goroutine.read),
+            ),
+            (
+                &goroutine.write,
+                format!("void {}(uint64_t);", goroutine.write),
+            ),
+        ] {
+            if code_names.contains(name.as_str()) {
+                prototypes.push(Definition::helper(declaration));
+            }
+        }
     }
     for value in providers.segment_bases {
         let provider = &value.base.provider;

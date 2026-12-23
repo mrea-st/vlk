@@ -246,12 +246,17 @@ fn a_float_from_an_unknown_callee_is_a_long_double() {
 fn a_long_double_a_call_returns_is_taken_whole() {
     let source = "\
         extern long double outside(long double);\n\
+        extern int both(int, long double, int, long double);\n\
+        int two(int c, long double x, long double y) { return both(c, x + 1, 5, y); }\n\
         long double passed(long double x) { return outside(x); }\n\
         long double added(long double x) { return outside(x) + 1; }\n\
         long double chosen(int c, long double x) { if (c) return outside(x); return x; }\n\
         long double through(long double (*f)(void)) { return f() + 1; }\n\
         void rounded(double *to, long double x) { *to = passed(x); }\n";
-    for target in ["i386-linux-gnu", "x86_64-linux-gnu"] {
+    for (target, chosen) in [
+        ("i386-linux-gnu", "outside(v"),
+        ("x86_64-linux-gnu", "outside(a0, v"),
+    ] {
         for level in ["-O1", "-O2"] {
             let Some(mut binary) = common::compiler::object(
                 "x87-call-result",
@@ -264,6 +269,10 @@ fn a_long_double_a_call_returns_is_taken_whole() {
                 ("passed", "long double passed("),
                 ("added", "long double added("),
                 ("chosen", "long double chosen("),
+                // No integer register takes one, so it goes on the stack before they are full.
+                ("chosen", chosen),
+                ("two", " + 1.0f, "),
+                ("two", "a2);"),
                 ("through", "(long double (*)())"),
                 ("rounded", "(double)"),
             ] {

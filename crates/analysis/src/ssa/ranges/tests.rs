@@ -327,7 +327,22 @@ fn range_simplification_makes_only_the_changes_the_bounds_prove() {
         ])
     };
     let index = Expr::reg(RDI, 32);
+    // rdi * 4 >> by
+    let shifted = |by: u64| {
+        let product = Expr::bin(BinOp::Mul, Expr::reg(RDI, 64), Expr::number(4));
+        Expr::bin(BinOp::Shr, product, Expr::number(by))
+    };
     let rows: Vec<(&str, FunctionIr, Changes)> = vec![
+        (
+            "a product that cannot wrap is shifted back",
+            below(8, shifted(2)),
+            Changes { shifts: 1, ..none },
+        ),
+        (
+            "a product that may wrap keeps its shift",
+            below(1 << 63, shifted(2)),
+            none,
+        ),
         (
             "a mask the true edge of a bounds check makes redundant",
             below(
