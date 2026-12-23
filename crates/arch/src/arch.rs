@@ -411,6 +411,20 @@ pub fn stores_constant(isa: Isa, value: u64) -> bool {
     }
 }
 
+/// The high half of the vector register whose low half is `low`, where instructions name the
+/// two only together.
+#[must_use]
+pub fn high_half(isa: Isa, low: u16) -> Option<u16> {
+    let high = match isa {
+        Isa::Arm32 => return None,
+        Isa::PowerPc | Isa::PowerPc64 if (powerpc::F0..powerpc::F0 + 32).contains(&low) => {
+            low - powerpc::F0 + powerpc::VS_SECOND
+        }
+        _ => low + 1,
+    };
+    (vector_half(isa, low) == Some(false) && vector_half(isa, high) == Some(true)).then_some(high)
+}
+
 /// Whether `index` is half of a vector register: Some(true) for a high
 /// half, Some(false) for a low one, which also holds a scalar float.
 #[must_use]

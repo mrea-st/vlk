@@ -28,9 +28,25 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # A commit that passed on work is not checked again when it reaches main.
+  earlier:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      passed: ${{ steps.runs.outputs.passed }}
+    steps:
+      - id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/ci.yml/runs?branch=work&event=push&status=success&head_sha=${{ github.sha }}
+        run: echo "passed=$(gh api "$RUNS" --jq '.total_count > 0')" >> "$GITHUB_OUTPUT"
+
   # The Rust version comes from rust-toolchain.toml.
   lint:
-    if: github.event_name != 'workflow_dispatch'
+    needs: earlier
+    if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -46,7 +62,8 @@ jobs:
   # The seconds every test took in the last run that finished, as one table for
   # all the test jobs; tests/test_seconds.tsv stands in when no run left them.
   plan:
-    if: github.event_name != 'workflow_dispatch'
+    needs: earlier
+    if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -71,7 +88,8 @@ jobs:
   # whose compiler versions are pinned; each test job runs its share from the
   # archive instead of building them again.
   build:
-    if: github.event_name != 'workflow_dispatch'
+    needs: earlier
+    if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -86,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/reference
         with:
-          publish: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          publish: ${{ github.event_name == 'push' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: >
           docker run --rm
@@ -109,7 +127,8 @@ jobs:
   # crate from vlk-analysis up is compiled again, so they run beside the build
   # rather than hold up the tests that wait for it.
   validator:
-    if: github.event_name != 'workflow_dispatch'
+    needs: earlier
+    if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -135,7 +154,6 @@ jobs:
   # The tests are shared among five runners by the seconds each took, so no
   # runner gets several of the longest.
   test:
-    if: github.event_name != 'workflow_dispatch'
     needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -232,7 +250,7 @@ jobs:
 
   # Kept only from a run whose test jobs all ended, so the table has every test.
   seconds:
-    if: github.event_name != 'workflow_dispatch' && !cancelled()
+    if: needs.test.result != 'skipped' && !cancelled()
     needs: test
     runs-on: ubuntu-24.04
     steps:
@@ -252,7 +270,8 @@ jobs:
   # run left, seeded again from the small fixtures. A crash fails the job and
   # its input is kept as an artifact, to add to tests/data/robustness.
   fuzz:
-    if: github.event_name != 'workflow_dispatch'
+    needs: earlier
+    if: needs.earlier.outputs.passed == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:

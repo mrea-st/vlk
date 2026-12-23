@@ -128,6 +128,14 @@ pub fn detect(bytes: &[u8]) -> Option<Report> {
     })
 }
 
+/// Whether the `upx` program on PATH may read a file that the built-in decoder does not
+/// support. The file is untrusted input to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpxProgram {
+    Allowed,
+    Refused,
+}
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -274,7 +282,7 @@ fn wait_decoder(child: &mut Decoder, time_limit: Duration) -> Result<()> {
     }
 }
 
-pub(super) fn unpack(bytes: &[u8], report: &mut Report) -> Result<Vec<u8>> {
+pub(super) fn unpack(bytes: &[u8], report: &mut Report, upx: UpxProgram) -> Result<Vec<u8>> {
     if bytes.len() as u64 > MAX_FILE_SIZE {
         return Err(Error::Packed("UPX input exceeds 128 MiB".to_owned()));
     }
@@ -294,6 +302,11 @@ pub(super) fn unpack(bytes: &[u8], report: &mut Report) -> Result<Vec<u8>> {
         }
         Err(DecodeError::Unsupported(cause)) => cause,
     };
+    if upx == UpxProgram::Refused {
+        return Err(Error::Packed(format!(
+            "unsupported built-in UPX variant ({cause}); the upx program on PATH may recover it: open the file with --upx, or with upx: true from a script or MCP"
+        )));
+    }
     report.method = "upx -d (direct decoder fallback)".to_owned();
     match unpack_external(bytes) {
         Ok(output) => Ok(output),

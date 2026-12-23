@@ -118,19 +118,22 @@ fn unsupported_variants_name_the_reason_when_upx_is_unavailable() {
         fs::read(common::root().join("tests/data/upx/x86_64.nrv2b.filter49.exe")).unwrap();
     bytes.extend_from_slice(b"file overlay");
     fs::write(&input, bytes).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
-        .env("PATH", no_tools)
-        .env("TMPDIR", &*directory)
-        .args(["-D", "--cache", "off"])
-        .arg(input)
-        .arg("add3")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.contains("unsupported built-in UPX variant (PE file overlay)"),
-        "{error}"
-    );
-    assert!(error.contains("fallback failed"), "{error}");
+    for (allowed, expected) in [(false, "--upx"), (true, "fallback failed")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_vlk"))
+            .env("PATH", &no_tools)
+            .env("TMPDIR", &*directory)
+            .args(["-D", "--cache", "off"])
+            .args(allowed.then_some("--upx"))
+            .arg(&input)
+            .arg("add3")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("unsupported built-in UPX variant (PE file overlay)"),
+            "{error}"
+        );
+        assert!(error.contains(expected), "{error}");
+    }
 }

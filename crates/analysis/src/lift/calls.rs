@@ -362,7 +362,7 @@ impl Calls {
             return Some(next);
         }
         let kind = *kind;
-        let mut call = placed_call(kind, program, summaries, target, self.start);
+        let mut call = call(kind, program, summaries, target, self.start);
         if leaves_extended(&stmts[index]) {
             leave_extended(&mut call);
         }
@@ -533,20 +533,9 @@ pub(super) fn count_formats(
         return;
     }
     keep_registers_over_thread_locals(image, rules, extra_targets, blocks);
-    let holds = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| {
-            takes_further(image, summaries, stmt)
-                || unread_arguments(image, summaries, stmt).next().is_some()
-        })
-        .then(|| Held::at_entries(program, summaries, convention, blocks));
+    let holds = Held::before_calls(program, summaries, convention, blocks);
     let counts = counts_floats_in(convention);
-    let handed = blocks
-        .iter()
-        .flat_map(|block| &block.stmts)
-        .any(|stmt| takes_further(image, summaries, stmt))
-        .then(|| Handed::new(program, blocks));
+    let handed = holds.is_some().then(|| Handed::new(program, blocks));
     let formatted = |stmt: &Stmt| {
         matches!(
             &stmt.kind,
@@ -565,7 +554,9 @@ pub(super) fn count_formats(
         // The slots whose words registers were loaded from, where the
         // address is known: a call through one reaches what the slot holds.
         let mut loaded = rustc_hash::FxHashMap::<u16, Expr>::default();
-        let mut held = holds.as_ref().map(|holds| holds[position]);
+        let mut passed = handed
+            .as_ref()
+            .zip(holds.as_ref().map(|holds| holds[position]));
         for stmt in &mut block.stmts {
             let through = match &mut stmt.kind {
                 StmtKind::Call(Call {
@@ -577,18 +568,10 @@ pub(super) fn count_formats(
             format_call_lifted(image, stmt, through.as_ref(), |expr| {
                 super::constants::value(&known, expr, image, rules).map(|(value, _)| value)
             });
-            if let Some(held) = &mut held {
-                drop_unset(image, summaries, stmt, |argument| {
-                    let register = argument.register;
-                    held.set.contains(register)
-                        || (argument.declared && held.written.contains(register))
-                        || (held.own.contains(register)
-                            && (argument.single || !held.singles.contains(register)))
-                });
+            if let Some((handed, held)) = &mut passed {
+                drop_unset(summaries, stmt, held, handed);
                 let constant = |register| known.registers.get(&register).map(|(value, _)| *value);
-                if let Some(handed) = &handed {
-                    count_further(summaries, stmt, held, handed, constant);
-                }
+                count_further(summaries, stmt, held, handed, constant);
                 held.pass(stmt, counts);
             }
             note_loaded(&mut loaded, stmt, |expr| {
@@ -813,8 +796,8 @@ impl Held {
     }
 
     /// What each block starts with, where a call to a function that takes further
-    /// arguments is not counted yet.
-    fn before_further(
+    /// arguments is not counted yet or one passes an argument that is not read.
+    fn before_calls(
         program: &vlk_program::program::Program,
         summaries: Summaries<'_>,
         convention: Convention,
@@ -824,7 +807,10 @@ impl Held {
         blocks
             .iter()
             .flat_map(|block| &block.stmts)
-            .any(|stmt| takes_further(image, summaries, stmt))
+            .any(|stmt| {
+                takes_further(image, summaries, stmt)
+                    || unread_arguments(image, summaries, stmt).next().is_some()
+            })
             .then(|| Self::at_entries(program, summaries, convention, blocks))
     }
 
@@ -887,15 +873,16 @@ fn takes_further(image: &Image, summaries: Summaries<'_>, stmt: &Stmt) -> bool {
             .is_some_and(|arguments| arguments.counted_by_call())
 }
 
-/// Counts the arguments of the calls that became calls to functions of the program
-/// after the blocks were lifted, by the formats their own blocks set.
+/// Settles the arguments of the calls that became calls to functions of the program
+/// after the blocks were lifted: counts them by the formats their own blocks set, and
+/// drops those that are neither read nor set.
 pub(crate) fn count_further_arguments(
     program: &vlk_program::program::Program,
     summaries: Summaries<'_>,
     convention: Convention,
     blocks: &mut [vlk_ir::ir::Block],
 ) {
-    let Some(holds) = Held::before_further(program, summaries, convention, blocks) else {
+    let Some(holds) = Held::before_calls(program, summaries, convention, blocks) else {
         return;
     };
     let counts = counts_floats_in(convention);
@@ -904,6 +891,7 @@ pub(crate) fn count_further_arguments(
         let mut constants = FxHashMap::<u16, u64>::default();
         for stmt in &mut block.stmts {
             let constant = |register| constants.get(&register).copied();
+            drop_unset(summaries, stmt, &held, &handed);
             count_further(summaries, stmt, &held, &handed, constant);
             held.pass(stmt, counts);
             vlk_ir::ir::visit::for_each_write(stmt, |register| {
@@ -972,17 +960,20 @@ pub(crate) fn unread_arguments<'a>(
     found.into_iter().flatten()
 }
 
-/// Passes 0 for each argument that the callee of `call` does not read and
-/// `holds` does not find in its register: a compiler need not set it for a
-/// callee it knows.
-fn drop_unset(
-    image: &Image,
-    summaries: Summaries<'_>,
-    call: &mut Stmt,
-    holds: impl Fn(&Unread) -> bool,
-) {
-    let unset: Vec<usize> = unread_arguments(image, summaries, call)
-        .filter(|argument| !holds(argument))
+/// Passes 0 for each argument that the callee of `call` does not read, where its register
+/// is not set for the call and holds no parameter that the function hands on: a compiler
+/// need not set it for a callee it knows.
+fn drop_unset(summaries: Summaries<'_>, call: &mut Stmt, held: &Held, handed: &Handed<'_>) {
+    let passed = |argument: &Unread| {
+        let register = argument.register;
+        held.set.contains(register)
+            || (argument.declared && held.written.contains(register))
+            || (held.entered.contains(register)
+                && (argument.single || !held.singles.contains(register))
+                && handed.parameter(register, held) == Some(true))
+    };
+    let unset: Vec<usize> = unread_arguments(handed.program.image(), summaries, call)
+        .filter(|argument| !passed(argument))
         .map(|argument| argument.position)
         .collect();
     if let StmtKind::Call(Call {
@@ -1624,25 +1615,11 @@ fn named_variadic(image: &Image, target: u64) -> bool {
         .is_some_and(|prototype| prototype.variadic)
 }
 
-/// As [`placed_call`], with 0 for each argument the callee does not read.
-pub(crate) fn call(
-    kind: CallKind,
-    program: &vlk_program::program::Program,
-    summaries: Summaries<'_>,
-    target: Option<u64>,
-    caller: u64,
-) -> Stmt {
-    let image = program.image();
-    let mut call = placed_call(kind, program, summaries, target, caller);
-    drop_unset(image, summaries, &mut call, |_| false);
-    call
-}
-
 /// A call to `target` from the function at `caller`, which calls a target
 /// it does not know with its own language's convention. A variadic library
 /// function's arguments are left to the analysis, which counts them from
 /// its format string or from the registers set before the call.
-fn placed_call(
+pub(crate) fn call(
     kind: CallKind,
     program: &vlk_program::program::Program,
     summaries: Summaries<'_>,
@@ -1880,7 +1857,7 @@ pub(super) fn tail_call(
     caller: u64,
     at: Option<u64>,
 ) -> Vec<Stmt> {
-    let call = placed_call(CallKind::Tail, program, summaries, Some(target), caller);
+    let call = call(CallKind::Tail, program, summaries, Some(target), caller);
     let mut stmts = vec![call.with_origin(at)];
     if summaries(target).noreturn {
         stmts.push(Stmt::trap());

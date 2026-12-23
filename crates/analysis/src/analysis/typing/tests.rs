@@ -1892,6 +1892,29 @@ fn stored(value: Expr, width: u8) -> Vec<Stmt> {
     vec![Stmt::store(Expr::reg(1, 32), value, width)]
 }
 
+/// The conversion to a float reads the sign, unless it reads a part of the word or, at
+/// twice its width, the word with its upper half clear.
+#[test]
+fn a_conversion_to_a_float_tells_the_sign_of_what_it_reads() {
+    let converted = |signed, bits, value| {
+        let op = vlk_ir::ir::Operation::IntToFloat {
+            signed,
+            bits,
+            to: vlk_types::types::Precision::Double,
+        };
+        let ir = FunctionIr::single_block(Isa::Arm32, returned(Expr::apply(op, vec![value])));
+        let evidence = super::SignEvidence::of(&ir);
+        (evidence.signed.contains(&7), evidence.unsigned.contains(&7))
+    };
+    let word = || Expr::reg(7, 32);
+    let byte = Expr::bin(BinOp::And, word(), Expr::number(0xff));
+    assert_eq!(converted(true, 32, word()), (true, false));
+    assert_eq!(converted(false, 32, word()), (false, true));
+    assert_eq!(converted(true, 64, word()), (false, true));
+    assert_eq!(converted(false, 32, byte), (false, false));
+    assert_eq!(converted(true, 32, Expr::reg(7, 64)), (false, false));
+}
+
 #[test]
 fn a_field_shifted_down_from_the_top_of_a_word_says_nothing_of_its_sign() {
     let word = || Expr::reg(7, 32);

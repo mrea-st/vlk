@@ -157,9 +157,9 @@
 
   globalThis.console = Object.freeze({ log, info: log, warn: log, error: log });
   globalThis.vlk = Object.freeze({
-    open: (path, { arch, member, raw, unpack, cache, project, signatures = [], defaultSignatures } = {}) => new Binary({
+    open: (path, { arch, member, raw, unpack, upx, cache, project, signatures = [], defaultSignatures } = {}) => new Binary({
       path,
-      options: { arch, member, raw, unpack, cache, project, signatures: { defaults: defaultSignatures !== false, files: signatures } },
+      options: { arch, member, raw, unpack, upx, cache, project, signatures: { defaults: defaultSignatures !== false, files: signatures } },
     }),
     buildSignatures: (path) => call("buildSignatures", { bin: { path } }),
    });

@@ -370,6 +370,10 @@ pub fn handle(
     request: Request,
     deadline: Option<Instant>,
 ) -> Result<Answer> {
+    session.guarded(|session| answer(session, request, deadline))
+}
+
+fn answer(session: &mut Session, request: Request, deadline: Option<Instant>) -> Result<Answer> {
     let Request { bin, operation } = request;
     let value = match operation {
         Operation::Similar {

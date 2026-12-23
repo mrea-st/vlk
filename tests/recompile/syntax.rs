@@ -881,10 +881,7 @@ fn exception_values_have_explicit_bindings() {
         vec![Stmt::ret(Expr::reg(vlk::ir::EXCEPTION, 64))],
     );
     let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-    assert!(
-        code.contains("return (uint8_t *)vlk_exception_value();"),
-        "{code}"
-    );
+    assert!(code.contains("return vlk_exception_value();"), "{code}");
     run_printed(
         &code,
         "void *vlk_exception_value(void) { return (void *)0x1234; }",

@@ -550,10 +550,12 @@ impl Interpreter<'_> {
                                 .map(|arg| self.machine.eval(arg))
                                 .collect::<Result<Vec<u64>, _>>()?,
                             // The registers its own convention passes, as a
-                            // system call's number and arguments.
+                            // system call's number and arguments, and last the
+                            // closure of a Go function value.
                             None => convention
                                 .arguments()
                                 .iter()
+                                .chain(&convention.closure())
                                 .map(|index| self.machine.register(*index))
                                 .collect(),
                         };

@@ -419,9 +419,11 @@ pub(super) fn assignment(stmt: &Stmt, ctx: &Ctx<'_>) -> Option<Assignment> {
         ..declared
     });
     let bits = declared.map_or(64, |declared| declared.bits);
-    // The register keeps its own bits of the value, where the variable holds more.
+    // The register keeps its own bits of the value, where the variable holds more. An address
+    // of a 32-bit target is a whole pointer in C.
     let kept = u32::from(dest.width);
-    let cut = (kept < bits && !expr::fits(value, kept, ctx)).then(|| value.clone().low(dest.width));
+    let cut = (kept < bits && !ctx.known(dest.index).address && !expr::fits(value, kept, ctx))
+        .then(|| value.clone().low(dest.width));
     let value = cut.as_ref().unwrap_or(value);
     let printed = expr::print_declared_value(value, ctx, declared);
     Some(Assignment::of(

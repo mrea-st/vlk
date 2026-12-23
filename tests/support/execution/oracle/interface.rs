@@ -389,6 +389,11 @@ impl Program {
         shown
     }
 
+    /// Whether the machine code at `address` is at hand.
+    pub fn has_code(&self, address: u64) -> bool {
+        self.lifted.contains_key(&address)
+    }
+
     /// The argument registers the machine code at `address` depends on.
     pub fn reads(&self, address: u64, data: &Data) -> Read {
         if let Some(read) = self.reads.lock().expect("the reads").get(&address) {

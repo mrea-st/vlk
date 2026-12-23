@@ -40,6 +40,27 @@ impl Session {
         }
     }
 
+    /// Does `work`, and answers with an error where it panics. What the binaries hold then
+    /// may be half changed, so they are closed, unsaved, and opened again when asked for.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one damaged file must not end a server with every other binary it has open"
+    )]
+    pub(crate) fn guarded<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let work = std::panic::AssertUnwindSafe(|| work(self));
+        std::panic::catch_unwind(work).unwrap_or_else(|panic| {
+            for (_, mut binary) in self.binaries.drain() {
+                drop(binary.cache.take());
+            }
+            self.recent.clear();
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied());
+            Err(Error::Internal(message.unwrap_or("a panic").to_owned()))
+        })
+    }
+
     /// Loads the file, or returns cached analysis when the file is unchanged.
     pub fn open(&mut self, path: &Path) -> Result<&mut Binary> {
         self.open_with(path, &OpenOptions::default())
@@ -123,7 +144,14 @@ impl Binary {
         let member = options.member.as_deref();
         let input = match options.raw {
             Some(_) => None,
-            None => Some(loader::Input::read(&path, member, &crate::lift::scan)),
+            None => {
+                let upx = if options.upx {
+                    loader::packed::UpxProgram::Allowed
+                } else {
+                    loader::packed::UpxProgram::Refused
+                };
+                Some(loader::Input::read(&path, member, upx, &crate::lift::scan))
+            }
         };
         let project_path = options.project.clone().unwrap_or_else(|| {
             let slice = match &input {

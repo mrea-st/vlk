@@ -476,12 +476,16 @@ pub fn parse<'a>(words: impl Iterator<Item = &'a str>) -> Vec<Called> {
 }
 
 /// Whether the printed code makes the calls the interpreter does. Both give
-/// an argument at the narrower of their widths.
+/// an argument at the narrower of their widths. The printed code leaves out the last
+/// arguments where they have no defined value.
 pub fn same(printed: &[Called], interpreted: &[Called]) -> bool {
     printed.len() == interpreted.len()
         && printed.iter().zip(interpreted).all(|(ran, wanted)| {
             ran.target == wanted.target
-                && ran.arguments.len() == wanted.arguments.len()
+                && wanted
+                    .arguments
+                    .get(ran.arguments.len()..)
+                    .is_some_and(|rest| rest.iter().all(|(bits, _)| *bits == 0))
                 && ran.arguments.iter().zip(&wanted.arguments).all(
                     |(&(printed, ran), &(bits, wanted))| {
                         (ran ^ wanted) & low_bits(bits.min(printed)) == 0

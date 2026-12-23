@@ -235,7 +235,16 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
         }
         return sides;
     }
+    let whole_addresses = reading != Reading::Signed
+        && ctx.whole_address(bits as u8)
+        && sides
+            .iter()
+            .zip(exprs)
+            .all(|(printed, expr)| printed.is_pointer() || holds_address(expr, ctx));
     sides = sides.map(Printed::address_integer);
+    if whole_addresses {
+        return sides;
+    }
     // Against zero an equality asks only whether the compared bits are
     // clear, which any extension of them keeps: a value that fits in them
     // needs no cast to their width.
@@ -262,6 +271,25 @@ fn compared(cond: Cond, bits: u32, lhs: &Expr, rhs: &Expr, ctx: &Ctx<'_>) -> [Pr
         }
     }
     sides
+}
+
+/// Whether `expr` is a variable that holds an address of the host's width, or an offset
+/// from one.
+fn holds_address(expr: &Expr, ctx: &Ctx<'_>) -> bool {
+    match expr {
+        // A parameter declared with 32 bits holds an address cut to them.
+        Expr::Reg { index, .. } => {
+            let known = ctx.known(*index);
+            known.address && known.declared.is_none_or(|declared| declared.bits == 64)
+        }
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub,
+            lhs,
+            rhs,
+            ..
+        } => matches!(rhs.as_ref(), Expr::Const(..)) && holds_address(lhs, ctx),
+        _ => false,
+    }
 }
 
 /// Whether C, converting `printed` to `ty`, compares the value the IR

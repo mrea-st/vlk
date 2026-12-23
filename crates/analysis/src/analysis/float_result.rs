@@ -300,12 +300,13 @@ pub(super) fn made_to_return(
     let sources_of: Vec<FxHashSet<u16>> = returned.iter().cloned().map(made_of).collect();
     for values in together.values().filter(|values| values.len() > 1) {
         for &(value, loaded) in values {
+            let register = ssa.register_of(value);
             // Loading a value is work of its own: what comes beside it is the address moved
-            // on, or the other value of a pair.
-            if loaded {
+            // on, or the other value of a pair. A vector is loaded for either of its halves.
+            let half = vlk_arch::arch::high_half(ir.isa, register);
+            if loaded && half.is_none() {
                 continue;
             }
-            let register = ssa.register_of(value);
             let serves = |other: u16| {
                 let own = [register, ssa.register_of(other)];
                 let mut results = registers.iter().zip(&sources_of);
@@ -313,8 +314,12 @@ pub(super) fn made_to_return(
                     || results
                         .any(|(result, sources)| !own.contains(result) && sources.contains(&other))
             };
+            let beside = |other: u16| {
+                let other = ssa.register_of(other);
+                other != register && (!loaded || half == Some(other))
+            };
             let mut others = values.iter().map(|(other, _)| *other);
-            if others.any(|other| ssa.register_of(other) != register && serves(other))
+            if others.any(|other| beside(other) && serves(other))
                 && let Some(by) = made.get_mut(&value)
             {
                 *by = Made::Beside;
@@ -704,7 +709,7 @@ pub(super) fn written_precision(value: &Expr, slot: u16) -> Option<Precision> {
     }
     match value {
         Expr::Apply { op, .. } => op.result_precision(),
-        Expr::Load { width: 4, .. } => Some(Precision::Single),
+        Expr::Load { width: 4, .. } | Expr::Reg { width: 32, .. } => Some(Precision::Single),
         Expr::Load { width: 8, .. } => Some(Precision::Double),
         Expr::Const(1..=LOWER | UPPER..=0xffff_ffff_ffff_fffe, _) => Some(Precision::Single),
         Expr::Bin {

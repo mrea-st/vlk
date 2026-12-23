@@ -300,6 +300,23 @@ fn a_session_closes_the_binary_unused_longest() {
 }
 
 #[test]
+fn a_session_goes_on_after_a_request_that_panics() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arm64.o");
+    let mut session = Session::default();
+    let failed = session.guarded(|session| -> crate::error::Result<()> {
+        session.open(&path)?;
+        panic!("on {}", "purpose");
+    });
+    assert!(matches!(failed, Err(Error::Internal(message)) if message == "on purpose"));
+    assert!(session.binaries.is_empty());
+    assert!(
+        session
+            .guarded(|session| session.open(&path).map(|_| ()))
+            .is_ok()
+    );
+}
+
+#[test]
 fn a_file_whose_opening_ran_out_of_time_is_opened_further_the_next_time() {
     let path = std::fs::canonicalize(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/go_probe"),

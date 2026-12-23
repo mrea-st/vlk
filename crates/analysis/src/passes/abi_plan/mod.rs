@@ -7,7 +7,7 @@
 
 use rustc_hash::FxHashSet;
 
-use vlk_ir::ir::{Call, FunctionIr, StmtKind};
+use vlk_ir::ir::FunctionIr;
 use vlk_types::types::{
     AbiLocation, AbiPiece, CType, Convention, Extension, Member, Param, Passing, Precision,
     RegisterClass, ValueAbi, sanitize,
@@ -243,12 +243,6 @@ fn validate(ir: &FunctionIr) -> Option<ValidatedAbi<'_>> {
             value.aggregate || value.size > 8 && !abi.convention.splits_wide_arguments()
         })
         || signature.variadic
-        || (!abi.convention.splits_wide_arguments()
-            && ir
-                .blocks
-                .iter()
-                .flat_map(|block| &block.stmts)
-                .any(|stmt| matches!(&stmt.kind, StmtKind::Call(Call { args: None, .. }))))
     {
         return None;
     }

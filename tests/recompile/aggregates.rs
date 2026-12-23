@@ -1657,9 +1657,10 @@ fn aggregate_field_projection_rejects_unverified_objects() {
         ("address of the copy kept", |ir| {
             *store_value(ir, 2) = store_address(ir, 0).clone();
         }),
-        ("copy made twice", |ir| {
+        ("copy overwritten with another argument", |ir| {
             let first = ir.blocks[0].stmts[0].clone();
             ir.blocks[0].stmts.insert(2, first);
+            *store_value(ir, 2) = store_value(ir, 1).clone();
         }),
         ("value read through a parameter", |ir| {
             *store_value(ir, 2) = Expr::load(Expr::reg(7, 64), 2);

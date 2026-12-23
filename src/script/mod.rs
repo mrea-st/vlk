@@ -240,12 +240,9 @@ impl Engine {
                 let result = if value.get("op").and_then(serde_json::Value::as_str)
                     == Some("symbolic")
                 {
-                    symbolic::handle(
-                        &mut session.borrow_mut(),
-                        &mut symbols.borrow_mut(),
-                        value,
-                        deadline,
-                    )
+                    session.borrow_mut().guarded(|session| {
+                        symbolic::handle(session, &mut symbols.borrow_mut(), value, deadline)
+                    })
                 } else {
                     let request = serde_json::from_value(value).map_err(|error| {
                         Exception::throw_type(&ctx, &format!("invalid request: {error}"))

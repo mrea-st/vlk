@@ -82,5 +82,7 @@ fn a_goroutine_set_for_a_callee_stays() {
         assert_eq!(left(callee, 28), 3);
         assert_eq!(left(callee, 27), 2);
     }
-    assert_eq!(left(Convention::Aapcs64, 28), 2);
+    // The function itself hands it on when it returns.
+    assert_eq!(left(Convention::Aapcs64, 28), 3);
+    assert_eq!(left(Convention::Aapcs64, 27), 2);
 }

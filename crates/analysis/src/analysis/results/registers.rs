@@ -587,6 +587,12 @@ mod tests {
         ];
         let results = results_of_code(Isa::X86_64, &high, &[0]);
         assert!(results[0].len() < 2, "{:?}", results[0]);
+        // movdqu xmm0, [rdi]; movhps [rsi], xmm0; mov eax, 7; ret
+        let half = [
+            0xf3, 0x0f, 0x6f, 0x07, 0x0f, 0x17, 0x06, 0xb8, 7, 0, 0, 0, 0xc3,
+        ];
+        let results = results_of_code(Isa::X86_64, &half, &[0]);
+        assert!(results[0].len() < 2, "{:?}", results[0]);
     }
 
     #[test]

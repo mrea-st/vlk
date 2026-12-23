@@ -12,7 +12,7 @@ use serde_json::json;
 use terminal::{Language, Terminal};
 
 #[cfg(test)]
-use cli::{Cli, Command};
+use cli::Command;
 use vlk::error::{Error, Result};
 use vlk::service::{Binary, CacheLocation};
 
@@ -23,6 +23,20 @@ fn exit_on_closed_pipe() {
     // SAFETY: the default action is set; no handler of this process is involved.
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+/// Blocks the signal of a closed pipe in this thread. macOS sends it to the process, and
+/// where a waiting thread takes it, the write that failed can report its error first.
+#[cfg(unix)]
+fn leave_closed_pipes_to_the_writer() {
+    let mut signals = std::mem::MaybeUninit::uninit();
+    // SAFETY: `sigemptyset` initializes the set before it is read, and only the mask of
+    // this thread changes.
+    unsafe {
+        libc::sigemptyset(signals.as_mut_ptr());
+        libc::sigaddset(signals.as_mut_ptr(), libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, signals.as_ptr(), std::ptr::null_mut());
     }
 }
 
@@ -129,6 +143,7 @@ fn open_options(cli: &cli::Cli) -> vlk::service::OpenOptions {
             stop_address: cli.unpack_at.map(vlk::addr::format),
             ..vlk::unpack::Options::default()
         }),
+        upx: cli.upx,
         project: cli.project.clone(),
         signatures: vlk::service::SignatureOptions {
             defaults: !cli.no_default_signatures,
@@ -145,7 +160,11 @@ fn main() -> ExitCode {
         .stack_size(vlk_base::parallel::STACK_BYTES)
         .spawn(run);
     match deep {
-        Ok(thread) => thread.join().unwrap_or(ExitCode::from(101)),
+        Ok(thread) => {
+            #[cfg(unix)]
+            leave_closed_pipes_to_the_writer();
+            thread.join().unwrap_or(ExitCode::from(101))
+        }
         Err(_) => run(),
     }
 }
@@ -252,8 +271,8 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cli, Command};
-    use clap::Parser;
+    use super::Command;
+    use super::cli::parse_arguments;
     use clap::error::ErrorKind;
     use std::path::PathBuf;
     use vlk::card;
@@ -279,7 +298,7 @@ mod tests {
     ];
 
     fn parse(args: &[&str]) -> Command {
-        Cli::try_parse_from(std::iter::once("vlk").chain(args.iter().copied()))
+        parse_arguments(std::iter::once("vlk").chain(args.iter().copied()))
             .unwrap()
             .into_command()
             .unwrap()
@@ -293,7 +312,7 @@ mod tests {
     }
 
     fn error(args: &[&str]) -> clap::Error {
-        match Cli::try_parse_from(std::iter::once("vlk").chain(args.iter().copied())) {
+        match parse_arguments(std::iter::once("vlk").chain(args.iter().copied())) {
             Ok(_) => panic!("expected invalid arguments: {args:?}"),
             Err(error) => error,
         }
@@ -309,7 +328,7 @@ mod tests {
             "--origins",
         ] {
             assert!(
-                Cli::try_parse_from([
+                parse_arguments([
                     "vlk",
                     flag,
                     "binary",
@@ -319,7 +338,7 @@ mod tests {
                 ])
                 .is_ok()
             );
-            assert!(Cli::try_parse_from(["vlk", flag, "binary"]).is_err());
+            assert!(parse_arguments(["vlk", flag, "binary"]).is_err());
         }
         for flag in [
             "--annotate",
@@ -330,14 +349,14 @@ mod tests {
             "--import-project",
             "--origins",
         ] {
-            assert!(Cli::try_parse_from(["vlk", flag, "binary", "--functions"]).is_err());
-            assert!(Cli::try_parse_from(["vlk", flag, "binary", "--json"]).is_err());
-            assert!(Cli::try_parse_from(["vlk", flag, "binary", "--limit", "2"]).is_err());
+            assert!(parse_arguments(["vlk", flag, "binary", "--functions"]).is_err());
+            assert!(parse_arguments(["vlk", flag, "binary", "--json"]).is_err());
+            assert!(parse_arguments(["vlk", flag, "binary", "--limit", "2"]).is_err());
         }
-        assert!(Cli::try_parse_from(["vlk", "--iocs", "binary", "--limit", "2"]).is_err());
-        assert!(Cli::try_parse_from(["vlk", "--annotations", "binary"]).is_ok());
-        assert!(Cli::try_parse_from(["vlk", "--export-project", "binary"]).is_ok());
-        assert!(Cli::try_parse_from(["vlk", "project", "binary", "list"]).is_err());
+        assert!(parse_arguments(["vlk", "--iocs", "binary", "--limit", "2"]).is_err());
+        assert!(parse_arguments(["vlk", "--annotations", "binary"]).is_ok());
+        assert!(parse_arguments(["vlk", "--export-project", "binary"]).is_ok());
+        assert!(parse_arguments(["vlk", "project", "binary", "list"]).is_err());
     }
 
     #[test]
@@ -629,8 +648,7 @@ mod tests {
             ErrorKind::MissingRequiredArgument
         );
         assert!(
-            Cli::try_parse_from(["vlk", "--functions", "binary", "--emulation-options", "{}"])
-                .is_err()
+            parse_arguments(["vlk", "--functions", "binary", "--emulation-options", "{}"]).is_err()
         );
     }
 
@@ -654,7 +672,7 @@ mod tests {
                 "--signatures",
                 "second.json.gz",
             ]);
-            let cli = Cli::try_parse_from(args).unwrap();
+            let cli = parse_arguments(args).unwrap();
             assert!(cli.no_default_signatures);
             assert_eq!(
                 cli.signatures,
@@ -670,8 +688,7 @@ mod tests {
     #[test]
     fn comparison_requires_two_binaries_and_compatible_options() {
         assert!(
-            Cli::try_parse_from(["vlk", "--compare", "first", "second", "--carry-annotations"])
-                .is_ok()
+            parse_arguments(["vlk", "--compare", "first", "second", "--carry-annotations"]).is_ok()
         );
         for args in [
             vec!["vlk", "--compare", "first"],
@@ -681,7 +698,7 @@ mod tests {
             vec!["vlk", "--functions", "first", "--carry-annotations"],
             vec!["vlk", "--compare", "--functions", "first", "second"],
         ] {
-            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+            assert!(parse_arguments(args.clone()).is_err(), "{args:?}");
         }
     }
 
@@ -695,9 +712,9 @@ mod tests {
         error(&["binary", "--json"]);
         error(&["binary", "--budget", "20"]);
         for (_, flag) in OPERATIONS {
-            assert!(Cli::try_parse_from(["vlk", flag.trim_start_matches('-')]).is_err());
+            assert!(parse_arguments(["vlk", flag.trim_start_matches('-')]).is_err());
         }
-        assert!(Cli::try_parse_from(["vlk", "help"]).is_err());
+        assert!(parse_arguments(["vlk", "help"]).is_err());
     }
 
     #[test]

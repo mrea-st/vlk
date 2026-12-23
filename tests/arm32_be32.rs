@@ -99,7 +99,7 @@ fn be32_objects_decompile_as_their_little_endian_builds() {
                         ),
                         (
                             "wide_split",
-                            "wide_split(uint32_t a0, uint64_t a1, uint32_t a2) {",
+                            "wide_split(int32_t a0, uint64_t a1, int32_t a2) {",
                         ),
                     ]
                 };

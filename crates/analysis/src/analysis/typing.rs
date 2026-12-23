@@ -415,6 +415,20 @@ impl SignEvidence {
             }
             Expr::SignExtend { width: 4, .. } if self.words_extended => {}
             Expr::SignExtend { value, .. } => self.note(true, &[value]),
+            Expr::Apply {
+                op: vlk_ir::ir::Operation::IntToFloat { signed, bits, .. },
+                args,
+            } => {
+                let bits = u32::from(*bits);
+                let value = vlk_ir::ir::visit::low_word(&args[0]);
+                let whole = vlk_ir::ir::semantics::width(value) <= bits;
+                // A part of a word tells nothing of the word.
+                if whole && !matches!(value, Expr::Bin { op: BinOp::And, .. }) {
+                    // A word converted at twice its width has its upper half clear.
+                    let wider = vlk_ir::ir::semantics::width(&args[0]) < bits;
+                    self.note(*signed && !wider, &[value]);
+                }
+            }
             _ => {}
         }
         // A rotation moves bits around whatever their sign, though C

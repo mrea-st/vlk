@@ -107,6 +107,14 @@ fn a_call_passes_a_runtime_function_what_it_ignores() {
 }
 
 #[test]
+fn a_function_hands_on_an_argument_its_callers_set_and_its_callee_ignores() {
+    let path = common::fixtures_dir().join("compilers/rust_probe.rust1.66");
+    let mut binary = Binary::open(&path).unwrap();
+    let code = binary.decompile(0xbea0, None).unwrap();
+    assert!(code.contains("__rust_dealloc(a0, a1, a2);"), "{code}");
+}
+
+#[test]
 fn a_go_runtime_function_keeps_its_known_declaration() {
     for (function, head) in [
         (

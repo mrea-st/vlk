@@ -287,6 +287,7 @@ fn operation_tool(name: &str, arguments: &[&str], description: &str) -> Value {
         "member": { "type": "string", "description": "Member of a static library or ZIP file" },
         "raw": { "type": "object", "description": "RawOptions from the binary API topic" },
         "unpack": { "type": "object", "description": "UnpackOptions from the binary API topic" },
+        "upx": { "type": "boolean", "default": false, "description": "Let the upx program on PATH unpack a UPX variant the built-in decoder does not support" },
         "cache": { "type": ["string", "boolean"], "description": "Cache file path, or false to disable persistence" },
         "project": { "type": "string", "description": "Annotation file" },
         "signatures": { "type": "object", "description": "defaults: whether to match the embedded sets; files: further databases", "properties": { "defaults": { "type": "boolean" }, "files": { "type": "array", "items": { "type": "string" } } } },

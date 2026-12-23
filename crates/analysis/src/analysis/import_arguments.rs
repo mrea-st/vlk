@@ -507,17 +507,47 @@ pub(crate) fn handed_unseen(
                     .map(|last| last + 1)
             } else {
                 first.get(&(index, position)).copied().filter(|count| {
+                    let target = target_writes(&blocks[index].stmts[..=position]);
                     *count <= handed.len()
-                        && !sources[*count..]
-                            .iter()
-                            .flatten()
-                            .any(|source| matches!(source, Source::Write(..)))
+                        && !sources[*count..].iter().flatten().any(|source| {
+                            matches!(source, Source::Write(block, write)
+                                if *block != index || !target.contains(write))
+                        })
                 })
             };
             if let Some(count) = count {
                 found.push(((index, position), handed[..count].to_vec()));
             }
             pass(image, registers, &mut sources, stmt, (index, position));
+        }
+    }
+    found
+}
+
+/// The positions of the statements that compute where the last of `stmts`, a call, goes.
+fn target_writes(stmts: &[Stmt]) -> FxHashSet<usize> {
+    let mut read = FxHashSet::default();
+    let mut found = FxHashSet::default();
+    let Some((call, before)) = stmts.split_last() else {
+        return found;
+    };
+    if let StmtKind::Call(Call {
+        through: Some(through),
+        ..
+    }) = &call.kind
+    {
+        vlk_ir::ir::visit::collect_reads(through, &mut read);
+    }
+    for (position, stmt) in before.iter().enumerate().rev() {
+        let before = read.len();
+        for register in vlk_ir::ir::visit::statement_writes(stmt) {
+            read.remove(&register);
+        }
+        if let StmtKind::Assign { value, .. } = &stmt.kind
+            && read.len() < before
+        {
+            found.insert(position);
+            vlk_ir::ir::visit::collect_reads(value, &mut read);
         }
     }
     found

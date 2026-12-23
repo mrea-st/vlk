@@ -7,7 +7,9 @@ use std::process::ExitCode;
 
 use clap::builder::Styles;
 use clap::builder::styling::{AnsiColor, Style};
-use clap::{ArgGroup, Parser};
+use clap::error::ErrorKind;
+use clap::parser::ValueSource;
+use clap::{ArgGroup, CommandFactory, FromArgMatches, Parser};
 use vlk::card;
 use vlk::error::{Error, Result};
 use vlk::operations::Operation;
@@ -19,6 +21,71 @@ const HELP_STYLES: Styles = Styles::styled()
     .usage(Style::new().bold())
     .literal(AnsiColor::Cyan.on_default())
     .placeholder(AnsiColor::Cyan.on_default());
+
+/// The arguments that belong to some operations only, with those operations. The parser does
+/// not enforce `requires` for an operation while another one of its group is given.
+const OPERATION_ARGUMENTS: &[(&[&str], &[&str])] = &[
+    (&["similar_in"], &["similar"]),
+    (&["carry_annotations", "other_project"], &["compare"]),
+    (&["returns"], &["solve"]),
+    (&["find"], &["explore"]),
+    (
+        &["symbolic_options", "avoid", "stdin"],
+        &["explore", "solve", "opaque"],
+    ),
+    (&["emulation_options"], &["emulate"]),
+    (&["addresses", "additional_functions"], &["decompile"]),
+    (
+        &["encoding", "width", "byte_order", "start", "end", "section"],
+        &["search"],
+    ),
+    (&["type_name", "count"], &["read_memory"]),
+    (&["from"], &["xrefs"]),
+    (&["depth"], &["callers", "callees", "path"]),
+    (&["contains"], &["strings"]),
+    (&["budget"], &["card"]),
+    (&["output"], &["build_signatures"]),
+    (&["destination"], &["decompile", "path"]),
+    (&["limit"], &["similar", "functions", "disasm", "identify"]),
+    (
+        &["json"],
+        &[
+            "similar",
+            "functions",
+            "decompile",
+            "disasm",
+            "emulate",
+            "explore",
+            "solve",
+            "opaque",
+            "iocs",
+        ],
+    ),
+    (
+        &["function"],
+        &[
+            "compare",
+            "annotate",
+            "annotation",
+            "unannotate",
+            "import_project",
+            "origins",
+            "emulate",
+            "card",
+            "decompile",
+            "disasm",
+            "ir",
+            "xrefs",
+            "callers",
+            "callees",
+            "path",
+            "constants",
+            "summary",
+            "search",
+            "read_memory",
+        ],
+    ),
+];
 
 #[derive(Parser)]
 #[command(
@@ -32,11 +99,8 @@ const HELP_STYLES: Styles = Styles::styled()
         "api_docs", "functions", "classes", "sections", "card", "decompile", "disasm", "ir",
         "build_signatures", "identify", "run", "mcp", "mcp_install", "serve", "emulate", "explore", "solve", "opaque", "xrefs", "callers", "callees", "path", "strings", "iocs", "constants", "summary", "search", "read_memory", "detect_constants"
     ])),
-    group(ArgGroup::new("multi_target").args(["decompile", "path"])),
-    group(ArgGroup::new("graph").args(["callers", "callees", "path"])),
     after_help = "Examples:\n  vlk -f app.elf\n  vlk -D app.elf main\n  vlk --disasm app.elf 0x401000 --limit 20\n  vlk --build-signatures app.elf --output signatures.json\n  vlk -r analysis.js\n  vlk --annotations app.elf\n  vlk --xrefs app.elf main\n  vlk --path app.elf main helper --depth 4\n  vlk --strings app.elf --contains hello\n\nChoose one operation. Use --help to list its arguments and options.\nProject and annotation operations return JSON results and JSON errors after argument parsing."
 )]
-#[command(group(clap::ArgGroup::new("symbolic_operation").args(["explore", "solve", "opaque"]).multiple(false)))]
 pub(super) struct Cli {
     /// List API topics, or print the documentation for one topic.
     #[arg(long, exclusive = true, num_args = 0..=1, default_missing_value = "", value_name = "TOPIC", help_heading = "Operations (choose one)")]
@@ -45,21 +109,20 @@ pub(super) struct Cli {
     #[arg(
         long,
         value_name = "FUNCTION",
-        conflicts_with_all = ["function", "budget", "output"],
         help_heading = "Operations (choose one)"
     )]
     similar: Option<String>,
     /// Binary to search with --similar; omission searches INPUT.
-    #[arg(long = "in", requires = "similar", value_name = "OTHER")]
+    #[arg(long = "in", value_name = "OTHER")]
     similar_in: Option<PathBuf>,
     /// Compare INPUT with a second binary supplied as FUNCTION; return JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     compare: bool,
     /// Copy annotations to matching targets without replacing existing entries.
-    #[arg(long, requires = "compare", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "functions", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "path", "strings", "constants", "summary"])]
+    #[arg(long)]
     carry_annotations: bool,
     /// Project file for the second binary; defaults to its sidecar.
-    #[arg(long, requires = "compare", value_name = "PATH", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "functions", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "path", "strings", "constants", "summary"])]
+    #[arg(long, value_name = "PATH")]
     other_project: Option<PathBuf>,
     /// Execute a function or address through the IR interpreter; print a text report (or JSON with --json).
     #[arg(long, help_heading = "Operations (choose one)")]
@@ -88,22 +151,22 @@ pub(super) struct Cli {
     )]
     opaque: Option<String>,
     /// Return comparison: eq:VALUE, ne:VALUE, lt:VALUE, or gt:VALUE (64-bit signed ordering).
-    #[arg(long, requires = "solve", value_parser = parse_return_condition)]
+    #[arg(long, value_parser = parse_return_condition)]
     returns: Option<vlk::symbolic::ReturnCondition>,
     /// Symbolic initial state and bounds as JSON.
-    #[arg(long, requires = "symbolic_operation", value_name = "JSON")]
+    #[arg(long, value_name = "JSON")]
     symbolic_options: Option<String>,
     /// Target virtual address (repeatable).
-    #[arg(long, requires = "explore", value_parser = crate::parse_address)]
+    #[arg(long, value_parser = crate::parse_address)]
     find: Vec<u64>,
     /// Address whose paths are discarded (repeatable).
-    #[arg(long, requires = "symbolic_operation", value_parser = crate::parse_address)]
+    #[arg(long, value_parser = crate::parse_address)]
     avoid: Vec<u64>,
     /// Number of symbolic stdin bytes.
-    #[arg(long, requires = "symbolic_operation")]
+    #[arg(long)]
     stdin: Option<usize>,
     /// Initial state and limits as JSON; see vlk --api-docs emulation.
-    #[arg(long, requires = "emulate", value_name = "JSON", conflicts_with_all = ["compare", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "functions", "classes", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "path", "strings", "constants", "summary", "search", "read_memory", "detect_constants"])]
+    #[arg(long, value_name = "JSON")]
     emulation_options: Option<String>,
     /// Instruction set for a headerless input file.
     #[arg(long, value_enum, requires = "load_address", conflicts_with_all = ["arch", "compare", "run", "mcp", "serve"])]
@@ -120,6 +183,9 @@ pub(super) struct Cli {
     /// Save a successfully unpacked executable to a new file before analysis.
     #[arg(long, conflicts_with_all = ["run", "mcp", "serve", "compare"])]
     pub(super) save_unpacked: Option<PathBuf>,
+    /// Let the upx program on PATH unpack a UPX variant the built-in decoder does not support.
+    #[arg(long, conflicts_with_all = ["run", "mcp", "serve"])]
+    pub(super) upx: bool,
     /// Run bounded unpacking of a Linux ELF or a Windows PE before the selected analysis operation.
     #[arg(long, conflicts_with_all = ["run", "mcp", "serve", "compare"])]
     pub(super) unpack: bool,
@@ -175,7 +241,7 @@ pub(super) struct Cli {
     #[arg(short = 'D', long, help_heading = "Operations (choose one)")]
     decompile: bool,
     /// Append known instruction addresses to pseudo-C statements.
-    #[arg(long, requires = "decompile")]
+    #[arg(long)]
     addresses: bool,
     /// Print the disassembly of one function.
     #[arg(short = 'd', long, help_heading = "Operations (choose one)")]
@@ -240,44 +306,40 @@ pub(super) struct Cli {
     #[arg(long, help_heading = "Operations (choose one)")]
     detect_constants: bool,
     /// Search encoding (default: hex).
-    #[arg(long, requires = "search", value_parser = ["hex", "ascii", "utf16", "integer"])]
+    #[arg(long, value_parser = ["hex", "ascii", "utf16", "integer"])]
     encoding: Option<String>,
     /// Integer search width in bytes; required for integer searches.
-    #[arg(long, requires = "search", value_parser = ["1", "2", "4", "8"])]
+    #[arg(long, value_parser = ["1", "2", "4", "8"])]
     width: Option<String>,
     /// Search byte order (default: native).
-    #[arg(long, requires = "search", value_parser = ["native", "little", "big"])]
+    #[arg(long, value_parser = ["native", "little", "big"])]
     byte_order: Option<String>,
     /// Inclusive search start address.
-    #[arg(long, requires = "search")]
+    #[arg(long)]
     start: Option<String>,
     /// Exclusive search end address; complete matches must fit before it.
-    #[arg(long, requires = "search")]
+    #[arg(long)]
     end: Option<String>,
     /// Loaded section name to search.
-    #[arg(long, requires = "search")]
+    #[arg(long)]
     section: Option<String>,
     /// Memory type: u8, u16, u32, u64, i8, i16, i32, i64, f32, f64, pointer, cstring, utf16, TYPE[N], or struct NAME.
-    #[arg(
-        long = "type",
-        requires = "read_memory",
-        required_if_eq("read_memory", "true")
-    )]
+    #[arg(long = "type", required_if_eq("read_memory", "true"))]
     type_name: Option<String>,
     /// Number of memory values to read (default: 1).
-    #[arg(long, requires = "read_memory")]
+    #[arg(long)]
     count: Option<u64>,
     /// Compact function summary, as JSON.
     #[arg(long, help_heading = "Operations (choose one)")]
     summary: bool,
     /// References originating in the target function; only with --xrefs.
-    #[arg(long, requires = "xrefs", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "search", "read_memory", "detect_constants", "functions", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "callers", "callees", "path", "strings", "constants", "summary"])]
+    #[arg(long)]
     from: bool,
     /// Maximum call depth; only with --callers, --callees or --path.
-    #[arg(long, requires = "graph", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "search", "read_memory", "detect_constants", "functions", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "strings", "constants", "summary"])]
+    #[arg(long)]
     depth: Option<usize>,
     /// Case-sensitive substring; only with --strings.
-    #[arg(long, requires = "strings", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "search", "read_memory", "detect_constants", "functions", "sections", "card", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "path", "constants", "summary"])]
+    #[arg(long)]
     contains: Option<String>,
     /// Binary file, or JavaScript file with --run; omitted with --mcp, --serve or --api-docs.
     #[arg(
@@ -295,39 +357,25 @@ pub(super) struct Cli {
             ("emulate", "true"),
             ("card", "true"),
             ("disasm", "true"), ("ir", "true"), ("xrefs", "true"), ("callers", "true"), ("callees", "true"), ("path", "true"), ("constants", "true"), ("summary", "true"), ("search", "true"), ("read_memory", "true")
-        ]),
-        conflicts_with_all = ["explore", "classes", "functions", "sections", "build_signatures", "identify", "run", "mcp", "serve", "strings", "annotations", "export_project", "detect_constants"]
-    )]
+        ]))]
     pub(super) function: Option<String>,
     /// Destination for --path, or a second function to decompile.
-    #[arg(
-        value_name = "FUNCTION",
-        requires = "multi_target",
-        required_if_eq("path", "true"),
-        conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "search", "read_memory", "detect_constants", "functions", "sections", "card", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "strings", "constants", "summary"])]
+    #[arg(value_name = "FUNCTION", required_if_eq("path", "true"))]
     destination: Option<String>,
     /// Additional functions to decompile; use '*' for all functions.
-    #[arg(value_name = "FUNCTION", requires = "decompile", conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "search", "read_memory", "detect_constants", "functions", "sections", "card", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve", "xrefs", "callers", "callees", "path", "strings", "constants", "summary"])]
+    #[arg(value_name = "FUNCTION")]
     additional_functions: Vec<String>,
     /// Maximum results (similarity: 10, functions: 40, signatures: 100) or instructions (default: all).
-    #[arg(
-        long,
-        value_name = "N",
-        conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "compare", "search", "read_memory", "detect_constants", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "xrefs", "callers", "callees", "path", "strings", "constants", "summary", "sections", "card", "decompile", "ir", "build_signatures", "run", "mcp", "serve", "iocs"]
-    )]
+    #[arg(long, value_name = "N")]
     limit: Option<usize>,
     #[arg(
         long,
         value_name = "TOKENS",
-        conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "compare", "search", "read_memory", "detect_constants", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "xrefs", "callers", "callees", "path", "strings", "constants", "summary", "functions", "sections", "decompile", "disasm", "ir", "build_signatures", "identify", "run", "mcp", "serve"],
         help = format!("Approximate card size in tokens (default: {}); only with --card", card::DEFAULT_BUDGET)
     )]
     budget: Option<usize>,
     /// Print function lists, disassembly, pseudo-C with its address map, or emulation results as JSON.
-    #[arg(
-        long,
-        conflicts_with_all = ["classes", "compare", "search", "read_memory", "detect_constants", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "xrefs", "callers", "callees", "path", "strings", "constants", "summary", "sections", "card", "ir", "build_signatures", "identify", "run", "mcp", "serve"]
-    )]
+    #[arg(long)]
     json: bool,
     /// Disable the embedded library signature sets.
     #[arg(long)]
@@ -340,12 +388,7 @@ pub(super) struct Cli {
     )]
     pub(super) signatures: Vec<PathBuf>,
     /// Signature database to write; required with --build-signatures.
-    #[arg(
-        long,
-        value_name = "FILE",
-        required_if_eq("build_signatures", "true"),
-        conflicts_with_all = ["emulate", "explore", "solve", "opaque", "classes", "compare", "search", "read_memory", "detect_constants", "annotate", "annotation", "annotations", "unannotate", "export_project", "import_project", "origins", "xrefs", "callers", "callees", "path", "strings", "constants", "summary", "functions", "sections", "card", "decompile", "disasm", "ir", "identify", "run", "mcp", "serve"]
-    )]
+    #[arg(long, value_name = "FILE", required_if_eq("build_signatures", "true"))]
     output: Option<PathBuf>,
 }
 
@@ -719,18 +762,16 @@ fn project_json<T: serde::de::DeserializeOwned>(text: &[u8]) -> Result<T> {
 }
 
 pub(super) fn parse() -> std::result::Result<Cli, ExitCode> {
-    use clap::CommandFactory;
-
     if std::env::args_os().len() == 1 {
         let _ = Cli::command().print_long_help();
         return Err(ExitCode::from(2));
     }
-    let cli = match Cli::try_parse() {
+    let cli = match parse_arguments(std::env::args_os()) {
         Ok(cli) => cli,
         Err(error)
             if matches!(
                 error.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) =>
         {
             let _ = error.print();
@@ -746,6 +787,36 @@ pub(super) fn parse() -> std::result::Result<Cli, ExitCode> {
         }
     };
     Ok(cli)
+}
+
+pub(super) fn parse_arguments(
+    arguments: impl IntoIterator<Item = impl Into<std::ffi::OsString> + Clone>,
+) -> std::result::Result<Cli, clap::Error> {
+    let mut command = Cli::command();
+    let matches = command.try_get_matches_from_mut(arguments)?;
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    for (arguments, operations) in OPERATION_ARGUMENTS {
+        let Some(argument) = arguments.iter().find(|id| given(id)) else {
+            continue;
+        };
+        if operations.iter().any(|id| given(id)) {
+            continue;
+        }
+        let shown = |id: &str| {
+            let argument = command
+                .get_arguments()
+                .find(|argument| argument.get_id() == id);
+            argument.expect("the table names arguments").to_string()
+        };
+        let operations: Vec<String> = operations.iter().map(|id| shown(id)).collect();
+        let message = format!(
+            "the argument '{}' is only for {}",
+            shown(argument),
+            operations.join(", ")
+        );
+        return Err(command.error(ErrorKind::ArgumentConflict, message));
+    }
+    Cli::from_arg_matches(&matches)
 }
 
 fn parse_return_condition(

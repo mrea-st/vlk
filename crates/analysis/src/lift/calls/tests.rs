@@ -1018,8 +1018,7 @@ fn passed(isa: Isa, summary: Summary, blocks: Vec<Vec<Stmt>>) -> Vec<Expr> {
                     ..
                 }) = &mut stmt.kind
                 {
-                    *stmt =
-                        super::placed_call(CallKind::Invoke, &program, &summaries, Some(CALLEE), 0);
+                    *stmt = super::call(CallKind::Invoke, &program, &summaries, Some(CALLEE), 0);
                 }
             }
             vlk_ir::ir::Block {

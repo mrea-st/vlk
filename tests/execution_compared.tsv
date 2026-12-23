@@ -130,7 +130,7 @@ compilers/switch_jumptable.gcc16.elf	1
 cpp/rtti.debug.dll	39
 cpp/rtti.debug.dylib	39
 cpp/rtti.debug.elf	33
-cpp/rtti.stripped.dll	35
+cpp/rtti.stripped.dll	34
 cpp/rtti.stripped.dylib	39
 cpp/rtti.stripped.elf	32
 cpp_classes_a64.o	5
@@ -490,15 +490,15 @@ metrics/struct_arrays.x86_64.O0.debug.elf	3
 metrics/struct_arrays.x86_64.O0.stripped.elf	3
 metrics/struct_arrays.x86_64.O2.debug.elf	3
 metrics/struct_arrays.x86_64.O2.stripped.elf	3
-metrics/struct_calls.aarch64.O0.debug.elf	4
+metrics/struct_calls.aarch64.O0.debug.elf	3
 metrics/struct_calls.aarch64.O0.stripped.elf	3
 metrics/struct_calls.aarch64.O2.debug.elf	3
 metrics/struct_calls.aarch64.O2.stripped.elf	4
-metrics/struct_calls.win64.O0.debug.dll	4
+metrics/struct_calls.win64.O0.debug.dll	3
 metrics/struct_calls.win64.O0.stripped.dll	3
 metrics/struct_calls.win64.O2.debug.dll	3
 metrics/struct_calls.win64.O2.stripped.dll	4
-metrics/struct_calls.x86_64.O0.debug.elf	4
+metrics/struct_calls.x86_64.O0.debug.elf	3
 metrics/struct_calls.x86_64.O0.stripped.elf	3
 metrics/struct_calls.x86_64.O2.debug.elf	3
 metrics/struct_calls.x86_64.O2.stripped.elf	4
@@ -574,6 +574,9 @@ objc_x86_64_O0	9
 objc_x86_64_O0_stripped	9
 objc_x86_64_O2	8
 objc_x86_64_O2_stripped	8
+object_relocations/sections.aarch64.o	6
+object_relocations/sections.i386.o	5
+object_relocations/sections.x86_64.o	5
 pe64.exe	10
 pe64.obj	9
 predicates_aarch64_O0.o	8

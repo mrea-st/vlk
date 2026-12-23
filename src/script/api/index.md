@@ -30,7 +30,7 @@ analyze the selected function and a bounded neighborhood when needed.
 
 Headerless code uses `vlk.open("code.bin", {raw: {arch: "x86_64", base: "0x7000"}})`.
 RawOptions in the binary topic lists all instruction sets and entry options.
-UPX ELF/PE recovery uses the built-in decoder, with UPX on PATH as a fallback for unsupported variants. `b.packing` reports successful direct
+UPX ELF/PE recovery uses the built-in decoder. For a variant it does not support, `upx: true` lets the upx program on PATH read the file. `b.packing` reports successful direct
 decoding and `b.saveUnpacked("recovered.exe")` saves its complete output.
 For bounded unpacking of a Linux ELF or a Windows PE, pass `unpack` options to `vlk.open()` and inspect
 the JSON report in `b.unpacking`. See the emulation topic for stop conditions and limits.

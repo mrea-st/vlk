@@ -41,6 +41,35 @@ fn no_arguments_print_the_help_and_a_wrong_one_an_error() {
 }
 
 #[test]
+fn an_option_of_another_operation_is_refused() {
+    let file = common::fixtures_dir().join("arm64.o");
+    let file = file.to_str().expect("a path in UTF-8");
+    for (arguments, expected) in [
+        (
+            &["-d", file, "sum3", "--count", "2"][..],
+            "'--count <COUNT>' is only for --read-memory",
+        ),
+        (
+            &["-c", file, "sum3", "--addresses"],
+            "'--addresses' is only for --decompile",
+        ),
+        (
+            &["--callers", file, "sum3", "--from"],
+            "'--from' is only for --xrefs",
+        ),
+        (
+            &["-f", file, "sum3"],
+            "'[FUNCTION]' is only for --compare, --annotate",
+        ),
+    ] {
+        let output = run(arguments);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{error}");
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
 fn a_failed_analysis_says_why_and_fails() {
     for (arguments, reason) in [
         (["--decompile", "arm64.o", "sum33"], "sum3"),

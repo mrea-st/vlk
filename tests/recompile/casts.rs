@@ -449,6 +449,20 @@ fn a_pointer_on_a_32_bit_target_reads_as_its_whole_address() {
     assert!(code.contains(" = (uintptr_t)p;"), "{code}");
 }
 
+/// The variable holds the host's address, so the end of the array it walks to is not cut
+/// to the target's.
+#[test]
+fn a_walk_over_a_stack_array_of_a_32_bit_target_ends() {
+    let path = common::fixtures_dir().join("riscv32/frame_bounds.O2.elf");
+    let mut binary = Binary::open(&path).expect("open the frame bounds fixture");
+    let addr = binary.find("frame_bounds").expect("frame_bounds").addr;
+    let code = binary
+        .decompile(addr, None)
+        .expect("decompile frame_bounds");
+    let end = "!= (uintptr_t)(values + 0x40)";
+    assert_eq!(code.matches(end).count(), 2, "{code}");
+}
+
 #[test]
 fn a_loop_end_compared_with_a_pointer_on_a_32_bit_target_is_a_pointer() {
     // Two host pointers into one object are equal when the target's addresses are.

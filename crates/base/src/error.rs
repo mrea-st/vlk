@@ -78,6 +78,9 @@ pub enum Error {
     Engine(String),
     #[error("{}: {message}", path.display())]
     ClientConfig { path: PathBuf, message: String },
+    /// A fault of the program itself, with its message.
+    #[error("internal error: {0}")]
+    Internal(String),
     #[error("the time allowed ran out")]
     TimedOut,
     #[error("{} is not opened yet; opening it again goes on from the last stage finished", path.display())]

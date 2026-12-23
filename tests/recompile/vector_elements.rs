@@ -124,6 +124,6 @@ fn a_frame_survives_a_call_to_a_callee_that_stores_a_vector_lane() {
     syntax::run_printed(
         &program.joined(&code),
         "",
-        "uint16_t input[8]={9}; uint16_t out=0; if(extraction_caller((uintptr_t)input,(uintptr_t)&out)!=123 || out!=9) return 1;",
+        "uint16_t input[8]={9}; uint16_t out=0; if(extraction_caller((void *)input,(void *)&out)!=123 || out!=9) return 1;",
     );
 }

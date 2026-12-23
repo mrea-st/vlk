@@ -72,6 +72,9 @@ pub struct OpenOptions {
     pub raw: Option<loader::RawOptions>,
     /// Emulation bounds and stop address for unpacking.
     pub unpack: Option<crate::unpack::Options>,
+    /// Whether the `upx` program on PATH may unpack a variant the built-in decoder does not
+    /// support.
+    pub upx: bool,
     /// Where the analysis is kept for later processes; omission keeps none, or uses what
     /// the session was made with.
     pub cache: Option<CacheLocation>,

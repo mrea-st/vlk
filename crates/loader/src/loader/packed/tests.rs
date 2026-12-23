@@ -19,7 +19,7 @@ fn overwritten_magic_and_renamed_sections_still_decode_by_structure() {
     ] {
         let bytes = fixture(name);
         let mut report = detect(&bytes).unwrap();
-        let expected = unpack(&bytes, &mut report).unwrap();
+        let expected = unpack(&bytes, &mut report, UpxProgram::Refused).unwrap();
         let mut changed = bytes.clone();
         for offset in memchr::memmem::find_iter(&bytes, b"UPX!") {
             changed[offset..offset + 4].copy_from_slice(b"XXXX");
@@ -30,7 +30,11 @@ fn overwritten_magic_and_renamed_sections_still_decode_by_structure() {
             }
         }
         let mut report = detect(&changed).unwrap_or_else(|| panic!("{name}"));
-        assert_eq!(unpack(&changed, &mut report).unwrap(), expected, "{name}");
+        assert_eq!(
+            unpack(&changed, &mut report, UpxProgram::Refused).unwrap(),
+            expected,
+            "{name}"
+        );
         assert!(report.method.starts_with("built-in"));
     }
 }

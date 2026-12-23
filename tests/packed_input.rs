@@ -201,7 +201,13 @@ fn an_unsupported_pe_overlay_uses_the_bounded_external_fallback() {
         .args(["-qq", "-d", "--force-overwrite", "-o"])
         .arg(&reference)
         .arg(&path));
-    let recovered = Binary::open(&path).unwrap();
+    let refused = Binary::open(&path).err().expect("asks for the program");
+    assert!(refused.to_string().contains("--upx"), "{refused}");
+    let options = vlk::service::OpenOptions {
+        upx: true,
+        ..Default::default()
+    };
+    let recovered = Binary::open_with(&path, &options).unwrap();
     assert!(
         recovered
             .image()

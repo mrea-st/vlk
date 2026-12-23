@@ -49,7 +49,8 @@ pub fn load(
         }
         return input::load_raw(path, raw, scan, restore);
     }
-    load_input(path, Input::read(path, member, scan)?, arch, scan, restore)
+    let input = Input::read(path, member, packed::UpxProgram::Refused, scan)?;
+    load_input(path, input, arch, scan, restore)
 }
 
 /// Loads what was taken out of the file at `path`, as [`load`] does.
@@ -462,6 +463,7 @@ impl Input {
     pub fn read(
         path: &Path,
         member: Option<&str>,
+        upx: packed::UpxProgram,
         scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
     ) -> Result<Self> {
         if dyld_cache::is_cache(path) {
@@ -476,7 +478,7 @@ impl Input {
                 fileset: None,
             });
         }
-        select_input(bytes::Bytes::read(path)?, member)
+        select_input(bytes::Bytes::read(path)?, member, upx)
     }
 
     /// The name of the slice loading takes for `arch`, when this is a universal
@@ -492,7 +494,11 @@ impl Input {
 }
 
 /// Takes the member out of an archive in memory, and unpacks it.
-fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<Input> {
+fn select_input(
+    input: bytes::Bytes,
+    member: Option<&str>,
+    upx: packed::UpxProgram,
+) -> Result<Input> {
     let input_digest = input.digest();
     let (input, image4) = match img4::payload(&input)? {
         Some((bytes, container)) => (bytes::Bytes::from(bytes), Some(container)),
@@ -508,7 +514,7 @@ fn select_input(input: bytes::Bytes, member: Option<&str>) -> Result<Input> {
         None => (input, image4),
     };
     let (input, packing, recovered) = if let Some(mut report) = packed::detect(&input) {
-        let recovered = packed::unpack(&input, &mut report)?;
+        let recovered = packed::unpack(&input, &mut report, upx)?;
         (
             bytes::Bytes::from(recovered.clone()),
             Some(report),
@@ -648,6 +654,12 @@ fn file_sections(
     let relocated = read_only_once_relocated(file);
     let mut sections = Vec::new();
     for section in file.sections() {
+        // The other fields of such a header have no meaning.
+        if let object::SectionFlags::Elf { sh_type, .. } = section.flags()
+            && sh_type == object::elf::SHT_NULL
+        {
+            continue;
+        }
         let vaddr = relocate::section_base(bases, &section);
         // A damaged header can place a section past the end of the address
         // space; nothing in it is reachable.
@@ -1915,7 +1927,11 @@ pub fn load_unpacked(
     recovered: Vec<u8>,
     scan: &dyn Fn(Isa) -> Option<&'static dyn Scan>,
 ) -> Result<Image> {
-    let input = select_input(bytes::Bytes::from(recovered.clone()), None)?;
+    let input = select_input(
+        bytes::Bytes::from(recovered.clone()),
+        None,
+        packed::UpxProgram::Refused,
+    )?;
     let mut unpacked = load_input(Path::new("unpacked image"), input, None, scan, |_| false)?;
     unpacked.input_digest = packed.input_digest;
     unpacked.debug_path = packed.debug_path.clone();

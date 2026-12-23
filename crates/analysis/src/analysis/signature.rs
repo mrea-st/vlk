@@ -144,9 +144,15 @@ fn signed_in_expr(expr: &Expr, signed: &mut FxHashSet<u16>) {
         }
         Expr::Apply { op, args } => {
             // Converting a signed integer to a float reads it as signed.
-            if let vlk_ir::ir::Operation::IntToFloat { signed: true, .. } = op {
+            if let vlk_ir::ir::Operation::IntToFloat {
+                signed: true, bits, ..
+            } = op
+            {
                 for arg in args {
-                    vlk_ir::ir::visit::collect_reads(arg, signed);
+                    // One extended with zeros first is read without a sign.
+                    if vlk_ir::ir::semantics::width(arg) >= u32::from(*bits) {
+                        vlk_ir::ir::visit::collect_reads(arg, signed);
+                    }
                 }
             }
             for arg in args {
@@ -1038,7 +1044,6 @@ fn parameter_types(
         .map(|param| (param.index, param.index))
         .collect();
     let pointer = vlk_arch::arch::pointer_bytes(isa);
-    let tables = address_registers(blocks, &entry_origins, pointer);
     let settle = |exact: bool| {
         let mut origins = Origins {
             entry: entry_origins.clone(),
@@ -1048,7 +1053,6 @@ fn parameter_types(
                 .map(|(register, param)| (*register, *param))
                 .collect(),
             slots: FxHashMap::default(),
-            tables: tables.clone(),
             definitions: definitions.clone(),
             sp: vlk_arch::arch::stack_pointer(isa),
             pointer,
@@ -1076,7 +1080,7 @@ fn parameter_types(
                 origin: &FxHashMap<u16, u16>,
                 elements: &mut FxHashMap<u16, (bool, CType)>| {
         let Some(param) = Some(addr)
-            .filter(|addr| !origins.counts_from_table(addr))
+            .filter(|addr| !origins.counts_from_table(addr, origin))
             .and_then(|addr| base_register(addr, pointer))
             .and_then(|base| origin.get(&base).copied())
             .or_else(|| origins.slot_origin(addr))
@@ -1275,7 +1279,8 @@ fn signed_parameters(
         signed_args.extend(
             signed
                 .iter()
-                .filter_map(|register| origin.get(register).copied()),
+                .filter_map(|register| origin.get(register).copied())
+                .filter(|param| *param != DATUM),
         );
     });
 
@@ -1909,7 +1914,6 @@ fn handed_on(
             .filter(|(register, _)| !definitions.contains_key(register))
             .map(|(register, param)| (*register, *param))
             .collect(),
-        tables: address_registers(blocks, &entry, vlk_arch::arch::pointer_bytes(isa)),
         entry,
         slots: FxHashMap::default(),
         definitions,
@@ -1948,7 +1952,7 @@ fn handed_on(
                 Some(index) => origin.get(&index).copied(),
                 None => origins.held_in_slot(arg),
             };
-            handed.extend(param);
+            handed.extend(param.filter(|param| *param != DATUM));
         }
     });
     handed
@@ -2065,41 +2069,9 @@ fn lost_twice<K: Clone + Eq + std::hash::Hash>(
     lost.get(key) == Some(&true)
 }
 
-/// The registers that hold nothing but the address of a datum, or a number of bytes past it,
-/// and no argument on entry.
-fn address_registers(blocks: &[Block], entry: &FxHashMap<u16, u16>, pointer: u8) -> FxHashSet<u16> {
-    let mut held: FxHashMap<u16, (bool, bool)> = FxHashMap::default();
-    for stmt in blocks.iter().flat_map(|block| &block.stmts) {
-        let value = match &stmt.kind {
-            StmtKind::Assign { value, .. } => Some(value),
-            _ => None,
-        };
-        let address = value.is_some_and(Expr::is_address);
-        vlk_ir::ir::visit::for_each_write(stmt, |register| {
-            let moved = value.is_some_and(|value| moved_register(value, pointer) == Some(register));
-            let (set, only) = held.entry(register).or_insert((false, true));
-            *set |= address;
-            *only &= address || moved;
-        });
-    }
-    held.into_iter()
-        .filter(|(register, (set, only))| *set && *only && !entry.contains_key(register))
-        .map(|(register, _)| register)
-        .collect()
-}
-
-/// The register `expr` gives plus a number.
-fn moved_register(expr: &Expr, pointer: u8) -> Option<u16> {
-    match unwrapped(expr, pointer) {
-        Expr::Bin {
-            op: vlk_ir::ir::BinOp::Add | vlk_ir::ir::BinOp::Sub,
-            lhs,
-            rhs,
-            ..
-        } if matches!(rhs.as_ref(), Expr::Const(..)) => register_of(lhs),
-        _ => None,
-    }
-}
+/// What stands for an argument in the origins where a register holds the address of a datum,
+/// or a number of bytes past it.
+const DATUM: u16 = u16::MAX;
 
 struct Origins {
     sp: u16,
@@ -2108,8 +2080,6 @@ struct Origins {
     entry: FxHashMap<u16, u16>,
     global: FxHashMap<u16, u16>,
     slots: FxHashMap<Expr, Option<u16>>,
-    /// The registers that only ever hold the address of a datum.
-    tables: FxHashSet<u16>,
     /// How often each register is written; a call counts twice.
     definitions: FxHashMap<u16, usize>,
     /// Only copies of an argument hold it, not values offset from it.
@@ -2282,16 +2252,23 @@ impl Origins {
 
     /// Whether `expr` adds to the address of a datum a register holds, which makes what it
     /// adds an index.
-    fn counts_from_table(&self, expr: &Expr) -> bool {
+    fn counts_from_table(&self, expr: &Expr, origin: &FxHashMap<u16, u16>) -> bool {
         match unwrapped(expr, self.pointer) {
             Expr::Bin {
                 op: vlk_ir::ir::BinOp::Add,
                 lhs,
                 rhs,
                 ..
+            } if matches!(rhs.as_ref(), Expr::Const(..)) => self.counts_from_table(lhs, origin),
+            Expr::Bin {
+                op: vlk_ir::ir::BinOp::Add,
+                lhs,
+                rhs,
+                ..
             } => [lhs, rhs].into_iter().any(|side| {
-                register_of(side).is_some_and(|register| self.tables.contains(&register))
-                    || self.counts_from_table(side)
+                base_register(side, self.pointer)
+                    .is_some_and(|register| origin.get(&register) == Some(&DATUM))
+                    || self.counts_from_table(side, origin)
             }),
             _ => false,
         }
@@ -2354,6 +2331,7 @@ impl Origins {
             StmtKind::Assign { dest, value, .. } => {
                 let source = match value {
                     Expr::Load { .. } => self.held_in_slot(value),
+                    _ if value.is_address() => Some(DATUM),
                     _ if self.exact => copy_origin(value, origin),
                     _ => base_origin(value, origin, self),
                 };
@@ -2449,7 +2427,7 @@ fn base_origin(expr: &Expr, origin: &FxHashMap<u16, u16>, origins: &Origins) -> 
     match unwrapped(expr, origins.pointer) {
         Expr::Select { then, els, .. } => base_origin(then, origin, origins)
             .filter(|param| base_origin(els, origin, origins) == Some(*param)),
-        expr if origins.counts_from_table(expr) => None,
+        expr if origins.counts_from_table(expr, origin) => None,
         expr => base_register(expr, origins.pointer).and_then(|index| origin.get(&index).copied()),
     }
 }

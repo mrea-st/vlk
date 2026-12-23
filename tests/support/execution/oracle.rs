@@ -21,7 +21,9 @@ use vlk::ir::{Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk::service::Binary;
 use vlk::target::{Format, Isa};
 use vlk::types::abi::{LayoutKind, TypeLayout};
-use vlk::types::{AbiLocation, AbiPiece, CType, Convention, Passing, RegisterClass, ValueAbi};
+use vlk::types::{
+    AbiLocation, AbiPiece, CType, CallKind, Convention, Passing, RegisterClass, ValueAbi,
+};
 use vlk_arch::arch::DataModel;
 
 mod interface;
@@ -336,6 +338,8 @@ pub struct Site {
     pub integers: Vec<u32>,
     /// Which integer arguments vlk finds undefined at the call.
     pub undefined: Vec<bool>,
+    /// Which are 0, as vlk passes for what the call leaves unset and the callee ignores.
+    pub zero: Vec<bool>,
     pub floats: Option<Vec<u32>>,
 }
 
@@ -595,6 +599,22 @@ impl Unit {
             Some(word) => call.stack.get(word).copied(),
             None => call.integers.get(position).copied(),
         }
+    }
+
+    /// Whether no declaration of `target` has an integer parameter at `position`, and its
+    /// machine code is seen not to read one there.
+    fn ignored(&self, target: Option<u64>, position: usize) -> bool {
+        let register = self.convention.arguments().get(position);
+        target.zip(register).is_some_and(|(target, register)| {
+            self.callee_at(target)
+                .is_none_or(|callee| callee.widths.len() <= position)
+                && self.program.has_code(target)
+                && !self
+                    .program
+                    .reads(target, &self.data)
+                    .registers
+                    .contains_key(register)
+        })
     }
 
     /// How much of the integer argument at `position` the printed definition
@@ -1359,7 +1379,23 @@ fn case(
                         .and_then(|types| types.get(*position))
                         .is_some_and(|ty| ty.precision().is_some())
             };
-            let width = |arg: &Expr| vlk::ir::semantics::width(arg).min(64);
+            // A constant has the width of its parameter, or that of the address or number.
+            let width = |(position, arg): (usize, &Expr)| {
+                let Expr::Const(value, _) = arg else {
+                    return vlk::ir::semantics::width(arg).min(64);
+                };
+                let place = arg.place();
+                if place.is_some_and(|place| binary.image().section_at(place).is_some()) {
+                    return u32::from(vlk::arch::pointer_bits(lifted.isa));
+                }
+                let ty = types.and_then(|types| types.get(position));
+                let given = ty.and_then(|ty| match ty.precision() {
+                    Some(precision) => Some(u32::from(precision.bits())),
+                    None => ty.integer().map(|(bits, _)| bits),
+                });
+                let word = u32::try_from(*value).is_ok() || i32::try_from(*value as i64).is_ok();
+                given.unwrap_or(if word { 32 } else { 64 }).min(64)
+            };
             let undefined = |arg: &Expr| {
                 matches!(
                     arg,
@@ -1371,43 +1407,46 @@ fn case(
             };
             if lifted.isa == Isa::I386 {
                 // By the words of the stack, whatever the arguments are.
-                let words = args.iter().flat_map(|arg| {
-                    let bits = width(arg);
+                let words = args.iter().enumerate().flat_map(|(position, arg)| {
+                    let bits = width((position, arg));
                     std::iter::repeat_n((bits.min(32), undefined(arg)), bits.div_ceil(32) as usize)
                 });
-                let (integers, undefined) = words.unzip();
+                let (integers, undefined): (_, Vec<bool>) = words.unzip();
                 sites.insert(
                     *at,
                     Site {
                         integers,
+                        zero: vec![false; undefined.len()],
                         undefined,
                         floats: None,
                     },
                 );
                 continue;
             }
-            let (integers, float_args): (Vec<&Expr>, Vec<&Expr>) = if *floats_named {
-                let named = match library {
+            let integers = if *floats_named {
+                match library {
                     Some(prototype) => args.len().saturating_sub(prototype.floats()),
                     None => args
                         .iter()
                         .enumerate()
                         .take_while(|arg| !is_float(arg))
                         .count(),
-                };
-                (
-                    args[..named].iter().collect(),
-                    args[named..].iter().collect(),
-                )
+                }
             } else {
-                (args.iter().collect(), Vec::new())
+                args.len()
             };
+            let undefined = args[..integers].iter().map(undefined).collect();
+            let zero = |arg: &Expr| matches!(arg, Expr::Const(0, _));
+            let zero = args[..integers].iter().map(zero).collect();
+            let mut widths: Vec<u32> = args.iter().enumerate().map(width).collect();
+            let float_args = widths.split_off(integers);
             sites.insert(
                 *at,
                 Site {
-                    undefined: integers.iter().map(|arg| undefined(arg)).collect(),
-                    integers: integers.into_iter().map(width).collect(),
-                    floats: floats_named.then(|| float_args.into_iter().map(width).collect()),
+                    undefined,
+                    zero,
+                    integers: widths,
+                    floats: floats_named.then_some(float_args),
                 },
             );
         }
@@ -2652,7 +2691,16 @@ pub fn interpret(
     let isa = case.lifted.isa;
     let integers = unit.convention.arguments();
     let floats = unit.convention.float_arguments();
-    let offset = unit.convention.stack_arguments().unwrap_or(0) - unit.convention.pushed_by_call();
+    let first = unit.convention.stack_arguments().unwrap_or(0);
+    // A callee jumped to finds the stack as this function does, with no address pushed.
+    let returning: BTreeSet<u64> = case
+        .lifted
+        .blocks
+        .iter()
+        .flat_map(|block| &block.stmts)
+        .filter(|stmt| matches!(&stmt.kind, StmtKind::Call(call) if call.kind == CallKind::Invoke))
+        .filter_map(|stmt| stmt.at)
+        .collect();
     let sp = vlk::arch::stack_pointer(isa);
     let size = u64::from(stack_word(unit.convention));
     let slots = if size == 4 { STACK_WORDS } else { 8 };
@@ -2683,7 +2731,12 @@ pub fn interpret(
         seed: trial.seed,
         ordinal: 0,
         on_call: |call: &eval::Call, at: Option<u64>, state: &dyn eval::CallState| {
-            let base = state.register(sp).wrapping_add(offset as u64);
+            let pushed = if at.is_some_and(|at| returning.contains(&at)) {
+                unit.convention.pushed_by_call()
+            } else {
+                0
+            };
+            let base = state.register(sp).wrapping_add_signed(first - pushed);
             let words: Vec<u64> = (0..slots as u64)
                 .map(|slot| {
                     let address = base.wrapping_add(size * slot);
@@ -3149,8 +3202,8 @@ fn compare_run(unit: &Unit, case: &Case, trial: &Trial, ir: &IrRun, c: &CRun) ->
     if ir.reaches(&c.occupied) {
         return Compared::Skip(TAKEN.to_owned());
     }
-    // The host's processor may ignore the top byte of an address.
-    if ir.reaches(std::slice::from_ref(&(1 << 56..u64::MAX))) {
+    // Whether a page can lie there depends on the processor of the host.
+    if ir.reaches(std::slice::from_ref(&(1 << 47..u64::MAX))) {
         return Compared::Skip(UNMAPPED.to_owned());
     }
     match c.end.0.as_str() {
@@ -3417,6 +3470,9 @@ fn compare_calls(context: &mut Context, ir: &IrRun, c: &CRun) -> Option<Compared
                 .chain(declared)
                 .fold(*bits, |bits, declared| bits.min(declared));
             if !context.same_value(binary, host, bits, pointee) {
+                if site.zero[position] && context.unit.ignored(a.target, position) {
+                    continue;
+                }
                 if (host ^ UNPASSED) & mask(bits) == 0 && !site.undefined[position] {
                     return Some(Compared::Differ(format!(
                         "call {ordinal} passes no argument {} where the interpreter passes {}",
@@ -3743,6 +3799,7 @@ fn same_run(unit: &Unit, case: &Case, a: &IrRun, b: &IrRun) -> bool {
                 && site.is_none_or(|site| {
                     site.integers.iter().enumerate().all(|(position, bits)| {
                         site.undefined[position]
+                            || site.zero[position] && unit.ignored(x.target, position)
                             || unit
                                 .passed(x, named, position)
                                 .zip(unit.passed(y, named, position))

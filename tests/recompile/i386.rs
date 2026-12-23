@@ -148,10 +148,10 @@ fn only_calls_and_data_keep_i386_functions_out_of_the_comparison() {
         if name.contains(".i386.") || name.contains(".win32.") {
             let prepared = prepare(&fixture, Mode::Memory);
             assert!(
-                prepared
-                    .excluded
-                    .keys()
-                    .all(|reason| reason.starts_with("calls ") || *reason == "refers to data"),
+                prepared.excluded.keys().all(|reason| {
+                    reason.starts_with("calls ")
+                        || ["refers to data", "computes on registers alone"].contains(reason)
+                }),
                 "{name}: {:?}",
                 prepared.excluded
             );

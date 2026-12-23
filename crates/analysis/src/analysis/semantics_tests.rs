@@ -468,12 +468,25 @@ fn explain_function() {
 
 /// The same calls in the same order, passing the same arguments as far as
 /// both name them: a call whose callee's arity is unknown passes every
-/// argument register, and one the analysis counted passes just those.
+/// argument register and then Go's closure, and one the analysis counted passes just those,
+/// the closure after the arguments in registers.
 fn calls_match(old: &[eval::Call], new: &[eval::Call]) -> bool {
+    let passed = |all: &[u64], counted: &[u64]| {
+        let equal = |(x, y): (&u64, &u64)| x == y;
+        all.iter().zip(counted).all(equal)
+            || all.split_last().is_some_and(|(closure, registers)| {
+                (0..counted.len().min(registers.len())).any(|at| {
+                    counted[at] == *closure
+                        && registers[..at] == counted[..at]
+                        && registers[at..].iter().zip(&counted[at + 1..]).all(equal)
+                })
+            })
+    };
     old.len() == new.len()
-        && old.iter().zip(new).all(|(a, b)| {
-            a.target == b.target && a.arguments.iter().zip(&b.arguments).all(|(x, y)| x == y)
-        })
+        && old
+            .iter()
+            .zip(new)
+            .all(|(a, b)| a.target == b.target && passed(&a.arguments, &b.arguments))
 }
 
 fn same(old: &Outcome, new: &Outcome, ret: &CType) -> bool {
