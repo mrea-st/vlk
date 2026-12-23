@@ -1284,6 +1284,87 @@ fn a_dividend_less_its_multiple_rounded_by_a_field_of_its_sign_is_a_remainder() 
 }
 
 #[test]
+fn a_part_of_a_scaled_quotient_that_holds_all_of_it_is_the_whole() {
+    // v = x / 10 * 8 & 0xff; x - (v + (v >> 2))
+    let x = || by(BinOp::And, Expr::reg(0, 32), 0xff);
+    let v = || Expr::reg(1, 32);
+    let scaled = by(BinOp::Mul, by(BinOp::DivU, x(), 10), 8);
+    let product = op(BinOp::Add, v(), by(BinOp::Shr, v(), 2));
+    let ir = returned(
+        vec![
+            assign(1, 32, by(BinOp::And, scaled, 0xff)),
+            assign(1, 8, op(BinOp::Sub, x(), product)),
+        ],
+        Expr::reg(1, 8),
+    );
+    let after = recovered(&ir, (0..256).flat_map(|x| [x, x | !0xff]));
+    assert_eq!(divisors(&after), [(BinOp::ModU, 10)], "{}", after.render());
+}
+
+#[test]
+fn a_byte_shifted_to_the_top_of_a_register_is_divided() {
+    // li a1, -109; mul a1, a0, a1; srli a1, a1, 8; add a0, a0, a1; slli a0, a0, 56;
+    // srai a1, a0, 58; srli a0, a0, 63; add a0, a1, a0
+    let x = || Expr::reg(0, 64);
+    let top = || Expr::reg(1, 64);
+    let high = by(BinOp::Shr, by(BinOp::Mul, x(), -109i64 as u64), 8);
+    let mut ir = returned(
+        vec![
+            assign(1, 64, by(BinOp::Shl, op(BinOp::Add, x(), high), 56)),
+            assign(
+                1,
+                8,
+                op(
+                    BinOp::Add,
+                    by(BinOp::Sar, top(), 58),
+                    by(BinOp::Shr, top(), 63),
+                ),
+            ),
+        ],
+        Expr::reg(1, 8),
+    );
+    ir.entry_extensions.insert(
+        0,
+        vlk_types::types::Extension {
+            bits: 8,
+            width: 64,
+            signed: true,
+        },
+    );
+    let after = recovered(&ir, (0..256).map(|x| sign_extend(x, 8) as u64));
+    assert_eq!(divisors(&after), [(BinOp::DivS, 7)], "{}", after.render());
+}
+
+#[test]
+fn a_quotient_of_a_shifted_dividend_read_beside_it_is_one_of_the_dividend() {
+    // v = x >> 2; ((v << 5) + ((x & 0xfc) + v)) >> 8
+    let x = || by(BinOp::And, Expr::reg(0, 32), 0xff);
+    let v = || by(BinOp::Shr, x(), 2);
+    let product = op(
+        BinOp::Add,
+        by(BinOp::Shl, v(), 5),
+        op(BinOp::Add, by(BinOp::And, x(), 0xfc), v()),
+    );
+    let quotient = by(BinOp::Shr, product, 8);
+    assert_eq!(recovered_in_a_byte(quotient), [(BinOp::DivU, 28)]);
+}
+
+#[test]
+fn a_multiple_of_a_quotient_taken_by_a_mask_leaves_the_remainder() {
+    // h = x * 37 >> 8; w = (x - h >> 1) + h; x + x / 7 - (w << 1 & 0xf8)
+    let x = || by(BinOp::And, Expr::reg(0, 32), 0xff);
+    let h = || by(BinOp::Shr, by(BinOp::Mul, x(), 37), 8);
+    let w = op(BinOp::Add, by(BinOp::Shr, op(BinOp::Sub, x(), h()), 1), h());
+    let multiple = by(BinOp::And, by(BinOp::Shl, w, 1), 0xf8);
+    let remainder = op(
+        BinOp::Sub,
+        op(BinOp::Add, x(), by(BinOp::DivU, x(), 7)),
+        multiple,
+    );
+    assert_eq!(recovered_in_a_byte(remainder), [(BinOp::ModU, 7)]);
+}
+
+#[test]
 fn a_quotient_is_the_same_before_and_after_it_is_found() {
     // x + q - (q << 3), with a quotient that takes 65 bits of its multiplier.
     let x = || Expr::reg(0, 64);

@@ -403,7 +403,7 @@ impl Types {
                     Convention::WindowsArm64,
                 ]
             } else {
-                vec![Convention::Aapcs32]
+                vec![Convention::Aapcs32, Convention::AppleArm32]
             },
         });
         self.declarations.push(emitted);

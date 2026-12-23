@@ -2,11 +2,12 @@
 //! open: the types those declare.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 use vlk_types::types::CType;
 
-use crate::render::int::{ALL, Int, Printed, ValueKind};
+use crate::render::int::{ALL, Form, Int, Printed, Range, ValueKind};
 use crate::render::unit::{Prototype, Signature, returned_alike};
 
 /// An open part of the code stands between two characters no C text has, the first followed
@@ -28,9 +29,8 @@ enum Place {
     Callee { count: usize, read: bool },
     Argument {
         position: usize,
-        kind: ValueKind,
-        ty: Int,
-        precedence: u8,
+        /// The argument but for its text, with the pointer it was converted from.
+        value: Printed,
         /// The callee whose own result is passed.
         result: Option<String>,
     },
@@ -58,19 +58,24 @@ pub(super) fn argument(
     opened: &RefCell<Opened>,
 ) -> String {
     let result = opened.borrow().result_of(&text).map(str::to_owned);
-    let (kind, ty, precedence) = match &value.kind {
-        _ if result.is_some() => (ValueKind::Integer, Int::INT, 12),
+    let value = match &value.kind {
+        _ if result.is_some() => Printed::new(String::new(), Int::INT, ALL, 12),
         ValueKind::Integer if value.text == "0" => return text,
-        ValueKind::Integer | ValueKind::Pointer(_) => {
-            (value.kind.clone(), value.ty, value.precedence)
-        }
+        ValueKind::Integer | ValueKind::Pointer(_) => Printed {
+            text: String::new(),
+            exact: ALL,
+            range: Range::Any,
+            form: match &value.form {
+                Form::Converted(start) => Form::Converted(Arc::clone(start)),
+                _ => Form::Plain,
+            },
+            ..value.clone()
+        },
         ValueKind::Float(_) | ValueKind::Opaque => return text,
     };
     let place = Place::Argument {
         position,
-        kind,
-        ty,
-        precedence,
+        value,
         result,
     };
     opened.borrow_mut().mark(callee, place, text)
@@ -138,6 +143,10 @@ impl Opened {
         .then_some(part.callee.as_str())
     }
 
+    pub(in crate::render) fn starts(&self) -> impl Iterator<Item = &str> {
+        self.parts.starts()
+    }
+
     pub(in crate::render) fn take(&mut self) -> Parts {
         std::mem::take(&mut self.parts)
     }
@@ -151,21 +160,33 @@ impl Parts {
         Some((self.0.get(number as usize)?, rest.as_str()))
     }
 
+    /// The pointers that arguments were converted from, one of which closing a part may
+    /// write in place of the argument.
+    pub(in crate::render) fn starts(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().filter_map(|part| match &part.place {
+            Place::Argument { value, .. } => match &value.form {
+                Form::Converted(start) => Some(start.text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
     /// `code`, printed with the callees `declared` as given, with each open part converted
     /// to what the definition of its callee declares; one no definition is known of stays
     /// as it is.
     pub(in crate::render) fn closed(
         &self,
-        code: String,
+        code: &str,
         declared: &FxHashMap<&str, &Signature>,
         prototypes: &FxHashMap<&str, &Prototype>,
     ) -> String {
         if self.0.is_empty() {
-            return code;
+            return code.to_owned();
         }
         let mut output = String::with_capacity(code.len());
         let mut within = Vec::new();
-        let mut rest = code.as_str();
+        let mut rest = code;
         while let Some(at) = rest.find([OPEN, CLOSE]) {
             output.push_str(&rest[..at]);
             let opens = rest[at..].starts_with(OPEN);
@@ -177,7 +198,7 @@ impl Parts {
             } else {
                 let (start, part) = within.pop().expect("a part closes once it is open");
                 let text = output.split_off(start);
-                let closed = part.closed(text, declared, prototypes);
+                let closed = part.closed(text, self, declared, prototypes);
                 let postfix = rest.starts_with("->") || rest.starts_with('[');
                 output.push_str(&closed.within(if postfix { 13 } else { 0 }, false).text);
             }
@@ -191,6 +212,7 @@ impl Part {
     fn closed(
         &self,
         text: String,
+        parts: &Parts,
         declared: &FxHashMap<&str, &Signature>,
         prototypes: &FxHashMap<&str, &Prototype>,
     ) -> Printed {
@@ -217,9 +239,7 @@ impl Part {
             }
             Place::Argument {
                 position,
-                kind,
-                ty,
-                precedence,
+                value,
                 result,
             } => {
                 let returned = result
@@ -229,11 +249,23 @@ impl Part {
                 let ty = if returned.is_some_and(CType::is_pointer) {
                     Int::U64
                 } else {
-                    *ty
+                    value.ty
+                };
+                let form = match &value.form {
+                    Form::Converted(start) => {
+                        let text = parts.closed(&start.text, declared, prototypes);
+                        Form::Converted(Arc::new(Printed {
+                            text,
+                            ..start.as_ref().clone()
+                        }))
+                    }
+                    form => form.clone(),
                 };
                 let value = Printed {
-                    kind: kind.clone(),
-                    ..Printed::new(text, ty, ALL, *precedence)
+                    text,
+                    ty,
+                    form,
+                    ..value.clone()
                 };
                 match prototype.params.get(*position) {
                     Some(CType::Pointer(target)) => value.converted_to(target),
@@ -292,6 +324,7 @@ mod tests {
         };
         let inner = result("find", CType::U64, "find()".into(), &opened);
         let inner = Printed::opaque(inner, 13);
+        let bytes = Printed::pointer("q".into(), 13, None).pointing(&CType::int(1, false));
         let words = CType::pointer_to(CType::U32);
         let found = result("find", words, "find()".into(), &opened);
         let found = Printed::pointer(found, 13, Some(CType::U32));
@@ -301,6 +334,9 @@ mod tests {
             pass("fill", &pointer),
             pass("fill", &inner),
             pass("count", &pointer),
+            pass("count", &bytes),
+            pass("fill", &bytes),
+            pass("other", &bytes),
             pass("count", &inner),
             pass("other", &pointer),
             result("count_all", CType::U32, "count_all()".into(), &opened),
@@ -341,16 +377,18 @@ mod tests {
             .collect();
         assert_eq!(
             length(&code),
-            "fill(x); fill(a + b); fill(p); fill(find()); count(p); count(find()); other(p); count_all(); \
+            "fill(x); fill(a + b); fill(p); fill(find()); count(p); \
+             count((uint8_t *)q); fill((uint8_t *)q); other((uint8_t *)q); count(find()); other(p); count_all(); \
              count(find()); find()->f_0; fill(); fill; find".len()
         );
         assert_eq!(
             opened
                 .borrow_mut()
                 .take()
-                .closed(code, &FxHashMap::default(), &prototypes),
+                .closed(&code, &FxHashMap::default(), &prototypes),
             "fill((uint8_t *)(uintptr_t)x); fill((uint8_t *)(a + b)); fill((uint8_t *)p); \
              fill((uint8_t *)(uintptr_t)find()); count((uintptr_t)p); \
+             count((uintptr_t)q); fill((uint8_t *)q); other((uint8_t *)q); \
              count((uintptr_t)find()); other(p); (uint32_t)count_all(); \
              count((uintptr_t)(uint32_t *)find()); ((uint32_t *)find())->f_0; fill(); fill; ((uint8_t *(*)())find)"
         );
@@ -372,7 +410,7 @@ mod tests {
             let prototype = Prototype::new("f", ret, params);
             let parts = opened.borrow_mut().take();
             parts.closed(
-                code,
+                &code,
                 &[("f", &signature)].into_iter().collect(),
                 &[("f", &prototype)].into_iter().collect(),
             )

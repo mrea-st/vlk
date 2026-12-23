@@ -309,3 +309,139 @@ fn mixed_aes_columns_match_the_published_ones_and_their_inverse() {
     assert_eq!(mix(AesRound::MixColumns, columns), mixed);
     assert_eq!(mix(AesRound::InverseMixColumns, mixed), columns);
 }
+
+#[test]
+fn the_sign_of_a_number_alone_is_flipped() {
+    use vlk_types::types::Precision::{Double, Single};
+    let negated = |precision, value| apply(Operation::FloatNegateNumber(precision), &[value]);
+    assert_eq!(negated(Double, 1.5f64.to_bits()), (-1.5f64).to_bits());
+    assert_eq!(negated(Double, 0), 1 << 63);
+    for nan in [0x7ff0_0000_0000_0001, 0xfff8_0000_0000_0000] {
+        assert_eq!(negated(Double, nan), nan);
+    }
+    let above = 7 << 32;
+    let single = |value: f32| u64::from(value.to_bits());
+    assert_eq!(negated(Single, above | single(1.5)), single(-1.5));
+    assert_eq!(negated(Single, above | 0xffc0_0001), 0xffc0_0001);
+}
+
+/// Sums computed with exact fractions, and the same by the constant folding of a compiler.
+#[test]
+fn quadruple_floats_are_added_and_rounded_to_nearest() {
+    let sum = |a: u128, b: u128| {
+        let args = [a as u64, (a >> 64) as u64, b as u64, (b >> 64) as u64];
+        let half = |high| u128::from(apply(Operation::QuadAdd { high }, &args));
+        half(true) << 64 | half(false)
+    };
+    for (a, b, expected) in [
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0x4000_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0x3f8e_0000_0000_0000_0000_0000_0000_0000,
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0001,
+            0x3f8e_0000_0000_0000_0000_0000_0000_0000,
+            0x3fff_0000_0000_0000_0000_0000_0000_0002,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0x3f8e_0000_0000_0000_0000_0000_0000_0001,
+            0x3fff_0000_0000_0000_0000_0000_0000_0001,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0xbf8d_0000_0000_0000_0000_0000_0000_0000,
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0xbf8d_0000_0000_0000_0000_0000_0000_0001,
+            0x3ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0001,
+            0xbfff_0000_0000_0000_0000_0000_0000_0000,
+            0x3f8f_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+            0x7f8d_0000_0000_0000_0000_0000_0000_0000,
+            0x7fff_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+            0x7f8c_0000_0000_0000_0000_0000_0000_0000,
+            0x7ffe_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        ),
+        (
+            0x0000_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+            0x0000_0000_0000_0000_0000_0000_0000_0001,
+            0x0001_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x0001_0000_0000_0000_0000_0000_0000_0000,
+            0x8000_0000_0000_0000_0000_0000_0000_0001,
+            0x0000_ffff_ffff_ffff_ffff_ffff_ffff_ffff,
+        ),
+        (
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+            0x8000_0000_0000_0000_0000_0000_0000_0001,
+            0x3fff_0000_0000_0000_0000_0000_0000_0000,
+        ),
+        (
+            0x0000_0000_0000_0000_0000_0000_0000_0003,
+            0x8000_0000_0000_0000_0000_0000_0000_0005,
+            0x8000_0000_0000_0000_0000_0000_0000_0002,
+        ),
+        (
+            0x4004_3456_7342_4534_5543_849a_bcde_f000,
+            0x3fff_edcb_a524_4987_2455_6346_5432_1f00,
+            0x4004_43c4_d06b_6780_8e66_2fb4_ef80_80f8,
+        ),
+        (
+            0xbfff_cb91_5bc8_fbbc_bde5_c099_4164_d839,
+            0xc026_a6eb_bd69_fe29_d76d_4330_f144_6bea,
+            0xc026_a6eb_bd6a_01c0_fa24_d528_6ac0_376b,
+        ),
+        (
+            0xbfff_c6a5_7733_0bdb_d721_0dff_076c_e2ef,
+            0x400e_e6a1_0d46_4138_a623_3255_3fc1_ea36,
+            0x400e_e69d_7ffb_52d2_8e6b_8413_23c3_db5c,
+        ),
+        (
+            0x3fff_3f1f_de52_7100_7814_e8a2_5f2d_d97f,
+            0x3fa3_3fd4_92ed_cf45_1a1a_fe87_8b33_e968,
+            0x3fff_3f1f_de52_7100_7814_e8a2_5f41_d6c8,
+        ),
+        (
+            0xbfff_2e9c_478c_281d_687c_966c_377b_9aa2,
+            0xc042_28db_63b2_29f1_c406_9545_de11_cc9d,
+            0xc042_28db_63b2_29f1_c406_bb19_6703_51a1,
+        ),
+    ] {
+        assert_eq!(sum(a, b), expected, "{a:#x} + {b:#x}");
+        assert_eq!(sum(b, a), expected, "{b:#x} + {a:#x}");
+        let sign = 1 << 127;
+        assert_eq!(sum(a ^ sign, b ^ sign), expected ^ sign, "-{a:#x} - {b:#x}");
+    }
+    let (infinity, negative, zero) = (0x7fff << 112, 0xffff << 112, 1 << 127);
+    let quiet = 1 << 111;
+    for (a, b, expected) in [
+        (infinity, negative, infinity | quiet),
+        (infinity, zero, infinity),
+        (1, negative, negative),
+        (negative | 1, infinity | 2, negative | quiet | 1),
+        (infinity, negative | quiet | 5, negative | quiet | 5),
+        (0, zero, 0),
+        (zero, zero, zero),
+        (infinity - 1, zero | (infinity - 1), 0),
+    ] {
+        assert_eq!(sum(a, b), expected, "{a:#x} + {b:#x}");
+    }
+}

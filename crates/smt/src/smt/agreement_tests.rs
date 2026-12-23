@@ -167,6 +167,7 @@ fn operation(random: &mut Random) -> Operation {
         15 => random.pick(&[
             Operation::FloatSqrt(precision),
             Operation::FloatNegate(precision),
+            Operation::FloatNegateNumber(precision),
             Operation::FloatAbs(precision),
         ]),
         16 => Operation::FloatMulAdd(precision),
@@ -639,6 +640,7 @@ fn constant_operations_agree_with_the_interpreter() {
             Operation::FloatDiv(precision),
             Operation::FloatSqrt(precision),
             Operation::FloatNegate(precision),
+            Operation::FloatNegateNumber(precision),
             Operation::FloatAbs(precision),
             Operation::FloatMulAdd(precision),
             Operation::FloatEqual(precision),

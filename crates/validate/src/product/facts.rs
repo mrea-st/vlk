@@ -304,6 +304,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::FloatDiv(_)
                 | Operation::FloatSqrt(_)
                 | Operation::FloatNegate(_)
+                | Operation::FloatNegateNumber(_)
                 | Operation::FloatAbs(_)
                 | Operation::FloatMulAdd(_)
                 | Operation::FloatScale(_)
@@ -326,6 +327,7 @@ fn vector_data(expr: &Expr) -> bool {
                 | Operation::ExtendTop(_)
                 | Operation::RoundExtended(_)
                 | Operation::FloatQuiet(_)
+                | Operation::QuadAdd { .. }
                 | Operation::Extended(_) => *scalar = true,
                 _ => {}
             }

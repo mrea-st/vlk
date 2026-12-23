@@ -1009,6 +1009,27 @@ fn a_partial_write_reads_only_the_kept_bits_something_reads() {
     }
 }
 
+#[test]
+fn a_stack_pointer_rounded_for_a_callee_stays() {
+    // r12 = rsp; rsp &= -16; f(); rsp = r12; ret
+    let whole = |index| Expr::reg(index, 64);
+    let rounded = assign(4, Expr::bin(BinOp::And, whole(4), Expr::number(!0xf)));
+    let mut ir = FunctionIr::single_block(
+        Isa::X86_64,
+        vec![
+            assign(12, whole(4)),
+            rounded.clone(),
+            Call::to(0x2000, vlk_types::types::Convention::SysV)
+                .with_args(vec![])
+                .into(),
+            assign(4, whole(12)),
+            ret(Expr::number(0)),
+        ],
+    );
+    super::narrow_partial_writes(&mut ir);
+    assert_eq!(ir.blocks[0].stmts[1], rounded, "{}", ir.render());
+}
+
 /// `call; mov cl, 1; mov eax, ecx; ret` with the callee changing what
 /// `clobbers` says.
 fn byte_after_call(clobbers: Option<vlk_types::types::Registers>) -> FunctionIr {

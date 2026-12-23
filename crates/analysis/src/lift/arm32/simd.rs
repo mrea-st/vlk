@@ -22,8 +22,8 @@ use super::float;
 use super::instruction::Name;
 use crate::lift::lanes::{
     Halving, absolute, absolute_difference, complement, doubling_multiply_high, every_other,
-    halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanes_in_memory, lanewise,
-    leading_signs, looked_up, narrowed, negated, neighbours_added, replicate, replicated,
+    flushed, halved, held_narrow, high_half, inserted, interleaved, lane_shift, lanes_in_memory,
+    lanewise, leading_signs, looked_up, narrowed, negated, neighbours_added, replicate, replicated,
     reverse_lanes, selected, shifted_right, transposed, widened, window,
 };
 use vlk_arch::arch::arm32::{D0, QC};
@@ -529,17 +529,6 @@ fn and(value: Expr, mask: u64) -> Expr {
 
 fn single(op: Operation, args: Vec<Expr>) -> Expr {
     Expr::apply(op, args)
-}
-
-/// A single that is subnormal as zero of its sign.
-fn flushed(value: Expr) -> Expr {
-    select(
-        Cond::Eq,
-        and(value.clone(), 0x7f80_0000),
-        Expr::number(0),
-        and(value.clone(), SIGN),
-        value,
-    )
 }
 
 /// A NaN as the default NaN.

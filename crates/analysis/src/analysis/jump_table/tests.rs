@@ -1013,6 +1013,30 @@ fn the_index_is_what_counts_the_entries_not_their_address() {
     }
 }
 
+/// The address of an entry differs where the compiled code puts the table elsewhere.
+#[test]
+fn an_address_kept_of_the_index_is_counted_from_the_table() {
+    let scaled = Expr::bin(BinOp::Shl, Expr::reg(1, 64), Expr::number(2));
+    let table = only(
+        &table_of(6),
+        vec![
+            vec![branch(Cond::Hi, Expr::reg(1, 64), Expr::number(3), 3)],
+            vec![
+                set(2, Expr::bin(BinOp::Add, Expr::address(TABLE), scaled)),
+                set(1, Expr::number(0)),
+            ],
+            vec![Stmt::jump(entry_at(Expr::reg(2, 64)))],
+            returned(),
+        ],
+    );
+    let distance = Expr::bin(BinOp::Sub, Expr::reg(2, 64), Expr::address(TABLE));
+    assert_eq!(
+        table.index,
+        Expr::bin(BinOp::Shr, distance, Expr::number(2))
+    );
+    assert_eq!(labels(&table), [0, 1, 2, 3]);
+}
+
 #[test]
 fn an_index_scaled_in_its_own_register_is_counted_from_the_product() {
     let index = || Expr::reg(1, 32);

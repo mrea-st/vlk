@@ -1,6 +1,6 @@
-use super::{CallKind, Convention, Extension};
+use super::{CallKind, Convention, Extension, Registers};
 use crate::types::CType;
-use vlk_base::target::Isa;
+use vlk_base::target::{Format, Isa};
 
 fn named(name: &str) -> CType {
     CType::Named(name.to_owned())
@@ -181,6 +181,7 @@ fn a_plain_char_is_as_signed_as_the_abi_makes_it() {
         (Convention::Elfv2, false),
         (Convention::PowerPc, false),
         (Convention::Aapcs32, false),
+        (Convention::AppleArm32, true),
     ] {
         let width = if convention.splits_wide_arguments() {
             32
@@ -446,4 +447,23 @@ fn a_definition_is_laid_out_for_every_convention_of_its_target() {
             }
         }
     }
+}
+
+/// Apple's 32-bit ARM code has had r9 as a scratch register since iOS 3.
+#[test]
+fn only_apples_32_bit_arm_calls_change_r9() {
+    let of = |format| Convention::of(Isa::Arm32, format, false);
+    let changed = |format| {
+        of(format)
+            .clobbered()
+            .iter()
+            .copied()
+            .collect::<Registers>()
+    };
+    assert_eq!(of(Format::MachO), Convention::AppleArm32);
+    assert_eq!(of(Format::Elf), Convention::Aapcs32);
+    assert!(!changed(Format::Elf).contains(9));
+    let mut expected = changed(Format::Elf);
+    expected.insert(9);
+    assert_eq!(changed(Format::MachO), expected);
 }

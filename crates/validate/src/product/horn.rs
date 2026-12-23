@@ -1,3 +1,5 @@
+pub(super) mod relations;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -5,7 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::abstraction::opaque_clause;
-use super::solver::{Reply, units};
+use super::solver::{Reply, faulted, units};
 use super::{Application, Checked};
 use crate::{BITS, MEMORY};
 use vlk_smt::smt::constant;
@@ -13,7 +15,7 @@ use vlk_smt::smt::constant;
 /// Besides the resource limit, which the Horn engine does not always heed. A stopped
 /// query leaves the equations' verdict, so the bound can only turn a proof into that.
 pub(super) const HORN_SECONDS: u32 = 120;
-pub(super) const HORN_MEGABYTES: u32 = 2048;
+pub(super) const HORN_MEGABYTES: u32 = 1536;
 
 /// Horn clauses being solved by a z3 process of their own, which the bounds above stop.
 pub(super) struct Asked {
@@ -55,6 +57,16 @@ fn printed(child: &mut Child) -> Option<String> {
     (child.wait().is_ok() && matches!(read, Some(Ok(_)))).then_some(printed)
 }
 
+/// The answer in what a z3 process asked about clauses printed, its model, and the work it
+/// counted, which it prints last: none where it stopped before that or reports a fault of its
+/// own, whatever else it printed.
+pub(super) fn parts(printed: &str) -> Option<(&str, &str, u64)> {
+    let (printed, last) = printed.trim().rsplit_once('\n')?;
+    let counted = units(last.trim())?;
+    let (answer, model) = printed.split_once('\n').unwrap_or((printed, ""));
+    (!faulted(printed)).then_some((answer.trim(), model, counted))
+}
+
 impl Asked {
     pub(super) fn start(text: &str, rlimit: u64, seconds: u32) -> Option<Self> {
         let asked =
@@ -84,16 +96,10 @@ impl Asked {
                 0,
             );
         }
-        let mut answer = printed.trim();
-        let mut counted = 0;
-        if let Some((before, last)) = answer.rsplit_once('\n').or(Some(("", answer)))
-            && let Some(count) = units(last.trim())
-        {
-            counted = count;
-            answer = before.trim();
-        }
-        let (answer, model) = answer.split_once('\n').unwrap_or((answer, ""));
-        let reply = match answer.trim() {
+        let Some((answer, model, counted)) = parts(&printed) else {
+            return (Reply::Unknown(format!("z3 stopped: {}", printed.trim())), 0);
+        };
+        let reply = match answer {
             "sat" if self.satisfied(model) => Reply::Sat(Vec::new()),
             "sat" => Reply::Unknown("the relations z3 gave were not shown to hold".to_owned()),
             "unsat" => Reply::Unsat,
@@ -102,10 +108,11 @@ impl Asked {
         (reply, counted)
     }
 
-    /// Whether a second z3 shows, without its Horn engine, that no clause fails under the
-    /// relations of `model`: the engine is known to call clauses satisfiable that are not.
+    /// Whether a second z3 shows, without its Horn engine, that no clause fails under
+    /// relations that take what cycles need from `model`: the engine is known to call clauses
+    /// satisfiable that are not.
     fn satisfied(&self, model: &str) -> bool {
-        let Some(query) = broken(&self.clauses, model, self.rlimit) else {
+        let Some(query) = relations::broken(&self.clauses, model, self.rlimit) else {
             return false;
         };
         let left = self.until.saturating_duration_since(Instant::now());
@@ -113,73 +120,11 @@ impl Asked {
         let Some((mut child, written)) = started(&query, seconds) else {
             return false;
         };
-        let asked = query.matches("(check-sat)").count();
+        let asked = query.matches("(reset)").count();
         printed(&mut child).is_some_and(|printed| {
             written && printed.lines().count() == asked && printed.lines().all(|it| it == "unsat")
         })
     }
-}
-
-/// For each of `clauses`, a query for values that break it under the relations `model`
-/// defines; none where either has something else than expected.
-pub(super) fn broken(clauses: &str, model: &str, rlimit: u64) -> Option<String> {
-    let mut defined = String::new();
-    for relation in commands(model.trim().strip_prefix('(')?.strip_suffix(')')?)? {
-        if !relation.starts_with("(define-fun ") {
-            return None;
-        }
-        writeln!(defined, "{relation}").expect("writing to a String");
-    }
-    let mut asserted = Vec::new();
-    for command in commands(clauses)? {
-        if let Some(clause) = command.strip_prefix("(assert ") {
-            asserted.push(clause.strip_suffix(')')?);
-        } else if command.starts_with("(define-fun ") {
-            writeln!(defined, "{command}").expect("writing to a String");
-        } else if !["(set-logic ", "(declare-fun ", "(check-sat)"]
-            .iter()
-            .any(|known| command.starts_with(known))
-        {
-            return None;
-        }
-    }
-    if asserted.is_empty() {
-        return None;
-    }
-    let mut query = String::new();
-    for clause in asserted {
-        writeln!(
-            query,
-            "(reset)\n(set-option :rlimit {rlimit})\n{defined}(assert (not {clause}))\n(check-sat)"
-        )
-        .expect("writing to a String");
-    }
-    Some(query)
-}
-
-/// The commands of `text`, by their parentheses.
-fn commands(text: &str) -> Option<Vec<&str>> {
-    let mut commands = Vec::new();
-    let (mut depth, mut start) = (0_usize, 0);
-    for (at, byte) in text.bytes().enumerate() {
-        match byte {
-            b'(' => {
-                if depth == 0 {
-                    start = at;
-                }
-                depth += 1;
-            }
-            b')' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    commands.push(&text[start..=at]);
-                }
-            }
-            _ if depth == 0 && !byte.is_ascii_whitespace() => return None,
-            _ => {}
-        }
-    }
-    (depth == 0).then_some(commands)
 }
 
 impl Drop for Asked {

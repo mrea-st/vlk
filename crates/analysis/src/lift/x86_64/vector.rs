@@ -2,6 +2,7 @@
 //! clears the bits of the register above it, a legacy one keeps them.
 
 mod complex;
+mod dot;
 mod float_parts;
 mod floats;
 mod form;
@@ -47,4 +48,5 @@ pub(super) fn lift(lifter: &mut Lifter, ins: &Instruction) -> Option<()> {
         .or_else(|| floats::lift(&form, lifter))
         .or_else(|| float_parts::lift(&form, lifter))
         .or_else(|| complex::lift(&form, lifter))
+        .or_else(|| dot::lift(&form, lifter))
 }

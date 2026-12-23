@@ -114,6 +114,20 @@ pub(super) fn half(op: Operation) -> Option<String> {
     Some(guarded(&name, &body))
 }
 
+/// Half of the sum of two quadruple floats, each taken as its low and high halves.
+pub(super) fn quad_sum(name: &str, high: bool) -> String {
+    let shift = if high { " >> 64" } else { "" };
+    let body = format!(
+        "static inline uint64_t {name}(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {{
+    union {{ unsigned __int128 bits; _Float128 value; }} x = {{ (unsigned __int128)b << 64 | a }}, y = {{ (unsigned __int128)d << 64 | c }};
+    x.value += y.value;
+    return (uint64_t)(x.bits{shift});
+}}
+"
+    );
+    guarded(name, &body)
+}
+
 /// The smaller or larger of two floats, taken and given as themselves.
 pub(super) fn extreme(op: Operation) -> Option<String> {
     let Operation::FloatExtreme {

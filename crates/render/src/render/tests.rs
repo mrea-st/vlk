@@ -3248,7 +3248,7 @@ fn a_table_is_indexed_through_the_masks_of_a_32_bit_address() {
     let mut ir = FunctionIr::single_block(Isa::Arm32, vec![Stmt::ret(load(address, 4))]);
     ir.params = vec![vlk_types::types::Param::new(0, "a0", CType::U32)];
     let code = render(&ir, &[], &Symbols::default(), &[(0x1000, 256)]);
-    assert!(code.contains("g_1000[a0]"), "{code}");
+    assert!(code.contains("g_1000[(int32_t)a0]"), "{code}");
     let words = CType::Array(Box::new(CType::Named("const unsigned int".to_owned())));
     ir.debug_globals = vec![(0x1000, words, 256)];
     let symbols = Symbols {
@@ -3256,7 +3256,7 @@ fn a_table_is_indexed_through_the_masks_of_a_32_bit_address() {
         ..Symbols::default()
     };
     let code = render(&ir, &[], &symbols, &[(0x1000, 256)]);
-    assert!(code.contains("words[a0]"), "{code}");
+    assert!(code.contains("words[(int32_t)a0]"), "{code}");
 }
 
 #[test]
@@ -3582,6 +3582,26 @@ fn atomics_name_data_as_loads_do() {
             assert!(code.contains("extern uint32_t g_1000;"), "{code}");
         }
     }
+}
+
+#[test]
+fn the_exception_a_landing_pad_receives_is_a_pointer() {
+    let stmts = vec![
+        Stmt::assign(
+            RegRef {
+                index: VARIABLE_BASE,
+                width: 64,
+            },
+            Expr::load(Expr::reg(vlk_ir::ir::EXCEPTION, 64), 8),
+        ),
+        Stmt::ret(Expr::reg(VARIABLE_BASE, 64)),
+    ];
+    let code = rendered(&FunctionIr::single_block(Isa::X86_64, stmts));
+    assert!(code.contains("void *vlk_exception_value(void);"), "{code}");
+    assert!(
+        code.contains("*(uint64_t *)vlk_exception_value()"),
+        "{code}"
+    );
 }
 
 /// An address that is converted says nothing of the type of what is there.

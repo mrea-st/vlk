@@ -407,9 +407,12 @@ a time, the application is checked as a whole:
   5.4.1 has said so of clauses that are not, with relations that break them. The option
   `fp.spacer.use_iuc=false` stopped that in every case tried, and a test of vlk-smt keeps the
   smallest one found, for judging another version. Whatever the option does, a second process
-  is asked, without the Horn engine, for values that break each clause under the relations
-  given, and only where it finds none for any of them is the application proved. A load whose value compares addresses with earlier stores
-  reaches the engine as the bytes read from the memory at the load, the same value by the
+  is asked, without the Horn engine, for values that break each clause under relations it is
+  given, and only where it finds none for any of them is the application proved. They are the
+  engine's only as far as they cut every cycle of the blocks. Any other relation is defined as
+  what its clauses say of those before it, which satisfies them; the engine's own for these hold
+  quantifiers over memory that the second process does not decide in time. A load whose value
+  compares addresses with earlier stores reaches the engine as the bytes read from the memory at the load, the same value by the
   read-over-write law: the engine handles those reads itself, and the comparisons made it take
   minutes on clauses it otherwise solved in under a second. A check that took guesses is made
   again taking none while the engine runs, and whichever proves the application first ends the

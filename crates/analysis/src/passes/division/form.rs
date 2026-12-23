@@ -227,24 +227,23 @@ impl Forms {
     }
 
     fn single(&self, linear: &Linear) -> Option<Single> {
-        let minus_one = Wide::ONE.negate()?;
-        // A quotient that is not multiplied takes the rest in: a later one is computed
-        // from earlier ones, so what they have in common cancels.
-        if let Some(at) = linear
-            .floors
-            .iter()
-            .rposition(|(_, times)| *times == Wide::ONE || *times == minus_one)
-        {
-            let mut rest = linear.clone();
-            let (floor, times) = rest.floors.remove(at);
-            let Floor { of, by } = &self.floors[floor];
-            let of = if times == Wide::ONE {
-                of.clone()
-            } else {
-                of.scaled(minus_one)?
-                    .plus(&Linear::constant(by.subtract(Wide::ONE)?))?
-            };
-            return self.divided(&of.plus(&rest.scaled(*by)?)?, *by);
+        // A quotient whose factor divides the rest takes the rest in: a later one is
+        // computed from earlier ones, so what they have in common cancels.
+        let alone = linear.unit.is_zero() && linear.floors.len() == 1;
+        let joining = (0..linear.floors.len()).rev().find(|at| {
+            let factor = linear.floors[*at].1.magnitude();
+            factor.is_some_and(|factor| {
+                factor == Wide::ONE
+                    || !alone
+                        && linear.unit.is_multiple_of(factor)
+                        && linear
+                            .floors
+                            .iter()
+                            .all(|(_, times)| times.is_multiple_of(factor))
+            })
+        });
+        if let Some(value) = joining.and_then(|at| self.joined(linear, at)) {
+            return Some(value);
         }
         match linear.floors.as_slice() {
             [] => Some(Single {
@@ -268,6 +267,34 @@ impl Forms {
             }
             _ => None,
         }
+    }
+
+    /// `linear` as its quotient at `at`, whose factor divides all the others.
+    fn joined(&self, linear: &Linear, at: usize) -> Option<Single> {
+        let mut rest = linear.clone();
+        let (floor, times) = rest.floors.remove(at);
+        let factor = times.magnitude()?;
+        let (constant, left) = linear.constant.divide(factor)?;
+        rest.constant = constant;
+        rest.unit = rest.unit.floor(factor)?;
+        for (_, times) in &mut rest.floors {
+            *times = times.floor(factor)?;
+        }
+        let Floor { of, by } = &self.floors[floor];
+        let of = if times.is_negative() {
+            // `-floor(n / d)` is `floor((-n + d - 1) / d)`.
+            of.scaled(Wide::ONE.negate()?)?
+                .plus(&Linear::constant(by.subtract(Wide::ONE)?))?
+        } else {
+            of.clone()
+        };
+        let value = self.divided(&of.plus(&rest.scaled(*by)?)?, *by)?;
+        Some(Single {
+            constant: value.constant.multiply(factor)?.add(left)?,
+            unit: value.unit.multiply(factor)?,
+            times: value.times.multiply(factor)?,
+            ..value
+        })
     }
 
     /// `floor(of / by)`.
@@ -313,13 +340,51 @@ impl Forms {
             }
             .joined();
         }
-        None
+        self.divided_again(&inner, by)
+    }
+
+    /// `floor(value / by)`, where that is a quotient of the quotient in `value` by a whole
+    /// number over the values that one has.
+    fn divided_again(&self, value: &Single, by: Wide) -> Option<Single> {
+        if !value.unit.is_zero() {
+            return None;
+        }
+        let (a, b) = (value.floor_at(self.first)?, value.floor_at(self.last)?);
+        if a.min(b).is_negative() {
+            return None;
+        }
+        let range = Self::new(self.dividend, u64::BITS, a.min(b), a.max(b));
+        let part = Single::quotient(value.times, value.constant, by);
+        let nearest = by.floor(value.times)?;
+        [nearest, nearest.add(Wide::ONE)?]
+            .into_iter()
+            .find_map(|divisor| {
+                let quotient = Quotient {
+                    bits: u64::BITS,
+                    signed: false,
+                    divisor: divisor.to_u64().filter(|divisor| *divisor > 1)?,
+                    negated: false,
+                };
+                let apart = apart(&quotient, &range, &part)?;
+                Single {
+                    constant: apart,
+                    times: Wide::ONE,
+                    by: value.by.multiply(divisor)?,
+                    ..*value
+                }
+                .joined()
+            })
     }
 
     /// The least and the greatest value over the range, or bounds of them.
     fn bounds(&self, linear: &Linear) -> Option<(Wide, Wide)> {
         let single = self.single(linear)?;
-        if single.times.is_zero() || single.times == Wide::ONE {
+        // What only rises or only falls is least and greatest at the ends.
+        let turned = single.slope.multiply(single.times)?;
+        if turned.is_zero()
+            || single.unit.is_zero()
+            || turned.is_negative() == single.unit.is_negative()
+        {
             let (a, b) = (single.at(self.first)?, single.at(self.last)?);
             return Some((a.min(b), a.max(b)));
         }

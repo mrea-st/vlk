@@ -6,8 +6,8 @@ use vlk_ir::ir::{Cond, Expr, RegRef, Stmt};
 use vlk_smt::smt::constant;
 
 use super::{
-    Execution, UNFOLLOWED_RETURN, arguments_apart, frame_outside, same, stack_origin, truth,
-    undefined_after,
+    Execution, MAY_BE_READ, UNFOLLOWED_RETURN, arguments_apart, frame_outside, same, stack_origin,
+    truth, undefined_after,
 };
 use crate::product::side::{Kept, Layer, Side, Writes};
 use crate::product::{Assumption, Compared, poison};
@@ -222,6 +222,7 @@ impl Execution<'_> {
             let why = match compared {
                 Compared::Changed => "which the function changes",
                 Compared::Read => "which a caller reads",
+                Compared::MayRead => MAY_BE_READ,
                 Compared::Unfollowed => UNFOLLOWED_RETURN,
                 Compared::FramePointer => {
                     self.script.trust(Assumption::UnreadFramePointer);

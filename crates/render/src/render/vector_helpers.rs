@@ -89,6 +89,7 @@ fn definition(op: Operation) -> Option<String> {
         | Operation::RoundExtended(_) => {
             return float_bits::extended(op);
         }
+        Operation::QuadAdd { high } => return Some(float_bits::quad_sum(&name(op), high)),
         Operation::Extended(op) => return float_bits::extended_operation(op),
         Operation::FloatExtreme { .. } => return float_bits::extreme(op),
         Operation::Rounded {

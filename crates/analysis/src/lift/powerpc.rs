@@ -1497,7 +1497,8 @@ impl<'a> Lifter<'a> {
             | Op::MoveToFloatStatusBit { .. }
             | Op::MoveToFloatStatusImmediate
             | Op::VectorScalarWord { .. }
-            | Op::VectorScalarCopySign => {
+            | Op::VectorScalarCopySign
+            | Op::QuadAdd => {
                 let from = self.out.stmts.len();
                 self.float_op(instruction, pc);
                 if let Some(writes) = self.out.take_unrounded(from) {
@@ -1520,6 +1521,8 @@ impl<'a> Lifter<'a> {
             | Op::VectorShiftBytes
             | Op::VectorShiftWhole { .. }
             | Op::VectorShift { .. }
+            | Op::VectorShiftVariable { .. }
+            | Op::VectorRotateMask { .. }
             | Op::VectorMergeWords { .. }
             | Op::VectorSplat { .. }
             | Op::VectorSplatImmediate { .. }

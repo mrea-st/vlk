@@ -333,6 +333,15 @@ pub fn variable_types(
         ints.remove(&index);
         types.insert(index, ty);
     }
+    for index in given_addresses(ir) {
+        if !uses.arithmetic.contains(&index)
+            && !uses.wrapping.contains(&index)
+            && !narrow.contains(&index)
+            && ints.remove(&index)
+        {
+            types.insert(index, CType::pointer_to(CType::Void));
+        }
+    }
     let pointers: FxHashSet<u16> = types
         .iter()
         .filter(|(_, ty)| ty.is_pointer())
@@ -785,7 +794,13 @@ pub fn field_pointers(ir: &FunctionIr, types: &BTreeMap<u16, CType>) -> FieldPoi
                         // one stepped from the field's own value.
                         && !stepped(value, pointer, &|load| field(load).as_ref() == Some(&key))
                     {
-                        note(key, stepped_pointer(value, pointer, &type_of));
+                        let address = value.is_address()
+                            || base(value) == Some(vlk_arch::arch::stack_pointer(ir.isa));
+                        note(
+                            key,
+                            stepped_pointer(value, pointer, &type_of)
+                                .or_else(|| address.then(|| CType::pointer_to(CType::Void))),
+                        );
                     }
                 }
             }
@@ -1157,6 +1172,29 @@ fn compatible_type(used: CType, given: &CType, narrow: bool, arithmetic: Pointer
         Some((bits, _)) if !used.is_pointer() && (bits <= 32) == narrow => given.clone(),
         _ => used,
     }
+}
+
+/// The variables that are only given addresses of what the image holds, or null.
+fn given_addresses(ir: &FunctionIr) -> Vec<u16> {
+    let mut given: BTreeMap<u16, (bool, bool)> = BTreeMap::new();
+    for stmt in ir.blocks.iter().flat_map(|block| &block.stmts) {
+        let (address, null) = match &stmt.kind {
+            StmtKind::Assign { value, .. } => {
+                (value.is_address(), matches!(value, Expr::Const(0, _)))
+            }
+            _ => (false, false),
+        };
+        vlk_ir::ir::visit::for_each_write(stmt, |register| {
+            let (any, only) = given.entry(register).or_insert((false, true));
+            *any |= address;
+            *only &= address || null;
+        });
+    }
+    given
+        .into_iter()
+        .filter(|(_, (any, only))| *any && *only)
+        .map(|(register, _)| register)
+        .collect()
 }
 
 /// Whether `given` points to a number that every access through it, each of one of `widths`
@@ -1639,6 +1677,62 @@ mod tests {
             });
             pointer_fields(&mut ir, &stored.into_iter().collect());
             assert_eq!(ir.structures[0].fields, [(0, expected)], "{name}");
+        }
+    }
+
+    #[test]
+    fn a_variable_given_only_addresses_is_a_pointer() {
+        let variable = VARIABLE_BASE;
+        let ty = |values: Vec<Expr>, read: Expr| {
+            let register = vlk_ir::ir::RegRef {
+                index: variable,
+                width: 64,
+            };
+            let mut stmts: Vec<Stmt> = values
+                .into_iter()
+                .map(|value| Stmt::assign(register, value))
+                .collect();
+            stmts.push(Stmt::ret(read));
+            let ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stmts);
+            variable_types(&ir, &FxHashSet::default(), None, MixedAccess::Bytes)
+                .remove(&variable)
+                .is_some_and(|ty| ty.is_pointer())
+        };
+        let read = || Expr::reg(variable, 64);
+        let address = || Expr::address(0x1000);
+        assert!(ty(vec![address(), Expr::number(0), address()], read()));
+        assert!(!ty(vec![address(), Expr::number(2)], read()));
+        assert!(!ty(vec![Expr::number(0)], read()));
+        let low = Expr::bin(BinOp::And, read(), Expr::number(1));
+        assert!(!ty(vec![address()], low));
+    }
+
+    #[test]
+    fn a_field_stored_only_addresses_is_a_pointer() {
+        let frame = Expr::bin(BinOp::Add, Expr::reg(4, 64), Expr::number(8));
+        let void = CType::pointer_to(CType::Void);
+        for (stored, expected) in [
+            (vec![Expr::address(0x1000)], void.clone()),
+            (vec![Expr::address(0x1000), frame, Expr::number(0)], void),
+            (vec![Expr::address(0x1000), Expr::number(3)], CType::U64),
+        ] {
+            let stores = stored
+                .into_iter()
+                .map(|value| Stmt::store(Expr::reg(7, 64), value, 8));
+            let mut ir = FunctionIr::single_block(vlk_base::target::Isa::X86_64, stores.collect());
+            ir.params.push(vlk_types::types::Param {
+                index: 7,
+                name: "a0".into(),
+                ty: CType::pointer_to(CType::Named("struct S".into())),
+            });
+            ir.structures.push(vlk_types::types::Structure {
+                name: "S".into(),
+                fields: vec![(0, CType::U64)],
+                size: None,
+                elements: Vec::new(),
+            });
+            pointer_fields(&mut ir, &BTreeMap::new());
+            assert_eq!(ir.structures[0].fields, [(0, expected)]);
         }
     }
 

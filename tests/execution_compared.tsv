@@ -30,6 +30,8 @@ codeview/loops.O0.stripped.dll	4
 codeview/loops.O2.dll	4
 codeview/loops.O2.obj	4
 codeview/loops.O2.stripped.dll	4
+codeview/loops.aarch64.dll	4
+codeview/loops.aarch64.obj	4
 codeview/structs.O0.dll	8
 codeview/structs.O0.obj	8
 codeview/structs.O0.stripped.dll	8

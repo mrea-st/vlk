@@ -10,6 +10,9 @@ pub enum Convention {
     /// argument narrower than 32 bits is extended to them.
     AppleArm64,
     Aapcs32,
+    /// Apple's changes to the 32-bit one: a callee need not keep r9, and a plain `char`
+    /// is signed.
+    AppleArm32,
     /// The RISC-V convention with 64-bit integers and floats in registers:
     /// integers in a0 to a7 and floats in fa0 to fa7.
     Lp64,
@@ -180,7 +183,7 @@ impl Convention {
     #[must_use]
     pub fn argument_extension(self, ty: &super::CType) -> Option<Extension> {
         match self {
-            Self::AppleArm64 => extended(ty, 32, true),
+            Self::AppleArm64 | Self::AppleArm32 => extended(ty, 32, true),
             Self::O32 => extended(ty, 32, true),
             _ => self.result_extension(ty),
         }
@@ -232,7 +235,7 @@ impl Convention {
             | Self::PowerPc
             | Self::Elfv2
             | Self::Wasm => (0, 16),
-            Self::Aapcs32 | Self::O32 => (0, 8),
+            Self::Aapcs32 | Self::AppleArm32 | Self::O32 => (0, 8),
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => (0, 4),
             Self::GoAmd64
             | Self::GoArm64
@@ -260,6 +263,7 @@ impl Convention {
             Isa::AArch64 if format == Format::MachO => Self::AppleArm64,
             Isa::AArch64 if matches!(format, Format::Pe | Format::Coff) => Self::WindowsArm64,
             Isa::AArch64 => Self::Aapcs64,
+            Isa::Arm32 if format == Format::MachO => Self::AppleArm32,
             Isa::Arm32 => Self::Aapcs32,
             Isa::RiscV32 => Self::Ilp32,
             Isa::RiscV64 => Self::Lp64,
@@ -290,6 +294,7 @@ impl Convention {
             | Self::GoAbi0Arm64
             | Self::GoWriteBarrierArm64
             | Self::SyscallArm => Self::Aapcs64,
+            Self::AppleArm32 => Self::Aapcs32,
             Self::SyscallMips => Self::O32,
             Self::SyscallMips64 => Self::N64,
             Self::SyscallRiscv => Self::Lp64,
@@ -324,7 +329,7 @@ impl Convention {
             | Self::Ilp32
             | Self::PowerPc
             | Self::Elfv2 => &[0, 1, 2, 3, 4, 5, 6, 7],
-            Self::Aapcs32 => &[0, 1, 2, 3],
+            Self::Aapcs32 | Self::AppleArm32 => &[0, 1, 2, 3],
             Self::O32 => &[2, 3, 4, 5],
             Self::N64 => &[2, 3, 4, 5, 6, 7, 8, 9],
             Self::SysV => &[7, 6, 2, 1, 8, 9],
@@ -369,6 +374,7 @@ impl Convention {
                 | Self::Thiscall
                 | Self::Regparm
                 | Self::Aapcs32
+                | Self::AppleArm32
                 | Self::O32
                 | Self::Ilp32
                 | Self::PowerPc
@@ -392,6 +398,7 @@ impl Convention {
             self,
             Self::Cdecl
                 | Self::Aapcs32
+                | Self::AppleArm32
                 | Self::O32
                 | Self::Ilp32
                 | Self::Lp64
@@ -534,7 +541,8 @@ impl Convention {
             | Self::Fastcall
             | Self::Thiscall
             | Self::Regparm
-            | Self::Aapcs32 => 16,
+            | Self::Aapcs32
+            | Self::AppleArm32 => 16,
             // The general registers; HI and LO follow them.
             Self::O32 => vlk_arch::arch::mips32::HI,
             Self::Ilp32 => vlk_arch::arch::riscv64::F0,
@@ -568,6 +576,7 @@ impl Convention {
             | Self::AppleArm64
             | Self::WindowsArm64
             | Self::Aapcs32
+            | Self::AppleArm32
             | Self::Lp64
             | Self::Ilp32
             | Self::N64 => Some(0),
@@ -596,6 +605,7 @@ impl Convention {
             | Self::Thiscall
             | Self::Regparm
             | Self::Aapcs32
+            | Self::AppleArm32
             | Self::O32
             | Self::SyscallMips
             | Self::Ilp32
@@ -636,6 +646,7 @@ impl Convention {
         match self {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => 4,
             Self::Aapcs32
+            | Self::AppleArm32
             | Self::Aapcs64
             | Self::AppleArm64
             | Self::WindowsArm64
@@ -690,6 +701,7 @@ impl Convention {
             | Self::Thiscall
             | Self::Regparm
             | Self::Aapcs32
+            | Self::AppleArm32
             | Self::SyscallI386
             | Self::SyscallX86
             | Self::SyscallArm
@@ -762,7 +774,7 @@ impl Convention {
     #[must_use]
     pub fn link_register(self) -> Option<u16> {
         match self {
-            Self::Aapcs32 => Some(14),
+            Self::Aapcs32 | Self::AppleArm32 => Some(14),
             Self::Aapcs64
             | Self::AppleArm64
             | Self::WindowsArm64
@@ -801,7 +813,7 @@ impl Convention {
         match self {
             Self::SysV | Self::Win64 => &[12, 13, 14],
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[20, 21, 22],
-            Self::Aapcs32 => &[8, 10],
+            Self::Aapcs32 | Self::AppleArm32 => &[8, 10],
             _ => &[],
         }
     }
@@ -837,6 +849,7 @@ impl Convention {
             | Self::Thiscall
             | Self::Regparm
             | Self::Aapcs32
+            | Self::AppleArm32
             | Self::Lp64
             | Self::Ilp32
             | Self::O32
@@ -874,7 +887,7 @@ impl Convention {
             Self::SysV => &[0, 2, 18, 20],
             Self::Win64 => &[0, 18],
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 => &[0, 1, 32, 34],
-            Self::Aapcs32 => &[0, 1],
+            Self::Aapcs32 | Self::AppleArm32 => &[0, 1],
             // v0 and v1; f0 and f2.
             Self::O32 => &[0, 1, 34, 35],
             // v0 and v1; f0 and f2.
@@ -908,7 +921,7 @@ impl Convention {
             Self::SysV | Self::Win64 | Self::GoAmd64 => Some(18),
             Self::Aapcs64 | Self::AppleArm64 | Self::WindowsArm64 | Self::GoArm64 => Some(32),
             // d0.
-            Self::Aapcs32 => Some(64),
+            Self::Aapcs32 | Self::AppleArm32 => Some(64),
             // f0.
             Self::O32 | Self::N64 => Some(34),
             // fa0.
@@ -951,7 +964,7 @@ impl Convention {
         match self {
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[4],
             Self::GoAmd64 => &[4, 14, 48, 49],
-            Self::Aapcs32 => &[13],
+            Self::Aapcs32 | Self::AppleArm32 => &[13],
             Self::Aapcs64
             | Self::AppleArm64
             | Self::WindowsArm64
@@ -1017,10 +1030,8 @@ impl Convention {
             ],
             // And the GE and Q flags and the floating-point condition and
             // saturation flags.
-            Self::Aapcs32 => &[
-                0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83,
-                84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
-            ],
+            Self::Aapcs32 => &ARM32_CLOBBERED[1..],
+            Self::AppleArm32 => &ARM32_CLOBBERED,
             // And xmm0 to xmm7, the x87 registers and the float a call returns there.
             Self::Cdecl | Self::Stdcall | Self::Fastcall | Self::Thiscall | Self::Regparm => &[
                 0, 1, 2, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 282, 283,
@@ -1095,6 +1106,12 @@ impl Convention {
     }
 }
 
+/// The registers an ARM call may change: r9 only under Apple's convention.
+static ARM32_CLOBBERED: [u16; 35] = [
+    9, 0, 1, 2, 3, 12, 14, 16, 17, 18, 19, 64, 65, 66, 67, 68, 69, 70, 71, 80, 81, 82, 83, 84, 85,
+    86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+];
+
 /// How control reaches a callee, which decides what the transfer pushes
 /// on the stack before the callee's first instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1124,7 +1141,7 @@ impl CallKind {
                 | Convention::GoAbi0Arm64
                 | Convention::GoWriteBarrierArm64,
             )
-            | (Isa::Arm32, Convention::Aapcs32)
+            | (Isa::Arm32, Convention::Aapcs32 | Convention::AppleArm32)
             | (Isa::RiscV64, Convention::Lp64)
             | (Isa::RiscV32, Convention::Ilp32)
             | (Isa::Mips32, Convention::O32)

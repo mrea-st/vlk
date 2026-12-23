@@ -1573,13 +1573,14 @@ fn aggregate_field_projection_rejects_unverified_objects() {
     let address = binary.find("point_add").unwrap().addr;
     let original = binary.analysis(address, None).unwrap().ir.clone();
     let code = vlk::render::render(&original, &[], &Default::default(), &[]);
-    assert!(code.contains("uint32_t a_x = a.x;"), "{code}");
+    let sum = "result.x = (uint32_t)a.x + b.x;";
+    assert!(code.contains(sum), "{code}");
     let mut both_to_one_place = original.clone();
     let first = store_address(&mut both_to_one_place, 0).clone();
     *store_address(&mut both_to_one_place, 1) = first;
     let code = vlk::render::render(&both_to_one_place, &[], &Default::default(), &[]);
     // The place then holds the second word.
-    assert!(code.contains("= b_x + "), "{code}");
+    assert!(code.contains("b.x + "), "{code}");
     // Nothing of the first is added, whatever its words are named.
     for line in code.lines().filter(|line| line.contains("result.")) {
         assert!(!line.contains("a_") && !line.contains("a."), "{code}");
@@ -1589,10 +1590,11 @@ fn aggregate_field_projection_rejects_unverified_objects() {
     *store_width(&mut narrow_sum, 2) = 2;
     let code = vlk::render::render(&narrow_sum, &[], &Default::default(), &[]);
     // Only the sum is not written member by member.
-    for line in ["&sum) = a_x + b_x;", "result.y = a_y + b_y;"] {
-        assert!(code.contains(line), "{code}");
+    for (place, value) in [("&sum) = ", "a.x + b.x;"), ("result.y = ", "a.y + b.y;")] {
+        let written = |line: &str| line.contains(place) && line.ends_with(value);
+        assert!(code.lines().any(written), "{code}");
     }
-    assert!(!code.contains("result.x = a_x"), "{code}");
+    assert!(!code.contains(sum), "{code}");
 
     type Change = fn(&mut FunctionIr);
     let changes: [(&str, Change); 21] = [
@@ -1666,7 +1668,7 @@ fn aggregate_field_projection_rejects_unverified_objects() {
         let mut ir = original.clone();
         apply(&mut ir);
         let code = vlk::render::render(&ir, &[], &Default::default(), &[]);
-        assert!(!code.contains("uint32_t a_x = a.x;"), "{change}: {code}");
+        assert!(!code.contains("(uint32_t)a.x + b.x"), "{change}: {code}");
     }
 }
 

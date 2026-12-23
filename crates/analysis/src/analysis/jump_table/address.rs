@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr};
+use vlk_ir::ir::{BinOp, Expr, Origin};
 use vlk_loader::loader::Image;
 
 use super::graph::Graph;
@@ -376,7 +376,9 @@ impl Jump<'_> {
                     (BinOp::And, Expr::Const(kept, _)) if kept & mask(bits) == mask(bits) => {
                         (*lhs, bits)
                     }
-                    (BinOp::Add | BinOp::Sub, Expr::Const(by, _)) => {
+                    (BinOp::Add | BinOp::Sub, Expr::Const(by, origin))
+                        if origin != Origin::Address =>
+                    {
                         offset = if op == BinOp::Add {
                             offset.wrapping_add(by)
                         } else {

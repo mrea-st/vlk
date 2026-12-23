@@ -949,7 +949,9 @@ fn render_with(
     }
     output.body = lines.text();
     output.define_structures();
-    let uses = ctx.globals.uses(&output.text());
+    let mut places = output.text();
+    places.extend(ctx.opened.borrow().starts());
+    let uses = ctx.globals.uses(&places);
     output
         .definitions
         .extend(debug_definitions(ir, &output.code(), &uses.held(), &ctx));
@@ -1053,12 +1055,15 @@ fn referenced_strings(references: &[Reference]) -> FxHashMap<u64, String> {
 }
 
 fn type_exception_registers(ctx: &mut Ctx<'_>) {
-    for index in [vlk_ir::ir::EXCEPTION, vlk_ir::ir::SELECTOR] {
+    for (index, ty) in [
+        (vlk_ir::ir::EXCEPTION, CType::pointer_to(CType::Void)),
+        (vlk_ir::ir::SELECTOR, CType::U64),
+    ] {
         let known = ctx.registers.at(index);
-        known.pointer = None;
         known.element = None;
         known.float = None;
-        known.declared = declared(&CType::U64, false);
+        known.declared = declared(&ty, false);
+        known.pointer = ty.is_pointer().then_some(ty);
     }
 }
 
@@ -1152,9 +1157,14 @@ fn provider_prototypes(
             ),
         });
     }
-    for ReceivedValue { provider, .. } in providers.exceptions {
+    for value in providers.exceptions {
+        let ReceivedValue { provider, .. } = value;
         if code_names.contains(provider.as_str()) {
-            prototypes.push(Definition::helper(format!("uint64_t {provider}(void);")));
+            let ty = match value.register {
+                vlk_ir::ir::EXCEPTION => "void *",
+                _ => "uint64_t ",
+            };
+            prototypes.push(Definition::helper(format!("{ty}{provider}(void);")));
         }
     }
     let provider = &ctx.call_outputs.dynamic_target;

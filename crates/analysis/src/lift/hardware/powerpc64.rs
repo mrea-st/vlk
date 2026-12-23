@@ -264,6 +264,19 @@ fn vector_cases(case: &mut impl FnMut(&str)) {
         vector(&format!("xxsldwi 36, 34, 35, {start}"));
     }
     vector("vmuluwm 4, 2, 3");
+    vector("xsaddqp 4, 2, 3");
+    for name in ["vslv", "vsrv", "vrlwnm", "vrldnm"] {
+        vector(&format!("{name} 4, 2, 3"));
+        vector(&format!("{name} 4, 3, 2"));
+    }
+    for name in ["vrlwmi", "vrldmi"] {
+        vector(&format!("vxor 4, 2, 3\n{name} 4, 2, 3"));
+    }
+    for name in ["xvmadd", "xvmsub", "xvnmadd", "xvnmsub"] {
+        for form in ["a", "m"] {
+            vector(&format!("xxlxor 36, 34, 35\n{name}{form}dp 36, 34, 35"));
+        }
+    }
     // Each byte of the choice names one of the 32 of the two sources.
     vector("vperm 4, 2, 3, 2");
     vector("vperm 4, 3, 2, 3");

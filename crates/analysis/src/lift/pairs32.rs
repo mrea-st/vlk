@@ -172,7 +172,8 @@ fn homogeneous_result(program: &Program, address: u64) -> Option<Declared> {
     }
     let declaration = inference::declaration(program, address, 2)?;
     let (precision, count) = declaration.homogeneous?;
-    Some(homogeneous_types(declaration.params, precision, count))
+    let abi = program.image().platform_abi().ok()?;
+    Some(homogeneous_types(declaration.params, precision, count, abi))
 }
 
 /// The layout of a scalar as a call passes it. An integer fills its slot of
@@ -199,7 +200,7 @@ pub(crate) fn scalar_layout(ty: &CType, word: u8) -> Option<TypeLayout> {
 
 /// A declaration with `params` that returns a structure of `count` members
 /// of `precision`, which the structure's definition declares.
-fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Declared {
+fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8, abi: Abi) -> Declared {
     use vlk_types::types::abi::LayoutField;
     let element = vfp::float(precision);
     let bytes = u64::from(precision.bits() / 8);
@@ -247,7 +248,7 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Dec
             contains: Vec::new(),
             size,
             alignment: Some(bytes),
-            compatible_with: vec![vlk_types::types::Convention::Aapcs32],
+            compatible_with: vec![abi.convention],
         }],
         ..UnitTypes::default()
     };
@@ -258,7 +259,7 @@ fn homogeneous_types(params: Vec<CType>, precision: Precision, count: u8) -> Dec
     let types = undescribed(
         params.collect(),
         Some((CType::Named(format!("struct {structure}")), ret_layout)),
-        Abi::new(Convention::Aapcs32, Format::Elf),
+        abi,
     );
     Declared {
         types: Arc::new(types),
@@ -688,7 +689,9 @@ impl Placed {
             (AbiLocation::Register(register), Some(RegisterClass::Integer)) => {
                 Some(Word::Core(register))
             }
-            (AbiLocation::Register(register), _) if convention == Convention::Aapcs32 => {
+            (AbiLocation::Register(register), _)
+                if convention.platform() == Convention::Aapcs32 =>
+            {
                 let double = (register - vlk_arch::arch::arm32::D0) as u8;
                 Some(if piece.bytes == 8 {
                     Word::Double(double)
@@ -759,6 +762,29 @@ pub(crate) fn whole_float(isa: Isa, ty: &CType) -> Option<Precision> {
     } else {
         None
     }
+}
+
+/// The argument registers that hold the two words of each double a function whose code is
+/// `blocks` takes there, as far as its code alone shows.
+pub(crate) fn doubles_in_registers(
+    image: &Image,
+    convention: Convention,
+    blocks: &[vlk_ir::ir::Block],
+) -> Vec<[u16; 2]> {
+    if !vlk_arch::arch::register_pairs(image.isa)
+        || image.isa == Isa::Arm32 && image.float_abi.in_registers(8)
+    {
+        return Vec::new();
+    }
+    let registers = i64::from(register_words(convention));
+    let first = stack_first(image.isa);
+    stack_floats::arguments(image.isa, convention, blocks, &[], high_first(image))
+        .into_iter()
+        .filter(|(_, precision)| *precision == vlk_types::types::Precision::Double)
+        .map(|(offset, _)| registers + (offset - first) / 4)
+        .filter(|word| (0..registers - 1).contains(word))
+        .map(|word| [word, word + 1].map(|word| argument_register(convention, word as u16)))
+        .collect()
 }
 
 pub(crate) fn high_first(image: &Image) -> bool {

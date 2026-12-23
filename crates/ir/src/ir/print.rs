@@ -112,6 +112,7 @@ pub fn operation_name(op: Operation) -> String {
         Operation::FloatDiv(x) => format!("fdiv.{}", precision_suffix(x)),
         Operation::FloatSqrt(x) => format!("fsqrt.{}", precision_suffix(x)),
         Operation::FloatNegate(x) => format!("fneg.{}", precision_suffix(x)),
+        Operation::FloatNegateNumber(x) => format!("fneg_number.{}", precision_suffix(x)),
         Operation::FloatAbs(x) => format!("fabs.{}", precision_suffix(x)),
         Operation::FloatMulAdd(x) => format!("fma.{}", precision_suffix(x)),
         Operation::FloatEqual(x) => format!("feq.{}", precision_suffix(x)),
@@ -314,6 +315,9 @@ pub fn operation_name(op: Operation) -> String {
             },
             if signed { "_s" } else { "_u" }
         ),
+        Operation::QuadAdd { high } => {
+            format!("fadd.q_{}", if high { "high" } else { "low" })
+        }
         Operation::Aes { round, high } => format!(
             "{}_{}",
             match round {

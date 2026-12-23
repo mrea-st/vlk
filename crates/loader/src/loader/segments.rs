@@ -35,6 +35,7 @@ struct Segment {
     flags: elf::ProgramFlags,
     address: u64,
     offset: u64,
+    /// The bytes the file has of it, which are fewer than it says where the file is cut off.
     file_size: u64,
     size: u64,
 }
@@ -102,6 +103,12 @@ fn rebuilt<Elf: FileHeader<Endian = object::Endianness>>(
             segment.file_size <= segment.size
                 && segment.address.checked_add(segment.size).is_some()
                 && segment.offset.checked_add(segment.size).is_some()
+        })
+        .map(|segment| Segment {
+            file_size: segment
+                .file_size
+                .min((bytes.len() as u64).saturating_sub(segment.offset)),
+            ..segment
         })
         .collect();
     let wide = header.is_type_64();
@@ -1198,5 +1205,37 @@ impl<'data> File<'data> {
         } else {
             out.extend(&value.to_be_bytes()[8 - width..]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use object::{Object, ObjectSection};
+
+    #[test]
+    fn a_segment_ends_with_the_file() {
+        let mut bytes = b"\x7fELF\x02\x01\x01".to_vec();
+        bytes.resize(64 + 56, 0);
+        let mut put = |at: usize, field: &[u8]| bytes[at..at + field.len()].copy_from_slice(field);
+        // A linked AArch64 program with one program header.
+        put(16, &[2, 0, 183, 0, 1]);
+        put(32, &64_u64.to_le_bytes());
+        put(52, &[64, 0, 56, 0, 1, 0, 64]);
+        // Loaded for reading and execution, with more bytes than the file has.
+        put(64, &[1, 0, 0, 0, 5]);
+        put(80, &0x40_0000_u64.to_le_bytes());
+        put(96, &(1_u64 << 32).to_le_bytes());
+        put(104, &(1_u64 << 32).to_le_bytes());
+        bytes.extend([0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6]);
+        let held = bytes.len() as u64;
+        let rebuilt = super::with_sections(&bytes, &|_| None).expect("a section table");
+        let file = object::File::parse(rebuilt.as_slice()).unwrap();
+        let ends: Vec<u64> = file
+            .sections()
+            .filter_map(|section| section.file_range())
+            .filter(|(offset, _)| *offset < held)
+            .map(|(offset, size)| offset + size)
+            .collect();
+        assert_eq!(ends.iter().max(), Some(&held));
     }
 }

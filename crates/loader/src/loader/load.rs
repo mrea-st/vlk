@@ -1950,7 +1950,10 @@ pub(crate) fn named<'a>(image: &'a Image, name: &str) -> &'a Function {
     image
         .functions
         .values()
-        .find(|function| function.name.as_deref() == Some(name))
+        .find(|function| {
+            let mut names = function.name.iter().chain(&function.aliases);
+            names.any(|known| known == name)
+        })
         .expect("function")
 }
 

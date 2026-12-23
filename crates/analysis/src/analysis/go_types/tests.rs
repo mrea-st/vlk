@@ -59,6 +59,24 @@ fn runtime_pointer_summaries_preserve_all_return_bits() {
     }
 }
 
+/// The code has a return after the store to address zero that ends it.
+#[test]
+fn a_runtime_function_that_never_returns_has_no_return() {
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .join("tests/fixtures/go_probe_arm64");
+    let program = vlk_program::program::Program::new(crate::lift::load(&path).unwrap());
+    let function = program
+        .image()
+        .functions
+        .values()
+        .find(|function| function.name.as_deref() == Some("runtime.fatalthrow"))
+        .unwrap();
+    let analysis = crate::analysis::analyze(&program, function, None).unwrap();
+    assert_eq!(analysis.ir.ret_type, CType::Void);
+    let mut stmts = analysis.ir.blocks.iter().flat_map(|block| &block.stmts);
+    assert!(stmts.all(|stmt| !matches!(stmt.kind, StmtKind::Ret { .. })));
+}
+
 #[test]
 fn an_allocated_slice_keeps_its_type_whatever_the_code_does_with_it() {
     let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))

@@ -2410,6 +2410,37 @@ fn clauses_asked_ahead_are_solved_while_the_solver_answers() {
 }
 
 #[test]
+fn a_solver_that_reports_a_fault_of_its_own_has_not_answered() {
+    let fault =
+        "ASSERTION VIOLATION\nFile: mbp_arrays.cpp\nLine: 344\nUNEXPECTED CODE WAS REACHED.";
+    let lines = |text: &str| -> Vec<String> { text.lines().map(str::to_owned).collect() };
+    assert_eq!(solver::whole(&lines("unsat")), Ok("unsat".to_owned()));
+    assert_eq!(
+        horn::parts("sat\n(\n)\n(:rlimit 7)\n"),
+        Some(("sat", "(\n)", 7))
+    );
+    // Clauses without a model answer the request for one with an error.
+    let refuted = "unsat\n(error \"line 9 column 10: model is not available\")\n(:rlimit 7)\n";
+    assert_eq!(
+        horn::parts(refuted).map(|(answer, ..)| answer),
+        Some("unsat")
+    );
+    for answer in ["sat", "unsat"] {
+        for printed in [
+            format!("{fault}\n{answer}"),
+            format!("{answer}\n{fault}"),
+            format!("{answer}\n{fault}\n{answer}"),
+        ] {
+            assert!(solver::whole(&lines(&printed)).is_err(), "{printed}");
+            assert_eq!(horn::parts(&format!("{printed}\n(:rlimit 7)")), None);
+        }
+        // The process ended before it counted its work.
+        assert_eq!(horn::parts(answer), None);
+        assert_eq!(horn::parts(&format!("{answer}\n(\n)")), None);
+    }
+}
+
+#[test]
 fn a_solver_past_its_memory_leaves_the_query_undecided_and_answers_the_next() {
     if !vlk_smt::smt::z3_available("solver memory") {
         return;
@@ -2420,7 +2451,7 @@ fn a_solver_past_its_memory_leaves_the_query_undecided_and_answers_the_next() {
         (declare-const c (_ BitVec 64))\n\
         (assert (distinct (bvurem (bvmul (bvurem a c) (bvurem b c)) c) (bvurem (bvmul a b) c)))\n";
     let started = std::time::Instant::now();
-    let mut solver = Solver::start_within(None, Some(20)).expect("z3");
+    let mut solver = Solver::start_within(None, 20).expect("z3");
     solver.assumed.insert(Assumption::PlainLoads);
     assert!(matches!(
         solver.answer(hard, u64::from(u32::MAX), Strategy::WordLevel, &[]),
@@ -4478,15 +4509,15 @@ fn clauses_are_satisfied_only_by_relations_that_keep_each_of_them() {
                    (assert (forall ((x (_ BitVec 8))) (=> (and (p x) (= x #x11)) false)))\n(check-sat)\n";
     let replies = |body: &str| {
         let model = format!("((define-fun p ((x (_ BitVec 8))) Bool {body}))");
-        let query = horn::broken(clauses, &model, 1_000_000).expect("relations");
+        let query = horn::relations::broken(clauses, &model, 1_000_000).expect("relations");
         let mut solver = Solver::start().expect("z3");
         let queries: Vec<&str> = query.split("(reset)\n").skip(1).collect();
         assert_eq!(queries.len(), 3);
         queries
             .into_iter()
             .map(|query| {
-                let query = query.replace("(check-sat)\n", "");
-                let reply = solver.answer(&query, 1_000_000, Strategy::WordLevel, &[]);
+                let (query, _) = query.split_once("(check-sat").expect("a check");
+                let reply = solver.answer(query, 1_000_000, Strategy::WordLevel, &[]);
                 matches!(reply, Reply::Unsat)
             })
             .collect::<Vec<_>>()
@@ -4502,9 +4533,50 @@ fn clauses_are_satisfied_only_by_relations_that_keep_each_of_them() {
         "((declare-fun p ((_ BitVec 8)) Bool))",
         "((define-fun p",
     ] {
-        let query = horn::broken(clauses, model, 1_000_000);
+        let query = horn::relations::broken(clauses, model, 1_000_000);
         assert!(query.is_none_or(|query| !query.contains("define-fun p")));
     }
+}
+
+#[test]
+fn a_relation_outside_cycles_is_what_its_clauses_say_whatever_z3_gives() {
+    let byte = "(_ BitVec 8)";
+    let clauses = |last: &str| {
+        format!(
+            "(set-logic HORN)\n(declare-fun p ({byte}) Bool)\n(declare-fun q ({byte}) Bool)\n\
+             (declare-fun e () Bool)\n\
+             (assert (forall ((x {byte})) (=> (= x #x00) (p x))))\n\
+             (assert (forall ((x {byte})) (=> (p x) (=> (bvult x #x10) (p (bvadd x #x01))))))\n\
+             (assert (forall ((x {byte})) (=> (p x) (q (bvadd x #x01)))))\n\
+             (assert (forall ((y {byte})) (=> (and (q y) (= y #x05)) e)))\n\
+             (assert (forall ((y {byte})) (=> (and e (q y) {last}) false)))\n(check-sat)\n"
+        )
+    };
+    let model = format!("((define-fun p ((x {byte})) Bool (bvule x #x10)))");
+    let query =
+        |last: &str| horn::relations::broken(&clauses(last), &model, 1_000_000).expect("relations");
+    // The two clauses of the cycle and the one that nothing may fulfil.
+    assert_eq!(query("true").matches("(reset)").count(), 3);
+    // Without the relation of the cycle, or with a clause of another form that names one z3
+    // did not give.
+    let cycle = clauses("true");
+    assert_eq!(horn::relations::broken(&cycle, "()", 1_000_000), None);
+    let other = cycle.replace("(check-sat)", "(assert (or (q #x01) e))\n(check-sat)");
+    assert_eq!(horn::relations::broken(&other, &model, 1_000_000), None);
+    if !vlk_smt::smt::z3_available("relations of Horn clauses") {
+        return;
+    }
+    let mut solver = Solver::start().expect("z3");
+    let mut holds = |last: &str| {
+        let query = query(last);
+        query.split("(reset)\n").skip(1).all(|query| {
+            let (query, _) = query.split_once("(check-sat").expect("a check");
+            let reply = solver.answer(query, 1_000_000, Strategy::WordLevel, &[]);
+            matches!(reply, Reply::Unsat)
+        })
+    };
+    assert!(holds("(bvugt y #x11)"));
+    assert!(!holds("(= y #x11)"));
 }
 
 #[test]
@@ -7608,7 +7680,7 @@ fn only_replies_the_request_alone_decides_are_kept() {
         ["unknown unknown (:reason-unknown \"canceled\")"]
     );
     // Neither a reply cut short by memory nor one after the time limit is.
-    let mut solver = Solver::start_within(None, Some(20))
+    let mut solver = Solver::start_within(None, 20)
         .expect("z3")
         .keeping(Some(kept.clone()));
     let hard = "(declare-const a (_ BitVec 64))\n(declare-const b (_ BitVec 64))\n\

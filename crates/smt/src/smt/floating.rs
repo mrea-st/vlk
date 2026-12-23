@@ -684,6 +684,7 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         | Operation::FloatDiv(p)
         | Operation::FloatSqrt(p)
         | Operation::FloatNegate(p)
+        | Operation::FloatNegateNumber(p)
         | Operation::FloatAbs(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
@@ -711,12 +712,15 @@ pub(super) fn operation(op: Operation, args: &[Value]) -> Option<String> {
         format!("({operator} {a} {b})")
     };
     let result = match op {
-        Operation::FloatNegate(_) => {
-            return Some(format!(
-                "(bvxor {} {})",
-                low(raw, u32::from(precision.bits())),
-                constant(1u64 << (precision.bits() - 1))
-            ));
+        Operation::FloatNegate(_) | Operation::FloatNegateNumber(_) => {
+            let value = low(raw, u32::from(precision.bits()));
+            let sign = constant(1u64 << (precision.bits() - 1));
+            let negated = format!("(bvxor {value} {sign})");
+            return Some(if let Operation::FloatNegate(_) = op {
+                negated
+            } else {
+                format!("(ite (fp.isNaN {a}) {value} {negated})")
+            });
         }
         Operation::FloatAbs(_) => {
             return Some(format!(

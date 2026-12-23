@@ -4,14 +4,16 @@
 //! architecture numbers them. Each operation on lanes acts on the two
 //! doublewords apart.
 
-use super::super::lanes::window;
+use super::super::lanes::{selected, window};
 use super::decode::{
     ElementShift, FloatArith, FloatTest, FloatUnary, Instruction, LaneOp, Logic, Op,
     ScalarOperands, VectorMemory,
 };
 use super::{HELD, Lifter, low, precision, sign_extend, to_double, to_single};
 use vlk_arch::arch::powerpc::{condition, doublewords};
-use vlk_ir::ir::{BinOp, Cond, Expr, FloatStatus, MachineInstruction, Operation, RegRef, Stmt};
+use vlk_ir::ir::{
+    BinOp, Cond, Expr, FloatStatus, MachineInstruction, Operation, RegRef, Rounding, Stmt,
+};
 use vlk_types::types::Precision;
 
 const SIGN: u64 = 1 << 63;
@@ -94,6 +96,26 @@ fn shifted(shift: ElementShift, bits: u8, value: Expr, count: Expr) -> Expr {
             lanes(unsigned, bits, value.clone(), count.clone()),
             lanes(unsigned, bits, value, below(bits.into())),
         ),
+    }
+}
+
+/// Each element of `bits` of `value` rotated left by the lowest bits of that of `control`,
+/// under a mask from the bit the third byte of `control` numbers through that of the second,
+/// numbered from the most significant and wrapping around; under zeros, or `under`.
+fn rotated_under_mask(bits: u8, value: Expr, control: &Expr, under: Option<Expr>) -> Expr {
+    let ones = |by: u64| Expr::number(by * ones_per_element(bits));
+    let byte = |index: u64| Expr::bin(BinOp::Shr, control.clone(), Expr::number(8 * index));
+    let subtract = |a, b| lanes(LaneOp::Sub, bits, a, b);
+    let (start, end) = (|| byte(2), byte(1));
+    // As many ones as the mask has, at the top, then moved to its start.
+    let unset = subtract(subtract(start(), end), ones(1));
+    let top = shifted(ElementShift::Left, bits, Expr::number(u64::MAX), unset);
+    let back = subtract(Expr::number(0), start());
+    let mask = shifted(ElementShift::Rotate, bits, top, back);
+    let rotated = shifted(ElementShift::Rotate, bits, value, control.clone());
+    match under {
+        None => Expr::bin(BinOp::And, rotated, mask),
+        Some(under) => selected(mask, rotated, under),
     }
 }
 
@@ -263,6 +285,24 @@ impl Lifter<'_> {
         }
     }
 
+    /// The product of the first two added to the third, rounded once. Where the instruction
+    /// negates, a NaN keeps its sign.
+    fn fused(&self, op: FloatArith, precision: Precision, operands: [Expr; 3]) -> Expr {
+        use FloatArith::{MultiplySubtract, NegativeMultiplyAdd, NegativeMultiplySubtract};
+        let negate = |value| Expr::apply(Operation::FloatNegateNumber(precision), vec![value]);
+        let [a, b, mut addend] = operands;
+        if matches!(op, MultiplySubtract | NegativeMultiplySubtract) {
+            addend = negate(addend);
+        }
+        let operation = self.out.rounded(Operation::FloatMulAdd(precision));
+        let sum = Expr::apply(operation, vec![a, b, addend]);
+        if matches!(op, NegativeMultiplyAdd | NegativeMultiplySubtract) {
+            negate(sum)
+        } else {
+            sum
+        }
+    }
+
     pub(super) fn float_op(&mut self, instruction: &Instruction, pc: u64) {
         let ScalarOperands {
             target,
@@ -294,22 +334,8 @@ impl Lifter<'_> {
                     | FloatArith::MultiplySubtract
                     | FloatArith::NegativeMultiplyAdd
                     | FloatArith::NegativeMultiplySubtract => {
-                        let negate = |value| apply(Operation::FloatNegate(p), vec![value]);
-                        let addend = match op {
-                            FloatArith::MultiplySubtract | FloatArith::NegativeMultiplySubtract => {
-                                negate(operand(addend))
-                            }
-                            _ => operand(addend),
-                        };
-                        let fused = apply(
-                            Operation::FloatMulAdd(p),
-                            vec![operand(a), operand(multiplier), addend],
-                        );
-                        match op {
-                            FloatArith::NegativeMultiplyAdd
-                            | FloatArith::NegativeMultiplySubtract => negate(fused),
-                            _ => fused,
-                        }
+                        let operands = [a, multiplier, addend].map(operand);
+                        self.fused(op, p, operands)
                     }
                     FloatArith::Select => {
                         let positive = apply(
@@ -376,6 +402,20 @@ impl Lifter<'_> {
                 );
                 self.write_scalar(target, value, false);
             }
+            Op::QuadAdd => {
+                let (xt, xa, xb) = (instruction.xt(), instruction.xa(), instruction.xb());
+                // The operation rounds to nearest alone.
+                if self.out.current_rounding() != Rounding::NearestEven {
+                    let (high, low) = doublewords(xt);
+                    self.unsupported(instruction, pc, vec![high, low]);
+                    return;
+                }
+                let half = |high| {
+                    let operands = vec![second(xa), first(xa), second(xb), first(xb)];
+                    Expr::apply(Operation::QuadAdd { high }, operands)
+                };
+                self.write_vector(xt, half(true), half(false));
+            }
             Op::FloatToInteger {
                 double,
                 toward_zero,
@@ -388,7 +428,7 @@ impl Lifter<'_> {
                         from: p,
                         invalid: vlk_ir::ir::Unrepresentable::saturating(vlk_ir::ir::Limit::Least),
                         rounding: if toward_zero {
-                            vlk_ir::ir::Rounding::TowardZero
+                            Rounding::TowardZero
                         } else {
                             self.out.current_rounding()
                         },
@@ -461,6 +501,23 @@ impl Lifter<'_> {
                 logical(op, first(xa), first(xb)),
                 logical(op, second(xa), second(xb)),
             ),
+            Op::VectorFloat(
+                op @ (FloatArith::MultiplyAdd
+                | FloatArith::MultiplySubtract
+                | FloatArith::NegativeMultiplyAdd
+                | FloatArith::NegativeMultiplySubtract),
+            ) => {
+                let ScalarOperands {
+                    a,
+                    multiplier,
+                    addend,
+                    ..
+                } = instruction.scalar_operands();
+                let fused = |half: fn(u8) -> Expr| {
+                    self.fused(op, Precision::Double, [a, multiplier, addend].map(half))
+                };
+                (fused(first), fused(second))
+            }
             Op::VectorFloat(op) if let Some(operation) = of_doubles(op) => {
                 let operation = self.out.rounded(operation);
                 (
@@ -531,6 +588,42 @@ impl Lifter<'_> {
                 shifted(shift, bits, first(xa), first(xb)),
                 shifted(shift, bits, second(xa), second(xb)),
             ),
+            Op::VectorShiftVariable { right } => {
+                let bytes = |value: Expr, beside, count: Expr| {
+                    let count = Expr::bin(BinOp::And, count, Expr::number(7 * ones_per_element(8)));
+                    let less = lanes(
+                        LaneOp::Sub,
+                        8,
+                        count.clone(),
+                        Expr::number(8 * ones_per_element(8)),
+                    );
+                    let (own, other) = if right {
+                        let negative = |count| lanes(LaneOp::Sub, 8, Expr::number(0), count);
+                        (negative(count), negative(less))
+                    } else {
+                        (count, less)
+                    };
+                    let shift = |value, by| lanes(LaneOp::ShiftVariableUnsigned, 8, value, by);
+                    Expr::bin(BinOp::Or, shift(value, own), shift(beside, other))
+                };
+                // The bytes after those of the register, or before them, are zeros.
+                let beside = if right {
+                    [second(xa), first(xa), Expr::number(0)]
+                } else {
+                    [Expr::number(0), second(xa), first(xa)]
+                };
+                let start = if right { 8 } else { 56 };
+                (
+                    bytes(first(xa), window(&beside, start + 64), first(xb)),
+                    bytes(second(xa), window(&beside, start), second(xb)),
+                )
+            }
+            Op::VectorRotateMask { insert, bits } => {
+                let rotated = |half: fn(u8) -> Expr| {
+                    rotated_under_mask(bits, half(xa), &half(xb), insert.then(|| half(xt)))
+                };
+                (rotated(first), rotated(second))
+            }
             Op::VectorPermuteDoublewords => {
                 let choice = instruction.element();
                 let pick = |register, second_one| {

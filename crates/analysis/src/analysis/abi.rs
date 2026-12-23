@@ -143,7 +143,7 @@ pub(crate) fn word_arguments(
 fn word_pieces(signature: &mut SignatureAbi) {
     use crate::lift::pairs32::SINGLE_PARAMETER_BASE;
     use vlk_arch::arch::arm32::D0;
-    let arm = signature.convention == Convention::Aapcs32;
+    let arm = signature.convention.platform() == Convention::Aapcs32;
     let single = |piece: &AbiPiece| match piece.location {
         AbiLocation::Register(register)
             if arm && piece.class == Some(RegisterClass::Simd) && piece.bytes == 4 =>

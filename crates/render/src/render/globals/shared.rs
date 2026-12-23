@@ -10,7 +10,7 @@ use vlk_types::types::CType;
 use super::super::Global;
 use super::super::naming::whole;
 use super::super::unit::Definition;
-use super::{Base, CLOSE, OPEN, View, object_part, table_definition, view_pointer};
+use super::{Base, CLOSE, OPEN, View, object_part, placeholders, table_definition, view_pointer};
 
 /// The data one function names.
 #[derive(Clone, Debug, Default)]
@@ -124,11 +124,15 @@ impl Shared {
         let mut objects: BTreeMap<u64, &Object> = BTreeMap::new();
         let mut views: BTreeMap<(u64, u8), (View, bool)> = BTreeMap::new();
         let mut viewers: FxHashMap<(u64, u8), Vec<usize>> = FxHashMap::default();
-        for (at, (uses, _)) in functions.iter().enumerate() {
+        for (at, (uses, code)) in functions.iter().enumerate() {
             for (address, object) in &uses.objects {
                 objects.entry(*address).or_insert(object);
             }
-            for (address, view, array) in uses.views.values() {
+            let places = placeholders(code);
+            for (name, (address, view, array)) in &uses.views {
+                if !places.contains(name.as_str()) {
+                    continue;
+                }
                 views
                     .entry((*address, view.key()))
                     .and_modify(|(_, known)| *known |= array)
@@ -511,7 +515,7 @@ mod tests {
         for order in [[&bits, &float], [&float, &bits]] {
             let shared = Shared::of(order.iter().map(|uses| (*uses, code.as_str())));
             assert_eq!(shared.written(&float, &code), "g_b50");
-            assert_eq!(shared.written(&bits, &code), "*((uint32_t *)(&g_b50))");
+            assert_eq!(shared.written(&bits, &code), "*((uint32_t *)&g_b50)");
             assert_eq!(
                 declarations(&order),
                 ["extern float g_b50; /* address: 0xb50 */"]

@@ -4,6 +4,7 @@
 mod exact;
 mod extended;
 mod parts;
+mod quad;
 mod rounded;
 
 use extended::Format;
@@ -71,6 +72,7 @@ pub fn width(expr: &Expr) -> u32 {
             | Operation::Widen { .. }
             | Operation::Narrow(_)
             | Operation::Aes { .. }
+            | Operation::QuadAdd { .. }
             | Operation::Pack { .. }
             | Operation::MultiplyAddPairs
             | Operation::SumAbsoluteDifferences
@@ -445,6 +447,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::FloatDiv(p)
         | Operation::FloatSqrt(p)
         | Operation::FloatNegate(p)
+        | Operation::FloatNegateNumber(p)
         | Operation::FloatAbs(p)
         | Operation::FloatRound(p, _)
         | Operation::FloatMulAdd(p)
@@ -479,6 +482,7 @@ pub fn argument_bits(op: Operation) -> u32 {
         | Operation::SignBits(_)
         | Operation::SumLanes(_)
         | Operation::Aes { .. }
+        | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
         | Operation::SumAbsoluteDifferences
@@ -574,6 +578,10 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
         Operation::FloatDiv(p) => arithmetic(p, |a, b| a / b, |a, b| a / b),
         Operation::FloatNegate(Precision::Double) => args[0] ^ (1 << 63),
         Operation::FloatNegate(Precision::Single) => (args[0] ^ (1 << 31)) & mask(32),
+        Operation::FloatNegateNumber(p) if float(p, args[0]).is_nan() => {
+            args[0] & mask(p.bits().into())
+        }
+        Operation::FloatNegateNumber(p) => apply(Operation::FloatNegate(p), args),
         Operation::FloatAbs(Precision::Double) => args[0] & !(1 << 63),
         Operation::FloatAbs(Precision::Single) => args[0] & mask(31),
         Operation::FloatSqrt(Precision::Double) => double(args[0]).sqrt().to_bits(),
@@ -952,6 +960,11 @@ pub fn apply(op: Operation, args: &[u64]) -> u64 {
             square_root,
             of: Estimated::Double,
         } => parts::reciprocal_estimate(Precision::Double, (square_root, false), args[0]),
+        Operation::QuadAdd { high } => {
+            let whole = |low: u64, high: u64| u128::from(high) << 64 | u128::from(low);
+            let sum = quad::add(whole(args[0], args[1]), whole(args[2], args[3]));
+            (sum >> if high { 64 } else { 0 }) as u64
+        }
         Operation::Aes { round, high } => {
             let state = u128::from(args[0]) | (u128::from(args[1]) << 64);
             let key = u128::from(args[2]) | (u128::from(args[3]) << 64);

@@ -681,6 +681,16 @@ fn add_returned_parameters(ir: &mut FunctionIr) {
     }
 }
 
+/// Ends in a trap each return of a function known never to reach one, which its code has
+/// after what faults, as a store to address zero does.
+fn never_return(blocks: &mut [Block]) {
+    for stmt in blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if matches!(stmt.kind, StmtKind::Ret { .. }) {
+            stmt.kind = Stmt::trap().kind;
+        }
+    }
+}
+
 pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Lifted, LiftError> {
     let image = program.image();
     let size = size_of(image, function);
@@ -740,6 +750,9 @@ pub(super) fn lift_function(program: &Program, function: &Function) -> Result<Li
     } else {
         None
     };
+    if summary::by_name(image, function.addr).noreturn {
+        never_return(&mut blocks);
+    }
     let declared = declared_result::declared_result(program, function.addr);
     // A function of Go's assembly ABI returns what it writes past its
     // arguments.

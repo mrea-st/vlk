@@ -340,9 +340,11 @@ pub enum Op {
     /// xscpsgndp: the magnitude of the second source with the sign of the
     /// first.
     VectorScalarCopySign,
-    /// xvadddp, xvsubdp, xvmuldp and xvdivdp: on the double each
-    /// doubleword holds.
+    /// xvadddp, xvsubdp, xvmuldp, xvdivdp and the fused products, as
+    /// xvmaddadp: on the double each doubleword holds.
     VectorFloat(FloatArith),
+    /// xsaddqp: on the quadruple float a register holds.
+    QuadAdd,
     /// xvcmpeqdp, xvcmpgtdp and xvcmpgedp: each doubleword all ones where
     /// the test holds; the record form sets cr6 to whether it held in all
     /// and in none.
@@ -375,6 +377,18 @@ pub enum Op {
     /// shifted by the low bits of that of the second source.
     VectorShift {
         shift: ElementShift,
+        bits: u8,
+    },
+    /// vslv and vsrv: each byte shifted by up to seven bits, those of the byte
+    /// after or before it coming in.
+    VectorShiftVariable {
+        right: bool,
+    },
+    /// vrlwnm, vrlwmi and those of doublewords: each element rotated left by a
+    /// count, then the bits of a mask alone, or inserted under it. The element of
+    /// the second source holds the count and the mask's end and start.
+    VectorRotateMask {
+        insert: bool,
         bits: u8,
     },
     /// xxmrghw and xxmrglw: the words of the first, or second, doublewords
@@ -567,7 +581,7 @@ impl Instruction {
     #[must_use]
     pub fn xt(&self) -> u8 {
         match (self.word >> 26, self.op) {
-            (4, _)
+            (4 | 63, _)
             | (_, Op::VectorLoad(VectorMemory::Aligned) | Op::VectorStore(VectorMemory::Aligned)) => {
                 32 + self.rt()
             }
@@ -576,10 +590,16 @@ impl Instruction {
         }
     }
 
+    /// Whether the registers it names as vector-scalar ones are vector registers.
+    #[must_use]
+    pub fn names_vectors(&self) -> bool {
+        matches!(self.word >> 26, 4 | 63)
+    }
+
     /// The first source vector-scalar register, XA.
     #[must_use]
     pub fn xa(&self) -> u8 {
-        if self.word >> 26 == 4 {
+        if self.names_vectors() {
             32 + self.ra()
         } else {
             self.ra() | self.field(2, 1) << 5
@@ -589,7 +609,7 @@ impl Instruction {
     /// The second source vector-scalar register, XB.
     #[must_use]
     pub fn xb(&self) -> u8 {
-        if self.word >> 26 == 4 {
+        if self.names_vectors() {
             32 + self.rb()
         } else {
             self.rb() | self.field(1, 1) << 5
@@ -893,6 +913,12 @@ fn vector_scalar(word: u32) -> Option<Op> {
         FloatArith::Multiply,
         FloatArith::Divide,
     ];
+    let fused = || match (xx3 & 128 != 0, xx3 & 16 != 0) {
+        (false, false) => FloatArith::MultiplyAdd,
+        (false, true) => FloatArith::MultiplySubtract,
+        (true, false) => FloatArith::NegativeMultiplyAdd,
+        (true, true) => FloatArith::NegativeMultiplySubtract,
+    };
     let compared = |test| Op::VectorFloatCompare {
         test,
         record: xx3 & 0x80 != 0,
@@ -903,14 +929,10 @@ fn vector_scalar(word: u32) -> Option<Op> {
             single: xx3 & 32 == 0,
         },
         _ if xx3 & 0x47 == 1 => Op::Float {
-            op: match (xx3 & 128 != 0, xx3 & 16 != 0) {
-                (false, false) => FloatArith::MultiplyAdd,
-                (false, true) => FloatArith::MultiplySubtract,
-                (true, false) => FloatArith::NegativeMultiplyAdd,
-                (true, true) => FloatArith::NegativeMultiplySubtract,
-            },
+            op: fused(),
             single: xx3 & 32 == 0,
         },
+        _ if xx3 & 0x67 == 0x61 => Op::VectorFloat(fused()),
         35 | 43 if word & 0x0060_0001 == 0 => Op::FloatCompare { ordered: xx3 == 43 },
         176 => Op::VectorScalarCopySign,
         130 => Op::VectorLogical(Logic::And),
@@ -1026,6 +1048,11 @@ fn vector(word: u32) -> Option<Op> {
         452 | 708 | 1036 | 1100 => Op::VectorShiftWhole {
             right: matches!(xo, 708 | 1100),
             bytes: matches!(xo, 1036 | 1100),
+        },
+        1796 | 1860 => Op::VectorShiftVariable { right: xo == 1796 },
+        133 | 197 | 389 | 453 => Op::VectorRotateMask {
+            insert: xo < 389,
+            bits: if xo & 64 == 0 { 32 } else { 64 },
         },
         1028 => Op::VectorLogical(Logic::And),
         1092 => Op::VectorLogical(Logic::AndComplement),
@@ -1264,6 +1291,7 @@ fn float(word: u32, wide: bool) -> Option<Op> {
     let unary = |op| (ra == 0).then_some(Op::FloatUnary(op));
     match op {
         0 | 32 if word & 0x0060_0001 == 0 => Some(Op::FloatCompare { ordered: op == 32 }),
+        4 if !record => Some(Op::QuadAdd),
         12 => unary(FloatUnary::RoundToSingle),
         40 => unary(FloatUnary::Negate),
         72 => unary(FloatUnary::Move),

@@ -9,8 +9,7 @@ use vlk_types::types::{CType, Precision};
 
 /// `*(T *)(base + a * k1 + b * k2)`, with each scale a multiple of the
 /// element size, indexes the table at `base` by `a * (k1 / size) + ...`:
-/// a two-dimensional array reads as one row after another. Where a pointer has
-/// 32 bits, C wraps the index as the masks to them do.
+/// a two-dimensional array reads as one row after another.
 pub(crate) fn array_access(addr: &Expr, view: View, ctx: &Ctx<'_>) -> Option<Printed> {
     let size = view.width();
     let mut terms = Vec::new();

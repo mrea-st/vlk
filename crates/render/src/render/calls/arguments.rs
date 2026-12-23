@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap;
 use super::super::expr::{
     float, float_argument, print_address, print_declared_value, print_value_at,
 };
-use super::super::int::{ALL, Int, Printed, ValueKind};
+use super::super::int::{ALL, Form, Int, Printed, ValueKind};
 use super::super::naming::whole;
 use super::super::stmt::value_precision;
 use super::super::{argument, conformed, variadic};
@@ -252,8 +252,11 @@ impl Argument<'_> {
 
     /// The text of an argument whose parameter the definition of `callee` types.
     pub(super) fn open_text(&self, callee: &str, position: usize, ctx: &Ctx<'_>) -> String {
-        let printed = self.converted(ctx);
+        let mut printed = self.converted(ctx);
         let text = whole(self.noted_text(&printed));
+        if self.note.is_some() {
+            printed.form = Form::Plain;
+        }
         let open = match self.kind {
             Kind::Value | Kind::Memory | Kind::Undeclared { .. } => self.value.is_some(),
             Kind::Declared(_, known) => known.recovered,

@@ -320,7 +320,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         Operation::FloatUnordered(p) => comparison(call("isunordered", Some(p)), 13),
         Operation::FloatSqrt(p) => function("sqrt", p),
         Operation::FloatAbs(p) => function("fabs", p),
-        Operation::FloatNegate(p) => {
+        Operation::FloatNegate(p) | Operation::FloatNegateNumber(p) => {
             let text = negated(&float_operand(&args[0], p, ctx, 12, false));
             Printed::float(text, p, 12)
         }
@@ -378,6 +378,7 @@ pub(super) fn operation(op: Operation, args: &[Expr], ctx: &Ctx<'_>) -> Printed 
         | Operation::SignBits(_)
         | Operation::SumLanes(_)
         | Operation::Aes { .. }
+        | Operation::QuadAdd { .. }
         | Operation::Pack { .. }
         | Operation::MultiplyAddPairs
         | Operation::SumAbsoluteDifferences

@@ -138,7 +138,7 @@ fn or_memory(kind: OpCodeOperandKind) -> bool {
     )
 }
 
-fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Option<Instruction> {
+fn build(code: Code, seed: u64) -> Option<Instruction> {
     let info = code.op_code();
     let evex = info.encoding() == EncodingKind::EVEX;
     if !matches!(info.encoding(), EncodingKind::EVEX | EncodingKind::VEX) {
@@ -197,7 +197,7 @@ fn build(code: Code, seed: u64, available: &dyn Fn(CpuidFeature) -> bool) -> Opt
     instruction
         .cpuid_features()
         .iter()
-        .all(|feature| available(*feature))
+        .all(|feature| *feature != CpuidFeature::KNC)
         .then_some(instruction)
 }
 
@@ -207,14 +207,14 @@ type Lifted = BTreeMap<(Code, bool), [Option<bool>; 2]>;
 
 /// The cases: each form that lifts, several times, and what did. An instruction that
 /// defines every flag is followed by ones that store them.
-fn cases(available: &dyn Fn(CpuidFeature) -> bool) -> (Vec<Case>, Lifted) {
+fn cases() -> (Vec<Case>, Lifted) {
     let mut cases = Vec::new();
     let mut forms = Lifted::new();
     let mut seed = 0;
     for code in Code::values() {
         for _ in 0..24 {
             seed += 1;
-            let Some(instruction) = build(code, seed, available) else {
+            let Some(instruction) = build(code, seed) else {
                 continue;
             };
             let mut encoder = Encoder::new(64);
@@ -384,7 +384,16 @@ fn avx512_instructions_match_the_processor() {
         return;
     };
     let mut findings = Findings::default();
-    let (prepared, _) = cases(&has);
+    let features = |case: &Case| case.instruction.cpuid_features();
+    let (prepared, lacking): (Vec<_>, Vec<_>) = cases()
+        .0
+        .into_iter()
+        .partition(|case| features(case).iter().all(|feature| has(*feature)));
+    // How many cases of each instruction set ran, and how many there are.
+    let mut sets: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for case in prepared.iter().chain(&lacking) {
+        sets.entry(format!("{:?}", features(case))).or_default().1 += 1;
+    }
     let outcomes = run(runner, &prepared);
     for (case, (after, signal)) in prepared.iter().zip(outcomes) {
         if signal != 0 {
@@ -392,6 +401,7 @@ fn avx512_instructions_match_the_processor() {
             continue;
         }
         findings.tried += 1;
+        sets.entry(format!("{:?}", features(case))).or_default().0 += 1;
         let memory: Vec<(u64, u64)> = case
             .memory
             .iter()
@@ -410,8 +420,15 @@ fn avx512_instructions_match_the_processor() {
         ) {
             let kind = format!("{:?}", case.instruction.code());
             Findings::note(&mut findings.registers, kind, || {
-                format!("{}\n{}\n  {differ}", case.instruction, case.ir.render())
+                format!("{}: {}", case.instruction, differ.replace("\n  ", "; "))
             });
+        }
+    }
+    for (set, (ran, all)) in sets {
+        if ran == 0 {
+            eprintln!("SKIP the comparison of {all} cases of {set}: none runs on this processor");
+        } else {
+            eprintln!("{set}: {ran} of {all} cases ran");
         }
     }
     findings.assert_agreement(0);
@@ -422,7 +439,7 @@ fn avx512_instructions_match_the_processor() {
 /// itself needs a processor with AVX-512.
 #[test]
 fn compared_avx512_forms_lift() {
-    let (cases, lifted) = cases(&|feature| feature != CpuidFeature::KNC);
+    let (cases, lifted) = cases();
     let mut forms = std::collections::BTreeSet::new();
     for case in &cases {
         vlk_eval::eval::registers_after(&case.ir, &case.setup())
@@ -1689,4 +1706,122 @@ fn arithmetic_rounds_as_the_instruction_names() {
             "{scalar}"
         );
     }
+}
+
+/// Negating a product or an addend leaves the sign of a NaN, which the first operand that is
+/// one gives.
+#[test]
+fn negated_fused_products_keep_the_nan_of_an_operand() {
+    use Register::{XMM0, XMM1, XMM2, ZMM0, ZMM1, ZMM2};
+    const QUIET: u64 = 0x7ff8_0000_0000_0001;
+    const NEGATIVE: u64 = 0xfff8_0000_0000_0002;
+    const SIGNALING: u64 = 0x7ff0_0000_0000_0003;
+    let [zero, one, two, three] = [0.0f64, 1.0, 2.0, 3.0].map(f64::to_bits);
+    let infinity = f64::INFINITY.to_bits();
+    let addends = [one, one, SIGNALING, NEGATIVE, one, one, one, NEGATIVE];
+    let first = [QUIET, two, two, QUIET, infinity, two, NEGATIVE, zero];
+    let second = [two, NEGATIVE, two, two, zero, three, QUIET, infinity];
+    let registers = [zmm(0, addends), zmm(1, first), zmm(2, second)].concat();
+    let expected = |number: f64| {
+        [
+            QUIET,
+            NEGATIVE,
+            SIGNALING | 1 << 51,
+            QUIET,
+            0xfff8_0000_0000_0000,
+            number.to_bits(),
+            NEGATIVE,
+            NEGATIVE,
+        ]
+    };
+    for (packed, scalar, number) in [
+        (
+            Code::EVEX_Vfnmadd231pd_zmm_k1z_zmm_zmmm512b64_er,
+            Code::VEX_Vfnmadd231sd_xmm_xmm_xmmm64,
+            -5.0,
+        ),
+        (
+            Code::EVEX_Vfmsub231pd_zmm_k1z_zmm_zmmm512b64_er,
+            Code::VEX_Vfmsub231sd_xmm_xmm_xmmm64,
+            5.0,
+        ),
+        (
+            Code::EVEX_Vfnmsub231pd_zmm_k1z_zmm_zmmm512b64_er,
+            Code::VEX_Vfnmsub231sd_xmm_xmm_xmmm64,
+            -7.0,
+        ),
+    ] {
+        let expected = expected(number);
+        let instruction = Instruction::with3(packed, ZMM0, ZMM1, ZMM2).expect("an instruction");
+        let after = run_lifted(&[instruction], &registers);
+        assert_eq!(slots(&after, 0), expected, "{instruction}");
+        let instruction = Instruction::with3(scalar, XMM0, XMM1, XMM2).expect("an instruction");
+        for lane in 0..8 {
+            let of = |lanes: [u64; 8]| [lanes[lane], 0, 0, 0, 0, 0, 0, 0];
+            let registers = [zmm(0, of(addends)), zmm(1, of(first)), zmm(2, of(second))].concat();
+            let after = run_lifted(&[instruction], &registers);
+            assert_eq!(slots(&after, 0)[0], expected[lane], "{instruction} {lane}");
+        }
+    }
+}
+
+/// Each of the two products is added and rounded by itself. Subnormal operands are zeros, and
+/// so is a sum below the normal numbers, though rounding it within the format would give one.
+#[test]
+fn dot_products_of_bfloats_give_the_documented_results() {
+    use Register::{ZMM0, ZMM1, ZMM2};
+    let pair = |upper: u64, lower: u64| upper << 16 | lower;
+    let one = (0x3f80_0000, 0, 0, 0x3f80_0000);
+    let mut lanes = [one; 16];
+    for (lane, case) in lanes.iter_mut().zip([
+        // 1 + 1.5 * 2 + 3 * -4.
+        (
+            0x3f80_0000,
+            pair(0x3fc0, 0x4040),
+            pair(0x4000, 0xc080),
+            0xc100_0000,
+        ),
+        // 1 + 2^-24 twice, each time halfway to the next number.
+        (
+            0x3f80_0000,
+            pair(0x3380, 0x3380),
+            pair(0x3f80, 0x3f80),
+            0x3f80_0000,
+        ),
+        (0x0000_0001, pair(0x0001, 0x3f80), pair(0x7f00, 0x0001), 0),
+        // 2^-126 less a little more than 2^-151, and less 2^-151.
+        (0x0080_0000, pair(0x9a01, 0), pair(0x1980, 0), 0),
+        (0x0080_0000, pair(0x9a00, 0), pair(0x1980, 0), 0x0080_0000),
+        (0, pair(0, 0x9f80), pair(0, 0x1f80), 0x8000_0000),
+        // The lower product's NaN goes before the upper one's, and either before the addend.
+        (
+            0xffc0_0001,
+            pair(0x7fc1, 0xffc2),
+            pair(0x3f80, 0x7fc3),
+            0xffc2_0000,
+        ),
+        (
+            0xffc0_0001,
+            pair(0x3f80, 0x3f80),
+            pair(0x7f81, 0x3f80),
+            0x7fc1_0000,
+        ),
+        (0x3f80_0000, pair(0x7f80, 0), 0, 0xffc0_0000),
+        (0x7f80_0001, 0, 0, 0x7fc0_0001),
+    ]) {
+        *lane = case;
+    }
+    let of = |field: fn((u64, u64, u64, u64)) -> u64| {
+        std::array::from_fn(|part| field(lanes[2 * part]) | field(lanes[2 * part + 1]) << 32)
+    };
+    let registers = [
+        zmm(0, of(|lane| lane.0)),
+        zmm(1, of(|lane| lane.1)),
+        zmm(2, of(|lane| lane.2)),
+    ]
+    .concat();
+    let code = Code::EVEX_Vdpbf16ps_zmm_k1z_zmm_zmmm512b32;
+    let instruction = Instruction::with3(code, ZMM0, ZMM1, ZMM2).expect("an instruction");
+    let after = run_lifted(&[instruction], &registers);
+    assert_eq!(slots(&after, 0), of(|lane| lane.3), "{instruction}");
 }

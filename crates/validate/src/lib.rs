@@ -51,7 +51,7 @@ struct State {
     /// The registers each function does not give back, and what the binary's functions read
     /// of the results of each they call, as their pipelines were given them since [`begin`].
     returns: BTreeMap<u64, boundary::Returned>,
-    results_read: BTreeMap<u64, BTreeMap<u16, u32>>,
+    results_read: BTreeMap<u64, boundary::Wanted>,
     /// The register each place of the value a function returns stands for.
     result_places: BTreeMap<u64, Vec<Option<u16>>>,
     /// Applications to hand over whole instead of checking statements: keeping each
@@ -633,7 +633,7 @@ struct Boundary {
     returns: boundary::Returned,
     /// The low bits its callers read of its result registers; none without a caller that
     /// reads one.
-    read: Option<BTreeMap<u16, u32>>,
+    read: Option<boundary::Wanted>,
     /// The register each place of the value it returns stands for.
     places: Vec<Option<u16>>,
 }
@@ -677,7 +677,14 @@ fn compared(original: &FunctionIr, boundary: &Boundary) -> BTreeMap<u16, (u32, p
         .iter()
         .flatten()
         .filter(|(register, _)| !results.contains(register))
-        .map(|(&register, &bits)| (register, (bits, product::Compared::Read)))
+        .map(|(&register, read)| {
+            let compared = if read.sure {
+                product::Compared::Read
+            } else {
+                product::Compared::MayRead
+            };
+            (register, (read.bits, compared))
+        })
         .chain(returns)
         .collect()
 }
@@ -710,7 +717,7 @@ fn narrowed(
         read: boundary.read.as_ref().map(|read| {
             primary
                 .and_then(|primary| read.get(primary))
-                .copied()
+                .map(|read| read.bits)
                 .filter(|bits| *bits > extended)
                 .unwrap_or(0)
         }),
@@ -970,9 +977,8 @@ fn record(
             state.returns.insert(function, boundary::changed(&original));
             for (callee, read) in boundary::results_read(&original) {
                 let known = state.results_read.entry(callee).or_default();
-                for (register, bits) in read {
-                    let known = known.entry(register).or_default();
-                    *known = bits.max(*known);
+                for (register, read) in read {
+                    known.entry(register).or_default().join(read);
                 }
             }
         }
@@ -1308,6 +1314,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::FloatDiv(_)
         | Operation::FloatSqrt(_)
         | Operation::FloatNegate(_)
+        | Operation::FloatNegateNumber(_)
         | Operation::FloatAbs(_)
         | Operation::FloatMulAdd(_)
         | Operation::FloatScale(_)
@@ -1366,6 +1373,7 @@ pub(crate) fn modeled(op: Operation) -> bool {
         | Operation::GatherBits
         | Operation::ScatterBits
         | Operation::Aes { .. }
+        | Operation::QuadAdd { .. }
         | Operation::WideDivide { .. } => false,
     }
 }

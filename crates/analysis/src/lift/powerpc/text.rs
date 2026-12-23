@@ -527,7 +527,7 @@ pub fn text(instruction: &Instruction, pc: u64, wide: bool) -> String {
 fn vector_text(instruction: &Instruction) -> String {
     let (xt, xa, xb) = (instruction.xt(), instruction.xa(), instruction.xb());
     let (ra, rb) = (instruction.ra(), instruction.rb());
-    let vector = instruction.word >> 26 == 4;
+    let vector = instruction.names_vectors();
     // A vector instruction names its registers by vector register number.
     let (vt, va, vb) = if vector {
         (xt - 32, xa - 32, xb - 32)
@@ -635,12 +635,24 @@ fn vector_text(instruction: &Instruction) -> String {
             if unsigned { "u" } else { "s" },
             if single { "sp" } else { "dp" }
         )),
-        Op::VectorFloat(op) => three(match op {
-            FloatArith::Add => "xvadddp",
-            FloatArith::Subtract => "xvsubdp",
-            FloatArith::Multiply => "xvmuldp",
-            _ => "xvdivdp",
-        }),
+        Op::QuadAdd => three("xsaddqp"),
+        Op::VectorFloat(op) => {
+            let form = if instruction.word & 1 << 6 != 0 {
+                "m"
+            } else {
+                "a"
+            };
+            three(&match op {
+                FloatArith::Add => "xvadddp".to_owned(),
+                FloatArith::Subtract => "xvsubdp".to_owned(),
+                FloatArith::Multiply => "xvmuldp".to_owned(),
+                FloatArith::MultiplyAdd => format!("xvmadd{form}dp"),
+                FloatArith::MultiplySubtract => format!("xvmsub{form}dp"),
+                FloatArith::NegativeMultiplyAdd => format!("xvnmadd{form}dp"),
+                FloatArith::NegativeMultiplySubtract => format!("xvnmsub{form}dp"),
+                _ => "xvdivdp".to_owned(),
+            })
+        }
         Op::VectorFloatCompare { test, record } => three(&format!(
             "xvcmp{}dp{}",
             match test {
@@ -682,6 +694,13 @@ fn vector_text(instruction: &Instruction) -> String {
             };
             three(&format!("{name}{size}"))
         }
+        Op::VectorShiftVariable { right } => three(if right { "vsrv" } else { "vslv" }),
+        Op::VectorRotateMask { insert, bits } => three(match (insert, bits) {
+            (false, 32) => "vrlwnm",
+            (false, _) => "vrldnm",
+            (true, 32) => "vrlwmi",
+            (true, _) => "vrldmi",
+        }),
         Op::VectorPermuteDoublewords => match (instruction.element(), xa == xb) {
             (2, true) => format!("xxswapd {xt}, {xa}"),
             (0, true) => format!("xxspltd {xt}, {xa}, 0"),

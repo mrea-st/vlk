@@ -241,6 +241,7 @@ fn scalars_as_declared(convention: vlk_types::types::Convention) -> bool {
             | Convention::AppleArm64
             | Convention::WindowsArm64
             | Convention::Aapcs32
+            | Convention::AppleArm32
     )
 }
 

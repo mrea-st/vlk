@@ -192,7 +192,7 @@ impl FusedMultiply {
 }
 
 /// The product of the first two added to the third, rounded once, the product or the addend
-/// negated.
+/// negated. A NaN among them keeps its sign.
 pub(super) fn fused(
     floats: Floats,
     rounding: Rounding,
@@ -202,7 +202,7 @@ pub(super) fn fused(
     let precision = floats.precision();
     let negate = |value: &mut Expr| {
         let args = vec![std::mem::replace(value, Expr::number(0))];
-        *value = Expr::apply(Operation::FloatNegate(precision), args);
+        *value = Expr::apply(Operation::FloatNegateNumber(precision), args);
     };
     floats.through(rounding, lanes.to_vec(), |mut args| {
         if product {

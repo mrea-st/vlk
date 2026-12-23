@@ -636,7 +636,7 @@ impl Abi {
             Convention::Aapcs64 | Convention::AppleArm64 | Convention::WindowsArm64 => {
                 self.aapcs64(shape, role, cursor)
             }
-            Convention::Aapcs32 => self.aapcs32(shape, role, cursor),
+            Convention::Aapcs32 | Convention::AppleArm32 => self.aapcs32(shape, role, cursor),
             Convention::Lp64 | Convention::Ilp32 => self.riscv(shape, role, cursor),
             Convention::O32 => self.o32(shape, role, cursor),
             Convention::N64 => self.n64(shape, role, cursor),
@@ -704,7 +704,7 @@ impl Abi {
                     None => general(2),
                 }
             }
-            Convention::Aapcs32 => {
+            Convention::Aapcs32 | Convention::AppleArm32 => {
                 // A variadic function follows the base standard.
                 let homogeneous = shape.homogeneous_floats(self.floats).filter(|_| !variadic);
                 if let Some((precision, count)) = homogeneous {

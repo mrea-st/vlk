@@ -1594,7 +1594,7 @@ pub(crate) fn apply_dwarf_types(
         }
         return;
     }
-    if ir.convention == vlk_types::types::Convention::Aapcs32
+    if ir.convention.platform() == vlk_types::types::Convention::Aapcs32
         && !super::abi::aapcs32_words(types, ir.float_abi)
     {
         return;

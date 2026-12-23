@@ -247,14 +247,14 @@ pub(super) fn evidence(program: &Program, target: u64, depth: u8) -> Evidence {
         for source in sources {
             let abi = crate::lift::soft_float::float_abi_at(program.image(), *source);
             let ret = match super::declared_types(program, *source) {
-                Some((_, ret)) => Some(super::passed_as(&ret, abi)),
+                Some((_, ret)) => Some(ret),
                 None if depth > 0 && *source != target => {
                     super::inference::declaration(program, *source, depth - 1)
                         .and_then(|declaration| declaration.ret)
                 }
                 None => None,
             };
-            if !ret.as_ref().is_some_and(super::wide) {
+            if !ret.is_some_and(|ret| super::wide(&super::passed_as(&ret, abi))) {
                 pairs &= !(1 << word);
                 break;
             }

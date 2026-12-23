@@ -1109,12 +1109,12 @@ fn first_call(
 #[test]
 fn unused_integer_positions_do_not_clear_floating_inputs() {
     let convention = vlk_types::types::Convention::SysV;
+    let floats = &convention.float_arguments()[..2];
     let summary = vlk_program::program::Summary {
         arguments: Some(
             vlk_program::program::Arguments {
-                read: Some(Default::default()),
-                ..vlk_program::program::Arguments::leading(convention, 1, 0)
-                    .with_floats(&convention.float_arguments()[..2])
+                read: Some(floats.iter().copied().collect()),
+                ..vlk_program::program::Arguments::leading(convention, 1, 0).with_floats(floats)
             }
             .into(),
         ),

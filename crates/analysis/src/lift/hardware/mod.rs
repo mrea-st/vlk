@@ -243,9 +243,9 @@ impl Findings {
         let shown = |kinds: &BTreeMap<String, (usize, String)>| {
             kinds
                 .iter()
-                .map(|(kind, (count, example))| format!("{kind}: {count} cases, as in\n{example}"))
+                .map(|(kind, (count, example))| format!("{kind}: {count} cases, as in {example}"))
                 .collect::<Vec<_>>()
-                .join("\n\n")
+                .join("\n")
         };
         assert!(
             self.registers.is_empty() && self.conditions.is_empty(),

@@ -1,6 +1,6 @@
 //! The floats among the arguments a function takes in general registers and on the stack: a
 //! word, or two in a row, that the code reads as a float and never computes with in another
-//! way.
+//! way. And the float it returns in general registers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,7 +8,7 @@ use vlk_base::target::Isa;
 use vlk_ir::ir::cfg::{Cfg, Forward, Place, analysis, forward};
 use vlk_ir::ir::frame::{Frame, State};
 use vlk_ir::ir::visit::{children, children_mut, for_each_write};
-use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, StmtKind};
+use vlk_ir::ir::{BinOp, Block, Call, Expr, FunctionIr, Stmt, StmtKind};
 use vlk_types::types::{Convention, Precision};
 
 /// Bytes of the stack, by how far they are past the stack pointer on entry.
@@ -20,14 +20,18 @@ enum Half {
     /// The argument word that far past the stack pointer on entry, those in registers
     /// before the ones on the stack.
     Word(i64),
+    /// The low half of a float an operation made, or the high one.
+    Made(Precision, bool),
     Zero,
+    /// Another constant, or one of several values that nothing computed.
+    Constant,
     Unknown,
 }
 
-/// The low and the high half of a value made of argument words.
+/// The low and the high half of a value.
 type Halves = [Half; 2];
 
-/// The registers that hold argument words.
+/// The registers of which a half is known.
 type Copies = BTreeMap<u16, Halves>;
 
 #[derive(Clone, Copy)]
@@ -65,6 +69,23 @@ pub(super) fn arguments(
         return BTreeMap::new();
     }
     let mut ir = FunctionIr::new(isa, convention, blocks.to_vec());
+    // A call whose arguments are not known would count as reading and writing the frame,
+    // where a function may keep a double it was given. As values of two words, of which the
+    // conventions pass that many in registers.
+    for stmt in ir.blocks.iter_mut().flat_map(|block| &mut block.stmts) {
+        if let StmtKind::Call(Call {
+            args, convention, ..
+        }) = &mut stmt.kind
+        {
+            args.get_or_insert_with(|| {
+                let (pairs, _) = convention.arguments().as_chunks();
+                pairs
+                    .iter()
+                    .map(|&[one, other]| super::join(Expr::reg(one, 64), Expr::reg(other, 64)))
+                    .collect()
+            });
+        }
+    }
     crate::passes::memory::promote_frame_slots(&mut ir);
     let mut uses = Uses {
         high_first,
@@ -81,25 +102,7 @@ pub(super) fn arguments(
         let word = Half::Word(first - 4 * back);
         (*register, [word, Half::Zero])
     }));
-    let mut copies = analysis(
-        |held: &mut Copies, _, stmt| {
-            let copied = match &stmt.kind {
-                StmtKind::Assign { dest, value, .. } => {
-                    halves(value, held).map(|halves| (dest.index, halves))
-                }
-                _ => None,
-            };
-            for_each_write(stmt, |register| {
-                held.remove(&register);
-            });
-            held.extend(copied);
-        },
-        |known: &mut Copies, other: &Copies| {
-            let before = known.len();
-            known.retain(|register, halves| other.get(register) == Some(halves));
-            known.len() != before
-        },
-    );
+    let mut copies = analysis(|held: &mut Copies, _, stmt| copy(held, stmt), common);
     let entries = forward(&mut copies, &ir.blocks, &Cfg::of(&ir), [(0, loaded)]);
     for (block, entry) in entries.into_iter().enumerate() {
         let Some(mut held) = entry else {
@@ -134,6 +137,101 @@ pub(super) fn arguments(
     uses.settled()
 }
 
+/// The float whose bits the function returns in the general registers `low` and `high`: an
+/// operation or a call made it on one path, and every other returns such a float too, a
+/// constant or an argument as it came. `returned` tells the float a call returns so.
+pub(super) fn result(
+    convention: Convention,
+    blocks: &[Block],
+    [low, high]: [u16; 2],
+    returned: &dyn Fn(&Stmt) -> Option<Precision>,
+) -> Option<Precision> {
+    let mut copies = analysis(
+        |held: &mut Copies, _, stmt| {
+            copy(held, stmt);
+            if let Some(precision) = returned(stmt) {
+                held.insert(low, [Half::Made(precision, false), Half::Unknown]);
+                held.insert(high, [Half::Made(precision, true), Half::Unknown]);
+            }
+        },
+        either,
+    );
+    let taken = (0..)
+        .zip(convention.arguments())
+        .map(|(word, register)| (*register, [Half::Word(word), Half::Zero]))
+        .collect();
+    let entries = forward(&mut copies, blocks, &Cfg::normal(blocks), [(0, taken)]);
+    let mut left: Option<Copies> = None;
+    for (block, entry) in entries.into_iter().enumerate() {
+        let Some(mut held) = entry else {
+            continue;
+        };
+        for (position, stmt) in blocks[block].stmts.iter().enumerate() {
+            if matches!(&stmt.kind, StmtKind::Ret { .. }) {
+                match &mut left {
+                    Some(left) => {
+                        either(left, &held);
+                    }
+                    None => left = Some(held.clone()),
+                }
+            }
+            copies.step(&mut held, Place { block, position }, stmt);
+        }
+    }
+    let left = left?;
+    let half = |register| left.get(&register).map(|halves| halves[0]);
+    match (half(low)?, half(high)) {
+        (Half::Made(Precision::Single, false), _) => Some(Precision::Single),
+        (Half::Made(Precision::Double, false), Some(Half::Made(Precision::Double, true))) => {
+            Some(Precision::Double)
+        }
+        _ => None,
+    }
+}
+
+fn copy(held: &mut Copies, stmt: &Stmt) {
+    let copied = match &stmt.kind {
+        StmtKind::Assign { dest, value, .. } => {
+            moved(value, held).map(|halves| (dest.index, halves))
+        }
+        _ => None,
+    };
+    for_each_write(stmt, |register| {
+        held.remove(&register);
+    });
+    held.extend(copied);
+}
+
+fn common(known: &mut Copies, other: &Copies) -> bool {
+    let before = known.len();
+    known.retain(|register, halves| other.get(register) == Some(halves));
+    known.len() != before
+}
+
+/// Joins what two paths leave in each register: a float made on one of them, where the
+/// other moved a constant or an argument there.
+fn either(known: &mut Copies, other: &Copies) -> bool {
+    let before = known.clone();
+    known.retain(|register, halves| {
+        let Some(others) = other.get(register) else {
+            return false;
+        };
+        *halves = one_of(*halves, *others);
+        true
+    });
+    *known != before
+}
+
+/// What is known of a value that is `one` or `other`.
+fn one_of(one: Halves, other: Halves) -> Halves {
+    [0, 1].map(|half| match (one[half], other[half]) {
+        (one, other) if one == other => one,
+        (Half::Unknown, _) | (_, Half::Unknown) | (Half::Made(..), Half::Made(..)) => Half::Unknown,
+        (made @ Half::Made(..), _) | (_, made @ Half::Made(..)) => made,
+        _ => Half::Constant,
+    })
+}
+
 fn computes_with_floats(expr: &Expr) -> bool {
     matches!(expr, Expr::Apply { op, .. } if op.argument_precision().is_some())
         || children(expr).into_iter().any(computes_with_floats)
@@ -159,7 +257,8 @@ fn name_loads(
             if let StmtKind::Store { addr, width, .. } = &original.kind
                 && let Some(offset) = state.stack(addr)
             {
-                written.extend(words((offset, *width)));
+                // Below them lies the function's own frame.
+                written.extend(words((offset, *width)).filter(|word| *word >= first));
             }
             let mut name = |slot: Slot| {
                 if slot.0 < first {
@@ -214,19 +313,30 @@ fn words((offset, width): Slot) -> impl Iterator<Item = i64> {
     (offset.div_euclid(4)..=last.div_euclid(4)).map(|word| word * 4)
 }
 
-/// The halves of `expr`, where it only moves argument words. None too where it mixes one
-/// with something else.
+/// The halves of `expr`, where it only moves argument words.
 fn halves(expr: &Expr, held: &Copies) -> Option<Halves> {
     moved(expr, held).filter(|halves| halves.iter().any(|half| matches!(half, Half::Word(_))))
 }
 
+/// The halves of `expr`, where it only moves words, makes a float or is a constant. None
+/// too where it mixes an argument word with something else.
 fn moved(expr: &Expr, held: &Copies) -> Option<Halves> {
     match expr {
         Expr::Reg { index, .. } => held.get(index).copied(),
-        Expr::Const(value, _) => Some(
-            [*value as u32, (*value >> 32) as u32]
-                .map(|half| if half == 0 { Half::Zero } else { Half::Unknown }),
-        ),
+        Expr::Const(value, _) => Some([*value as u32, (*value >> 32) as u32].map(|half| {
+            if half == 0 {
+                Half::Zero
+            } else {
+                Half::Constant
+            }
+        })),
+        Expr::Apply { op, .. } => match op.result_precision()? {
+            Precision::Single => Some([Half::Made(Precision::Single, false), Half::Unknown]),
+            Precision::Double => {
+                Some([false, true].map(|high| Half::Made(Precision::Double, high)))
+            }
+        },
+        Expr::Select { then, els, .. } => Some(one_of(moved(then, held)?, moved(els, held)?)),
         Expr::Bin { op, lhs, rhs, .. } => {
             let left = moved(lhs, held).unwrap_or([Half::Unknown; 2]);
             match (op, rhs.as_ref()) {
@@ -238,8 +348,8 @@ fn moved(expr: &Expr, held: &Copies) -> Option<Halves> {
                     let right = moved(rhs, held).unwrap_or([Half::Unknown; 2]);
                     let joined = [0, 1].map(|half| match (left[half], right[half]) {
                         (one, Half::Zero) | (Half::Zero, one) => Some(one),
-                        (Half::Unknown, Half::Unknown) => Some(Half::Unknown),
-                        _ => None,
+                        (Half::Word(_), _) | (_, Half::Word(_)) => None,
+                        _ => Some(Half::Unknown),
                     });
                     Some([joined[0]?, joined[1]?])
                 }
@@ -445,5 +555,87 @@ mod tests {
         // One of the words is a number too.
         stmts.push(result(Expr::bin(BinOp::Add, first, Expr::number(1))));
         assert_eq!(found(&stmts), BTreeMap::new());
+    }
+
+    /// Code compiled without optimization keeps a double in its frame over a call.
+    #[test]
+    fn a_double_kept_in_the_frame_over_a_call_is_one() {
+        let (sp, low) = (13, |value| {
+            Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff))
+        });
+        let at =
+            |offset: i64| Expr::bin(BinOp::Add, Expr::reg(sp, 64), Expr::number(offset as u64));
+        let store = |offset, value, width| {
+            Stmt::from(StmtKind::Store {
+                addr: at(offset),
+                value,
+                width,
+            })
+        };
+        let double = Expr::bin(
+            BinOp::Or,
+            low(Expr::reg(2, 64)),
+            Expr::bin(BinOp::Shl, Expr::reg(3, 64), Expr::number(32)),
+        );
+        let kept = Expr::Load {
+            addr: Box::new(at(0)),
+            width: 8,
+            signed: false,
+        };
+        let root = Expr::Apply {
+            op: Operation::FloatSqrt(Precision::Double),
+            args: vec![kept],
+        };
+        let blocks = [Block {
+            start: 0,
+            stmts: vec![
+                assign(sp, at(-16)),
+                store(12, Expr::reg(0, 64), 4),
+                store(0, double, 8),
+                Call::new(vlk_types::types::CallKind::Invoke, Convention::Aapcs32).into(),
+                result(root),
+            ],
+        }];
+        assert_eq!(
+            arguments(Isa::Arm32, Convention::Aapcs32, &blocks, &[], false),
+            BTreeMap::from([(-8, Precision::Double)])
+        );
+    }
+
+    /// `vmov r0, s0` after an operation returns a float, also where another path returns a
+    /// constant or an argument. A word computed as a number is none.
+    #[test]
+    fn a_float_made_and_moved_to_the_result_register_is_returned() {
+        let made = Expr::Apply {
+            op: Operation::FloatSqrt(Precision::Single),
+            args: vec![Expr::reg(40, 32)],
+        };
+        let low = |value| Expr::bin(BinOp::And, value, Expr::number(0xffff_ffff));
+        let float = vec![assign(41, low(made)), assign(0, low(Expr::reg(41, 64)))];
+        let constant = vec![assign(0, Expr::number(0x3f80_0000))];
+        let number = vec![assign(
+            0,
+            Expr::bin(BinOp::Add, Expr::reg(2, 64), Expr::number(1)),
+        )];
+        let of = |other: &[Stmt]| {
+            let returning = |stmts: &[Stmt]| [stmts, &[Stmt::ret(Expr::reg(0, 32))]].concat();
+            let branch = Stmt::brif(
+                vlk_ir::ir::Cond::Eq,
+                Expr::reg(3, 32),
+                Expr::number(0),
+                0x20,
+            );
+            let blocks = [
+                (0, vec![branch]),
+                (0x10, returning(&float)),
+                (0x20, returning(other)),
+            ]
+            .map(|(start, stmts)| Block { start, stmts });
+            super::result(Convention::Aapcs32, &blocks, [0, 1], &|_| None)
+        };
+        assert_eq!(of(&float), Some(Precision::Single));
+        assert_eq!(of(&constant), Some(Precision::Single));
+        assert_eq!(of(&[]), Some(Precision::Single));
+        assert_eq!(of(&number), None);
     }
 }

@@ -59,8 +59,9 @@ fn without_section_table(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-/// The file as a tool leaves it that removes the symbols of the linker.
-fn without_linker_symbols(mut bytes: Vec<u8>) -> Vec<u8> {
+/// The file as a tool leaves it that removes the symbols of the linker and the debug
+/// information.
+fn without_symbols(mut bytes: Vec<u8>) -> Vec<u8> {
     use object::read::elf::{FileHeader, SectionHeader};
 
     fn kinds<Elf: FileHeader<Endian = object::Endianness>>(bytes: &[u8]) -> Vec<usize> {
@@ -68,12 +69,14 @@ fn without_linker_symbols(mut bytes: Vec<u8>) -> Vec<u8> {
         let endian = header.endian().expect("a byte order");
         let start: u64 = header.e_shoff(endian).into();
         let size = usize::from(header.e_shentsize(endian));
-        header
-            .section_headers(endian, bytes)
-            .expect("a section table")
+        let sections = header.sections(endian, bytes).expect("a section table");
+        sections
             .iter()
             .enumerate()
-            .filter(|(_, section)| section.sh_type(endian) == object::elf::SHT_SYMTAB)
+            .filter(|(_, section)| {
+                let name = sections.section_name(endian, section).expect("a name");
+                section.sh_type(endian) == object::elf::SHT_SYMTAB || name.starts_with(b".debug_")
+            })
             .map(|(index, _)| start as usize + index * size + 4)
             .collect()
     }
@@ -137,7 +140,7 @@ fn a_linked_file_reads_the_same_without_section_headers() {
         );
     for fixture in fixtures {
         let bytes = std::fs::read(common::fixtures_dir().join(&fixture)).unwrap();
-        std::fs::write(&whole, without_linker_symbols(bytes.clone())).unwrap();
+        std::fs::write(&whole, without_symbols(bytes.clone())).unwrap();
         std::fs::write(&path, without_section_table(bytes)).unwrap();
         let found = contents(&path);
         let expected = contents(&whole);

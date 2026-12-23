@@ -408,6 +408,7 @@ pub(super) fn declare_registers_before_stack(
         | Convention::Win64
         | Convention::Elfv2 => true,
         Convention::Aapcs32
+        | Convention::AppleArm32
         | Convention::Aapcs64
         | Convention::AppleArm64
         | Convention::WindowsArm64
@@ -911,6 +912,7 @@ fn recover_in(
                     | Convention::AppleArm64
                     | Convention::WindowsArm64
                     | Convention::Aapcs32
+                    | Convention::AppleArm32
                     | Convention::GoArm64
                     | Convention::GoAbi0Arm64
             ) =>
@@ -1395,7 +1397,7 @@ fn register_inputs(
         .collect();
 
     let returns_argument = !results_take_first_arguments(convention)
-        && convention != Convention::Aapcs32
+        && convention.platform() != Convention::Aapcs32
         && arguments.contains(&vlk_arch::arch::RETURN);
     let effects = blocks.iter().flat_map(|block| &block.stmts).any(|stmt| {
         matches!(&stmt.kind, StmtKind::Store { .. } | StmtKind::Call(_))

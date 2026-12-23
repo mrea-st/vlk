@@ -72,7 +72,7 @@ fn bounds(expr: &Expr, precision: Precision, ctx: &Ctx<'_>) -> Option<(u64, u64)
                     let (lo, hi) = bounds(&args[0], precision, ctx)?;
                     Some((fold(op, &[lo])?, fold(op, &[hi])?))
                 }
-                Operation::FloatNegate(_) => {
+                Operation::FloatNegate(_) | Operation::FloatNegateNumber(_) => {
                     let (lo, hi) = bounds(&args[0], precision, ctx)?;
                     Some((fold(op, &[hi])?, fold(op, &[lo])?))
                 }

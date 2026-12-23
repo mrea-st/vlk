@@ -120,13 +120,33 @@ fn compact_cpp_tables_say_what_the_others_do() {
     for in_parts in [false, true] {
         let mut image = crate::loader::load_file(&path).unwrap();
         let (base, _) = exception_directory(&image).unwrap();
-        let handler = image
-            .exception_handlers
-            .iter()
-            .find(|handler| !handler.regions.is_empty())
-            .unwrap()
-            .clone();
-        let function = handler.function;
+        let caught = |handler: &&Handler| !handler.regions.is_empty();
+        let found = image.exception_handlers.iter().find(caught).unwrap();
+        let (function, data) = (found.function, found.data);
+        // The one handler of the file catches everything: give it a type.
+        const DESCRIPTOR: u32 = 0x8000;
+        let descriptor = [&[0; 16][..], b".H\0"].concat();
+        let file_offset = image.bytes.len() as u64;
+        image.bytes = [&image.bytes[..], &descriptor].concat().into();
+        image.sections.push(crate::loader::Section {
+            name: ".data".to_owned(),
+            vaddr: base + u64::from(DESCRIPTOR),
+            size: descriptor.len() as u64,
+            file_offset: Some(file_offset),
+            file_size: descriptor.len() as u64,
+            executable: false,
+            loaded: true,
+            read_only: false,
+        });
+        let field = |image: &Image, address: u64| {
+            base + u64::from(word(image.read_vaddr(address, 4).unwrap(), 0))
+        };
+        let handlers = field(&image, field(&image, data + 16) + 16);
+        write_word(&mut image, handlers + 4, DESCRIPTOR);
+        let handler = read(&image, &unwind::frames(&image), &mut Rows::of(&image))
+            .into_iter()
+            .find(|handler| handler.function == function)
+            .unwrap();
         let size = unwind::frames(&image)
             .iter()
             .find(|frame| frame.start == function)
@@ -158,7 +178,7 @@ fn compact_cpp_tables_say_what_the_others_do() {
                     handlers.extend(catch.descriptor.to_le_bytes());
                 }
                 handlers.extend(((catch.address - base) as u32).to_le_bytes());
-                handlers.extend(number(0x90));
+                handlers.extend(number(size as u32 - 1));
             }
             write(&mut image, base + u64::from(at), &handlers);
         }

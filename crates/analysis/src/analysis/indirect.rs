@@ -1250,11 +1250,14 @@ fn common_arity(program: &Program, summaries: Summaries<'_>, candidates: &[u64])
 }
 
 /// Drops the assignments that only computed the address of a call now direct, when
-/// nothing reads them before the call. A call that does not name its arguments reads
-/// every argument register, but the one that held its target is no argument.
+/// nothing else reads them. A call that does not name its arguments reads every argument
+/// register, but the one that held its target is no argument.
 fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, through: &Expr) {
-    let mut pending = FxHashSet::default();
-    vlk_ir::ir::visit::collect_reads(through, &mut pending);
+    let reads = |expr: &Expr| {
+        let mut registers = FxHashSet::default();
+        vlk_ir::ir::visit::collect_reads(expr, &mut registers);
+        registers
+    };
     let unnamed = matches!(
         &stmts[position].kind,
         StmtKind::Call(Call { args: None, .. })
@@ -1263,53 +1266,40 @@ fn remove_call_target_assignments(stmts: &mut Vec<Stmt>, mut position: usize, th
         Expr::Reg { index, .. } if unnamed => Some(*index),
         _ => None,
     };
-    while let Some(register) = pending.iter().next().copied() {
-        pending.remove(&register);
-        let overwritten = match stmts[position + 1..]
-            .iter()
-            .map(vlk_ir::ir::visit::statement_registers)
-            .find(|(writes, reads)| writes.contains(&register) || reads.contains(&register))
-        {
-            Some((_, reads)) => !reads.contains(&register),
-            None => matches!(
-                stmts.last(),
-                Some(
-                    Stmt {
-                        kind: StmtKind::Ret { .. },
-                        ..
-                    } | Stmt {
-                        kind: StmtKind::Trap(_),
-                        ..
-                    } | Stmt {
-                        kind: StmtKind::ExceptionReturn,
-                        ..
-                    }
-                )
-            ),
-        };
-        if !vlk_ir::ir::visit::statement_writes_register(&stmts[position], register) && !overwritten
-        {
-            continue;
-        }
-        let Some(at) = stmts[..position]
-            .iter()
-            .rposition(|stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register))
-        else {
+    // Each register with the statement that read it, before which its value was assigned: one
+    // the function restores in between is assigned again after it.
+    let mut pending: Vec<(u16, usize)> = reads(through)
+        .into_iter()
+        .map(|register| (register, position))
+        .collect();
+    while let Some((register, reader)) = pending.pop() {
+        let writes = |stmt: &Stmt| vlk_ir::ir::visit::statement_writes_register(stmt, register);
+        let Some(at) = stmts[..reader].iter().rposition(writes) else {
             continue;
         };
         let StmtKind::Assign { value, .. } = &stmts[at].kind else {
             continue;
         };
-        let end = position + usize::from(target != Some(register));
-        let read_later = stmts[at + 1..end]
-            .iter()
-            .any(|stmt| vlk_ir::ir::visit::statement_reads_register(stmt, register));
-        if read_later {
+        let read = (at + 1..stmts.len()).find_map(|later| {
+            let stmt = &stmts[later];
+            let read = (later != position || target != Some(register))
+                && vlk_ir::ir::visit::statement_reads_register(stmt, register);
+            (read || writes(stmt)).then_some(read)
+        });
+        let returns = matches!(
+            stmts.last().map(|stmt| &stmt.kind),
+            Some(StmtKind::Ret { .. } | StmtKind::Trap(_) | StmtKind::ExceptionReturn)
+        );
+        if read.unwrap_or(!returns) {
             continue;
         }
-        vlk_ir::ir::visit::collect_reads(value, &mut pending);
+        let further = reads(value);
         stmts.remove(at);
         position -= 1;
+        for (_, reader) in &mut pending {
+            *reader -= usize::from(*reader > at);
+        }
+        pending.extend(further.into_iter().map(|register| (register, at)));
     }
 }
 

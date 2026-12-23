@@ -3,7 +3,7 @@
 //! two to decide where a cast or a mask is needed.
 
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::render::expr::Ctx;
 use vlk_analysis::analysis::value_width::{sign_bits, value_width_in};
@@ -69,7 +69,7 @@ impl Int {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Printed {
     pub(crate) text: String,
     pub(crate) kind: ValueKind,
@@ -84,7 +84,7 @@ pub(crate) struct Printed {
 }
 
 /// What the text is made of, where its reader may write it otherwise.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Form {
     Plain,
     /// A literal that is not negative.
@@ -98,15 +98,15 @@ pub(crate) enum Form {
     /// A cast of an integer to `bits` bits.
     Cast {
         bits: u32,
-        operand: Rc<Printed>,
+        operand: Arc<Printed>,
     },
     Binary {
         operator: &'static str,
-        sides: Rc<(Printed, Printed)>,
+        sides: Arc<(Printed, Printed)>,
     },
     /// A pointer converted to another or to an integer as wide, which keeps its bits:
     /// converted once more, it is converted from the start.
-    Converted(Rc<Printed>),
+    Converted(Arc<Printed>),
 }
 
 /// The C type of a printed expression: an integer's is its `ty`.
@@ -153,7 +153,7 @@ impl Printed {
         Printed {
             form: Form::Binary {
                 operator,
-                sides: Rc::new((lhs.clone(), rhs.clone())),
+                sides: Arc::new((lhs.clone(), rhs.clone())),
             },
             ..Printed::new(
                 format!(
@@ -271,7 +271,7 @@ impl Printed {
             let exact = self.exact;
             let pointer = self.unconverted();
             Printed {
-                form: Form::Converted(Rc::new(pointer.clone())),
+                form: Form::Converted(Arc::new(pointer.clone())),
                 ..Printed::new(
                     format!("(uintptr_t){}", pointer.within(12, false).text),
                     Int::U64,
@@ -348,7 +348,7 @@ impl Printed {
             operand.within(12, false).text
         );
         let form = if operand.is_pointer() {
-            Form::Converted(Rc::new(operand))
+            Form::Converted(Arc::new(operand))
         } else {
             Form::Plain
         };
@@ -422,7 +422,7 @@ impl Printed {
         if !operand.is_pointer() {
             printed.form = Form::Cast {
                 bits,
-                operand: Rc::new(operand),
+                operand: Arc::new(operand),
             };
         }
         printed

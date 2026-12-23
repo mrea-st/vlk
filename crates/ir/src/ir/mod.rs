@@ -435,6 +435,8 @@ pub enum Operation {
     FloatSqrt(Precision),
     /// The sign flipped or cleared, NaNs included.
     FloatNegate(Precision),
+    /// The sign of a number flipped; a NaN stays as it is.
+    FloatNegateNumber(Precision),
     FloatAbs(Precision),
     /// `a * b + c`, rounded once.
     FloatMulAdd(Precision),
@@ -658,6 +660,12 @@ pub enum Operation {
     /// The same float, a NaN made quiet.
     FloatQuiet(Precision),
     Extended(ExtendedOp),
+    /// The sum of two quadruple floats of IEEE 754, each given as its low and high halves,
+    /// rounded to nearest, ties to even: the half `high` names. A NaN is the first operand
+    /// that is one, made quiet.
+    QuadAdd {
+        high: bool,
+    },
     /// The estimate Advanced SIMD gives, to 8 bits, of the reciprocal or,
     /// with `square_root`, of the reciprocal square root.
     ReciprocalEstimate {
@@ -714,6 +722,7 @@ impl Operation {
             | Operation::FloatDiv(p)
             | Operation::FloatSqrt(p)
             | Operation::FloatNegate(p)
+            | Operation::FloatNegateNumber(p)
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
@@ -741,6 +750,7 @@ impl Operation {
             | Operation::FloatDiv(p)
             | Operation::FloatSqrt(p)
             | Operation::FloatNegate(p)
+            | Operation::FloatNegateNumber(p)
             | Operation::FloatAbs(p)
             | Operation::FloatRound(p, _)
             | Operation::FloatMulAdd(p)
@@ -772,6 +782,7 @@ impl Operation {
                 self,
                 Operation::Extended(_)
                     | Operation::HalfToFloat { .. }
+                    | Operation::QuadAdd { .. }
                     | Operation::FloatToHalf(_)
                     | Operation::FloatFixup(_)
                     | Operation::Rounded { .. }
@@ -811,6 +822,7 @@ impl Operation {
             Operation::Rounded { operation, .. } => return operation.nearest().arity(),
             Operation::FloatSqrt(_)
             | Operation::FloatNegate(_)
+            | Operation::FloatNegateNumber(_)
             | Operation::FloatAbs(_)
             | Operation::FloatRound(..)
             | Operation::FloatExponent(_)
@@ -843,7 +855,7 @@ impl Operation {
             Operation::FloatMulAdd(_)
             | Operation::FloatFixup(_)
             | Operation::String(StringFunction::CompareCounted) => 3,
-            Operation::Aes { .. } => 4,
+            Operation::Aes { .. } | Operation::QuadAdd { .. } => 4,
             Operation::WideDivide { .. } => 3,
             Operation::Extended(op) => match op {
                 ExtendedOp::IntegerSignificand | ExtendedOp::IntegerTop => 1,

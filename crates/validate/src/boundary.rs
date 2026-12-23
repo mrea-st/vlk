@@ -43,6 +43,7 @@ struct Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
     Entry(Entry),
+    Constant(u64),
     Other,
     /// Made from an address in the frame, or one of several there.
     Moved(Return),
@@ -64,7 +65,20 @@ impl Held {
                 })
             }
             (Self::Entry(_), Self::Entry(_)) => Self::Moved(Return::Changed),
+            (Self::Constant(a), Self::Constant(b)) if a == b => self,
             _ => Self::Other,
+        }
+    }
+
+    /// The low `bits` of it.
+    fn narrowed(self, bits: u32) -> Self {
+        match self {
+            Self::Entry(entry) => Self::Entry(Entry {
+                bits: entry.bits.min(bits),
+                ..entry
+            }),
+            Self::Constant(value) if bits < 64 => Self::Constant(value & ((1 << bits) - 1)),
+            other => other,
         }
     }
 }
@@ -162,24 +176,26 @@ impl Walk<'_> {
     }
 
     fn value(&self, expr: &Expr, state: &State) -> Held {
-        let narrowed = |held, bits: u32| match held {
-            Held::Entry(entry) => Held::Entry(Entry {
-                bits: entry.bits.min(bits),
-                ..entry
-            }),
-            other => other,
-        };
         match expr {
-            Expr::Reg { index, width } => narrowed(state.register(*index), u32::from(*width)),
+            Expr::Reg { index, width } => state.register(*index).narrowed(u32::from(*width)),
+            Expr::Const(value, _) => Held::Constant(*value),
             Expr::Bin {
                 op: op @ (BinOp::Add | BinOp::Sub),
+                width,
                 lhs,
                 rhs,
-                ..
             } => {
-                let (value, by) = match (lhs.as_ref(), rhs.as_ref()) {
-                    (value, Expr::Const(by, _)) => (value, *by),
-                    (Expr::Const(by, _), value) if *op == BinOp::Add => (value, *by),
+                let (entry, by) = match (self.value(lhs, state), self.value(rhs, state)) {
+                    (Held::Entry(entry), Held::Constant(by)) => (entry, by),
+                    (Held::Constant(by), Held::Entry(entry)) if *op == BinOp::Add => (entry, by),
+                    (Held::Constant(a), Held::Constant(b)) => {
+                        let value = if *op == BinOp::Add {
+                            a.wrapping_add(b)
+                        } else {
+                            a.wrapping_sub(b)
+                        };
+                        return Held::Constant(value).narrowed(u32::from(*width));
+                    }
                     _ => return self.computed(expr, state),
                 };
                 let by = if self.pointer == 32 {
@@ -187,17 +203,15 @@ impl Walk<'_> {
                 } else {
                     by as i64
                 };
-                match self.value(value, state) {
-                    Held::Entry(entry) => Held::Entry(Entry {
-                        offset: if *op == BinOp::Add {
-                            entry.offset.wrapping_add(by)
-                        } else {
-                            entry.offset.wrapping_sub(by)
-                        },
-                        ..entry
-                    }),
-                    other => other,
-                }
+                Held::Entry(Entry {
+                    offset: if *op == BinOp::Add {
+                        entry.offset.wrapping_add(by)
+                    } else {
+                        entry.offset.wrapping_sub(by)
+                    },
+                    ..entry
+                })
+                .narrowed(u32::from(*width))
             }
             Expr::Bin {
                 op: BinOp::And,
@@ -205,7 +219,7 @@ impl Walk<'_> {
                 rhs,
                 ..
             } if matches!(rhs.as_ref(), Expr::Const(0xffff_ffff, _)) => {
-                narrowed(self.value(lhs, state), 32)
+                self.value(lhs, state).narrowed(32)
             }
             Expr::Bin {
                 op: BinOp::And,
@@ -223,12 +237,19 @@ impl Walk<'_> {
                 })
             }
             Expr::SignExtend { value, width } => {
-                narrowed(self.value(value, state), u32::from(*width))
+                let bits = u32::from(*width) * 8;
+                match self.value(value, state).narrowed(bits) {
+                    Held::Constant(value) => {
+                        let above = 64_u32.saturating_sub(bits);
+                        Held::Constant(((value << above).cast_signed() >> above).cast_unsigned())
+                    }
+                    held => held,
+                }
             }
             Expr::Load { addr, width, .. } => match self.slot(addr, state) {
                 Some(at) => match state.slots.get(&at) {
                     Some((stored, held)) if width <= stored && !self.ir.big_endian => {
-                        narrowed(*held, u32::from(*width) * 8)
+                        held.narrowed(u32::from(*width) * 8)
                     }
                     Some((stored, held)) if width == stored => *held,
                     _ => Held::Unknown,
@@ -267,7 +288,7 @@ impl Walk<'_> {
     /// value from memory, or from a register a call wrote, is where a return finds the
     /// address it goes back to.
     fn stack(&self, held: Held, place: (usize, usize)) -> Held {
-        if !matches!(held, Held::Other | Held::Unknown) {
+        if !matches!(held, Held::Constant(_) | Held::Other | Held::Unknown) {
             return held;
         }
         let (base, offset) = match self.placed.get(&place) {
@@ -287,13 +308,7 @@ impl Walk<'_> {
                 kind: StmtKind::Assign { dest, value, .. },
                 ..
             } => {
-                let held = match self.value(value, state) {
-                    Held::Entry(entry) => Held::Entry(Entry {
-                        bits: entry.bits.min(u32::from(dest.width)),
-                        ..entry
-                    }),
-                    other => other,
-                };
+                let held = self.value(value, state).narrowed(u32::from(dest.width));
                 let held = if dest.index == self.sp {
                     self.stack(held, place)
                 } else {
@@ -311,13 +326,7 @@ impl Walk<'_> {
                     self.reach_slots(state);
                     return;
                 };
-                let held = match self.value(value, state) {
-                    Held::Entry(entry) => Held::Entry(Entry {
-                        bits: entry.bits.min(u32::from(*width) * 8),
-                        ..entry
-                    }),
-                    other => other,
-                };
+                let held = self.value(value, state).narrowed(u32::from(*width) * 8);
                 let end = at.1.saturating_add(i64::from(*width));
                 state.slots.retain(|&(base, other), (width, _)| {
                     base != at.0 || end <= other || other.saturating_add(i64::from(*width)) <= at.1
@@ -452,6 +461,8 @@ pub fn preserved(convention: Convention) -> Vec<u16> {
         Convention::GoWriteBarrierArm64 => &[0..=15, 18..=24, 26..=26, 28..=29],
         // r4 to r11, and d8 to d15.
         Convention::Aapcs32 => &[4..=11, 72..=79],
+        // Apple leaves r9 to the callee.
+        Convention::AppleArm32 => &[4..=8, 10..=11, 72..=79],
         // s0 to s11, and fs0 to fs11.
         Convention::Lp64 | Convention::Ilp32 => &[15..=26, 40..=41, 50..=59],
         // s0 to s7 and fp, and f20 to f30.
@@ -557,7 +568,7 @@ pub fn changed(ir: &FunctionIr) -> Returned {
                 }
                 Held::Moved(left) => *left,
                 Held::Unknown => Return::Unfollowed,
-                Held::Entry(_) | Held::Other => Return::Changed,
+                Held::Entry(_) | Held::Constant(_) | Held::Other => Return::Changed,
             };
             let known = found.entry(register).or_insert(left);
             *known = left.min(*known);
@@ -610,22 +621,40 @@ pub fn returned_values(value: &Expr) -> &[Expr] {
     }
 }
 
-/// The low bits read of registers, by register.
-type Wanted = BTreeMap<u16, u32>;
+/// The low bits read of a register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Read {
+    pub bits: u32,
+    /// Whether some read finds nothing but what calls leave there. Where a way on which the
+    /// register was set meets the call's, the read may be of what the call only left over.
+    pub sure: bool,
+}
 
-fn want(wanted: &mut Wanted, register: u16, bits: u32) {
-    if bits > 0 {
-        let known = wanted.entry(register).or_default();
-        *known = bits.max(*known);
+impl Read {
+    pub fn join(&mut self, other: Self) {
+        self.bits = self.bits.max(other.bits);
+        self.sure |= other.sure;
+    }
+}
+
+/// What is read of registers, by register.
+pub type Wanted = BTreeMap<u16, Read>;
+
+fn want(wanted: &mut Wanted, register: u16, read: Read) {
+    if read.bits > 0 {
+        wanted.entry(register).or_default().join(read);
     }
 }
 
 /// What computing the low `bits` of `expr` surely reads of registers. An operand of an
 /// operation whose width does not say how much of it counts is read in its lowest bit.
-fn operands(expr: &Expr, bits: u32, pointer: u32, wanted: &mut Wanted) {
-    let mut read = |expr: &Expr, bits| operands(expr, bits, pointer, wanted);
+fn operands(expr: &Expr, Read { bits, sure }: Read, pointer: u32, wanted: &mut Wanted) {
+    let mut read = |expr: &Expr, bits| operands(expr, Read { bits, sure }, pointer, wanted);
     match expr {
-        Expr::Reg { index, width } => want(wanted, *index, bits.min(u32::from(*width))),
+        Expr::Reg { index, width } => {
+            let bits = bits.min(u32::from(*width));
+            want(wanted, *index, Read { bits, sure });
+        }
         Expr::Const(..) => {}
         _ if bits == 0 => {}
         Expr::Bin {
@@ -739,7 +768,66 @@ fn decided(blocks: &[Block], predecessors: &[Vec<usize>]) -> Vec<Block> {
             }
         }
     }
+    for block in &mut decided {
+        replaced(&mut block.stmts);
+    }
     decided
+}
+
+/// Gives the value of each select by what the next statement to touch its register, a select
+/// too, tells where it keeps that value: a `cmov` after `bsf` replaces the old destination.
+fn replaced(stmts: &mut [Stmt]) {
+    use vlk_ir::ir::visit::{
+        reads_memory, reads_register, statement_reads_register, statement_writes_register,
+    };
+    for index in 0..stmts.len() {
+        let (first, rest) = stmts.split_at_mut(index + 1);
+        let StmtKind::Assign { dest, value, .. } = &mut first[index].kind else {
+            continue;
+        };
+        let register = dest.index;
+        let Some(next) = rest.iter().position(|stmt| {
+            !matches!(stmt.kind, StmtKind::Assign { .. } | StmtKind::Store { .. })
+                || statement_reads_register(stmt, register)
+                || statement_writes_register(stmt, register)
+        }) else {
+            continue;
+        };
+        let StmtKind::Assign {
+            dest: replacing,
+            value:
+                Expr::Select {
+                    cond,
+                    width,
+                    lhs,
+                    rhs,
+                    then,
+                    els,
+                },
+            ..
+        } = &rest[next].kind
+        else {
+            continue;
+        };
+        let keeps = [then, els].map(|value| reads_register(value, register));
+        let mut compared = BTreeSet::new();
+        crate::registers_read(lhs, &mut compared);
+        crate::registers_read(rhs, &mut compared);
+        if replacing.index != register
+            || keeps[0] == keeps[1]
+            || compared.contains(&register)
+            || [lhs, rhs].into_iter().any(|side| reads_memory(side))
+            || rest[..next].iter().any(|stmt| {
+                compared
+                    .iter()
+                    .any(|&register| statement_writes_register(stmt, register))
+            })
+        {
+            continue;
+        }
+        let cond = if keeps[0] { *cond } else { cond.invert() };
+        choose(value, (cond, *width, lhs, rhs));
+    }
 }
 
 /// Replaces each select in `expr` that `known`, a comparison that holds, decides.
@@ -768,7 +856,53 @@ fn choose(expr: &mut Expr, known: (vlk_ir::ir::Cond, u8, &Expr, &Expr)) {
     }
 }
 
-/// The low bits that the code after each direct call in `ir` surely reads of the registers
+/// Where a register has what it holds from, but for one set by other code than a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Call,
+    /// A call on one way and other code on another.
+    Either,
+}
+
+struct Origins;
+
+impl walk::Walk for Origins {
+    type State = BTreeMap<u16, Origin>;
+    type Stop = Infallible;
+
+    fn step(
+        &mut self,
+        state: &mut Self::State,
+        _: (usize, usize),
+        stmt: &Stmt,
+    ) -> Result<Way, Infallible> {
+        if stmt.call().is_some() {
+            let outputs = stmt.call_outputs().iter().map(|output| output.dest.index);
+            let left = stmt.call_clobbers().into_iter().chain(outputs);
+            state.extend(left.map(|register| (register, Origin::Call)));
+        } else {
+            vlk_ir::ir::visit::for_each_write(stmt, |register| {
+                state.remove(&register);
+            });
+        }
+        Ok(Way::On)
+    }
+
+    fn join(&self, known: &Self::State, other: &Self::State) -> Result<Self::State, Infallible> {
+        let either = |state: &Self::State, other: &Self::State| {
+            let origins = state.iter().map(|(&register, &origin)| {
+                let same = other.get(&register) == Some(&origin);
+                (register, if same { origin } else { Origin::Either })
+            });
+            origins.collect::<Self::State>()
+        };
+        let mut joined = either(known, other);
+        joined.extend(either(other, known));
+        Ok(joined)
+    }
+}
+
+/// The low bits that the code after each direct call in `ir` reads of the registers
 /// its convention returns results in, by callee and register. What another call, a machine
 /// instruction or the function's own caller reads of them is not counted. Go's assembly
 /// functions return on the stack: the registers a call has their results in only count them.
@@ -776,28 +910,42 @@ pub fn results_read(ir: &FunctionIr) -> BTreeMap<u64, Wanted> {
     let pointer = u32::from(vlk_arch::arch::pointer_bits(ir.isa));
     let cfg = Cfg::of(ir);
     let blocks = decided(&ir.blocks, &cfg.predecessors);
+    let index = vlk_ir::ir::cfg::index(&blocks);
+    let graph = Graph {
+        blocks: &blocks,
+        landing_pads: &ir.landing_pads,
+        index: &index,
+    };
+    let Ok(origins) = walk::walk(&mut Origins, graph, (0, 0), BTreeMap::new());
     let mut found: BTreeMap<u64, Wanted> = BTreeMap::new();
     backward(&cfg, &Wanted::new(), |block, entries, wanted| {
         for &next in &cfg.successors[block] {
-            for (&register, &bits) in &entries[next] {
-                want(wanted, register, bits);
+            for (&register, &read) in &entries[next] {
+                want(wanted, register, read);
             }
         }
         for stmt in blocks[block].stmts.iter().rev() {
             before(stmt, pointer, wanted, &mut found);
+        }
+        for (register, read) in wanted {
+            read.sure &= origins[block]
+                .as_ref()
+                .is_none_or(|origins| origins.get(register) != Some(&Origin::Either));
         }
     });
     found
 }
 
 fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u64, Wanted>) {
+    let sure = |bits| Read { bits, sure: true };
     match stmt {
         Stmt {
             kind: StmtKind::Assign { dest, value, .. },
             ..
         } => {
-            let bits = wanted.remove(&dest.index).unwrap_or(0);
-            operands(value, bits.min(u32::from(dest.width)), pointer, wanted);
+            let read = wanted.remove(&dest.index).unwrap_or_default();
+            let bits = read.bits.min(u32::from(dest.width));
+            operands(value, Read { bits, ..read }, pointer, wanted);
         }
         Stmt {
             kind: StmtKind::Store {
@@ -805,8 +953,8 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             },
             ..
         } => {
-            operands(addr, pointer, pointer, wanted);
-            operands(value, u32::from(*width) * 8, pointer, wanted);
+            operands(addr, sure(pointer), pointer, wanted);
+            operands(value, sure(u32::from(*width) * 8), pointer, wanted);
         }
         Stmt {
             kind: StmtKind::Brif {
@@ -814,18 +962,18 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
             },
             ..
         } => {
-            let whole = u32::from(*width);
+            let whole = sure(u32::from(*width));
             operands(lhs, whole, pointer, wanted);
             operands(rhs, whole, pointer, wanted);
         }
         Stmt {
             kind: StmtKind::Switch { width, index, .. },
             ..
-        } => operands(index, u32::from(*width), pointer, wanted),
+        } => operands(index, sure(u32::from(*width)), pointer, wanted),
         Stmt {
             kind: StmtKind::BrIndirect { target, .. },
             ..
-        } => operands(target, pointer, pointer, wanted),
+        } => operands(target, sure(pointer), pointer, wanted),
         Stmt {
             kind:
                 StmtKind::Call(Call {
@@ -852,17 +1000,17 @@ fn before(stmt: &Stmt, pointer: u32, wanted: &mut Wanted, found: &mut BTreeMap<u
                     None if clobbers.contains(&register) => register,
                     None => continue,
                 };
-                if let (Some(target), Some(&bits)) = (target, wanted.get(&holding))
+                if let (Some(target), Some(&read)) = (target, wanted.get(&holding))
                     && !convention.go_assembly()
                 {
-                    want(found.entry(*target).or_default(), register, bits);
+                    want(found.entry(*target).or_default(), register, read);
                 }
             }
             for register in clobbers.iter().chain(outputs.iter().map(|(_, dest)| dest)) {
                 wanted.remove(register);
             }
             if let Some(through) = through {
-                operands(through, pointer, pointer, wanted);
+                operands(through, sure(pointer), pointer, wanted);
             }
         }
         Stmt {

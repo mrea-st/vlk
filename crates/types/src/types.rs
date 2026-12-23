@@ -594,10 +594,28 @@ impl CType {
         matches!(self, CType::Pointer(target) if target.unqualified() == CType::Void)
     }
 
+    /// The name every C library gives this pointer, where the record it points to, if it is
+    /// one at all, is another in each.
+    #[must_use]
+    pub fn library_name(&self) -> Option<&'static str> {
+        let CType::Pointer(target) = self else {
+            return None;
+        };
+        let CType::Named(record) = target.as_ref() else {
+            return None;
+        };
+        Some(match record.as_str() {
+            "struct _opaque_pthread_t" => "pthread_t",
+            "struct _xlocale" | "struct __locale_struct" => "locale_t",
+            "struct __tag_iconv_t" => "iconv_t",
+            _ => return None,
+        })
+    }
+
     #[must_use]
     pub fn declaration(&self, name: &str) -> String {
         match self {
-            Self::Pointer(target) => {
+            Self::Pointer(target) if self.library_name().is_none() => {
                 let name = if matches!(target.as_ref(), Self::Function { .. } | Self::Array(_)) {
                     format!("(*{name})")
                 } else {
@@ -753,13 +771,16 @@ impl fmt::Display for CType {
                 )
             }
             CType::Pointer(target) => {
+                if let Some(name) = self.library_name() {
+                    return f.write_str(name);
+                }
                 let mut base = target.as_ref();
                 while let CType::Pointer(inner) = base {
                     base = inner;
                 }
                 if matches!(base, CType::Function { .. } | CType::Array(_)) {
                     f.write_str(&self.declaration(""))
-                } else if target.is_pointer() {
+                } else if target.is_pointer() && target.library_name().is_none() {
                     write!(f, "{target}*")
                 } else {
                     write!(f, "{target} *")

@@ -46,6 +46,7 @@ pub(super) const FRAME_LEFT: &str = "leaves the frame otherwise, which may not b
 pub(super) const FREE_VALUE: &str = "with a value an unmodeled operation may not give";
 
 /// Ends what an obligation compares of a register that the function may well give back.
+pub(super) const MAY_BE_READ: &str = "which a caller may read";
 pub(super) const UNFOLLOWED_RETURN: &str = "which the function may give back";
 /// How the claim about a call ends where the walk relates the two sides' stack pointers in no
 /// way.

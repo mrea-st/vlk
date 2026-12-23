@@ -570,3 +570,21 @@ fn constants_in_the_code_of_a_shared_object_are_read() {
         assert_eq!(code.contains("0x12345678"), !read, "{code}");
     }
 }
+
+/// A callee keeps r9 under the standard convention and need not under Apple's.
+#[test]
+fn a_value_left_in_r9_over_a_call_is_the_callers_own_except_on_apple() {
+    for (target, name, kept) in [
+        ("armv7-linux-gnueabihf", "outer", true),
+        ("armv7-apple-ios7", "_outer", false),
+    ] {
+        let assembly = format!(
+            ".syntax unified\n.text\n.p2align 2\n.globl {name}\n.code 16\n.thumb_func\n\
+             {name}:\n push {{r7, lr}}\n mov r9, r0\n blx r1\n mov r0, r9\n pop {{r7, pc}}\n"
+        );
+        let mut binary = common::compiler::assembled("arm32-r9", target, &assembly);
+        let address = binary.find(name).unwrap().addr;
+        let code = binary.decompile(address, None).unwrap();
+        assert_eq!(code.contains("undefined"), !kept, "{target}:\n{code}");
+    }
+}

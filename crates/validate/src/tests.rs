@@ -646,7 +646,13 @@ fn a_second_result_is_compared_by_its_place_in_the_return() {
     };
     let before = returning(2, results(2));
     let boundary = Boundary {
-        read: Some(BTreeMap::from([(2, 64)])),
+        read: Some(BTreeMap::from([(
+            2,
+            boundary::Read {
+                bits: 64,
+                sure: true,
+            },
+        )])),
         places: {
             let mut places = Vec::new();
             boundary::result_places(&before, &mut places);

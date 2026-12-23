@@ -41,6 +41,10 @@ fn call(target: u64) -> Stmt {
     }
 }
 
+fn sure(bits: u32) -> Read {
+    Read { bits, sure: true }
+}
+
 fn left(stmts: Vec<Stmt>) -> Vec<(u16, Return)> {
     let ir = FunctionIr::single_block(Isa::X86_64, stmts);
     changed(&ir).left.into_iter().collect()
@@ -64,6 +68,52 @@ fn a_register_saved_and_reloaded_comes_back() {
     // Written over in its slot.
     let over = vec![store(plus(4, 8), r(7))];
     assert_eq!(framed(over, 8), [(3, Return::Changed)]);
+}
+
+#[test]
+fn a_frame_whose_size_is_in_a_register_is_followed() {
+    // mov x9, #size; sub sp, sp, x9; str x19, [sp, #8] … mov x9, #size; add sp, sp, x9
+    let framed = |freed: u64| {
+        let moved = |op| Expr::unfolded(op, r(31), r(9));
+        let mut ir = FunctionIr::single_block(
+            Isa::AArch64,
+            vec![
+                assign(9, 64, Expr::number(0x1010)),
+                assign(31, 64, moved(BinOp::Sub)),
+                store(plus(31, 8), r(19)),
+                assign(19, 64, r(0)),
+                assign(9, 64, Expr::number(8)),
+                assign(19, 64, load(Expr::unfolded(BinOp::Add, r(31), r(9)))),
+                assign(9, 64, Expr::number(freed)),
+                assign(31, 64, moved(BinOp::Add)),
+                ret(),
+            ],
+        );
+        ir.convention = Convention::Aapcs64;
+        changed(&ir).left
+    };
+    assert_eq!(framed(0x1010), BTreeMap::new());
+    assert_eq!(framed(0x1000), BTreeMap::from([(31, Return::Changed)]));
+}
+
+#[test]
+fn a_sum_of_low_halves_is_no_register_given_back() {
+    let halves = |value: Expr| {
+        left(vec![
+            assign(3, 64, value),
+            assign(3, 64, plus(3, -8)),
+            ret(),
+        ])
+    };
+    assert_eq!(halves(plus(3, 8)), []);
+    let low = Expr::unfolded(BinOp::Add, Expr::reg(3, 32), Expr::number(8));
+    let low = Expr::Bin {
+        op: BinOp::Add,
+        width: 32,
+        lhs: Box::new(low),
+        rhs: Box::new(Expr::number(0)),
+    };
+    assert_eq!(halves(low), [(3, Return::Unfollowed)]);
 }
 
 #[test]
@@ -124,7 +174,7 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
     assert_eq!(read(vec![ret()]), BTreeMap::new());
     assert_eq!(
         read(vec![store(r(3), r(0)), ret()]),
-        BTreeMap::from([(0, 64)])
+        BTreeMap::from([(0, sure(64))])
     );
     // A sum computed whole of which the low half alone is used.
     assert_eq!(
@@ -134,7 +184,7 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
             store(r(3), r(1)),
             ret()
         ]),
-        BTreeMap::from([(0, 32)])
+        BTreeMap::from([(0, sure(32))])
     );
     // A byte written into a register, of which nothing else is used.
     let byte = Expr::bin(
@@ -150,12 +200,12 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
         ])
     };
     assert_eq!(written(1), BTreeMap::new());
-    assert_eq!(written(2), BTreeMap::from([(2, 16)]));
+    assert_eq!(written(2), BTreeMap::from([(2, sure(16))]));
     // The upper half set whatever the register holds there.
     let set = Expr::bin(BinOp::Or, r(0), Expr::number(0xffff_ffff << 32));
     assert_eq!(
         read(vec![store(r(3), set), ret()]),
-        BTreeMap::from([(0, 32)])
+        BTreeMap::from([(0, sure(32))])
     );
     let extended = Expr::SignExtend {
         value: Box::new(r(0)),
@@ -163,13 +213,13 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
     };
     assert_eq!(
         read(vec![store(r(3), extended), ret()]),
-        BTreeMap::from([(0, 32)])
+        BTreeMap::from([(0, sure(32))])
     );
     // A factor that shifts bits out, and a value taken on one way alone.
     let stored = |value| read(vec![store(r(3), value), ret()]);
     assert_eq!(
         stored(Expr::bin(BinOp::Mul, r(0), Expr::number(24))),
-        BTreeMap::from([(0, 61)])
+        BTreeMap::from([(0, sure(61))])
     );
     let either = Expr::Select {
         cond: vlk_ir::ir::Cond::Eq,
@@ -179,11 +229,11 @@ fn a_caller_reads_of_a_result_what_the_code_after_the_call_depends_on() {
         then: Box::new(r(0)),
         els: Box::new(Expr::number(1)),
     };
-    assert_eq!(stored(either), BTreeMap::from([(0, 64)]));
+    assert_eq!(stored(either), BTreeMap::from([(0, sure(64))]));
     // A second result, and a register another call leaves.
     assert_eq!(
         read(vec![store(r(3), r(2)), ret()]),
-        BTreeMap::from([(2, 64)])
+        BTreeMap::from([(2, sure(64))])
     );
     assert_eq!(
         read(vec![call(0x50), store(r(3), r(0)), ret()]),
@@ -227,6 +277,7 @@ fn no_register_the_passes_take_as_clobbered_is_preserved() {
         Convention::GoAbi0Arm64,
         Convention::GoWriteBarrierArm64,
         Convention::Aapcs32,
+        Convention::AppleArm32,
         Convention::Lp64,
         Convention::Ilp32,
         Convention::O32,
@@ -355,8 +406,8 @@ fn a_caller_that_tested_the_source_of_a_bit_scan_reads_no_old_destination() {
     };
     assert_eq!(read(1, vec![]).get(&2), None);
     // Another register tested, and the source written again after the test.
-    assert_eq!(read(6, vec![]).get(&2), Some(&64));
-    assert_eq!(read(1, vec![assign(1, 64, r(6))]).get(&2), Some(&64));
+    assert_eq!(read(6, vec![]).get(&2), Some(&sure(64)));
+    assert_eq!(read(1, vec![assign(1, 64, r(6))]).get(&2), Some(&sure(64)));
 }
 
 #[test]
@@ -370,6 +421,49 @@ fn a_result_of_go_assembly_is_read_from_no_register() {
         let ir = FunctionIr::single_block(Isa::X86_64, stmts);
         results_read(&ir).remove(&0x40).unwrap_or_default()
     };
-    assert_eq!(read(Convention::GoAmd64).get(&1), Some(&64));
+    assert_eq!(read(Convention::GoAmd64).get(&1), Some(&sure(64)));
     assert_eq!(read(Convention::GoAbi0), BTreeMap::new());
+}
+
+#[test]
+fn a_caller_that_replaces_what_a_bit_scan_kept_reads_no_old_destination() {
+    let read = |tested: u16, extra: Vec<Stmt>| {
+        let zero = || Expr::number(0);
+        let scan = Expr::choice(Cond::Eq, r(1), zero(), r(2), plus(1, 1));
+        let moved = Expr::choice(Cond::Eq, r(tested), zero(), r(8), r(2));
+        let ends = vec![assign(2, 64, moved), store(r(3), r(2)), ret()];
+        let begins = vec![call(0x40), assign(2, 64, scan)];
+        let ir = FunctionIr::single_block(Isa::X86_64, [begins, extra, ends].concat());
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    assert_eq!(read(1, vec![]).get(&2), None);
+    assert_eq!(read(1, vec![assign(8, 64, Expr::number(64))]).get(&2), None);
+    assert_eq!(read(6, vec![]).get(&2), Some(&sure(64)));
+    assert_eq!(read(1, vec![assign(1, 64, r(6))]).get(&2), Some(&sure(64)));
+    assert_eq!(read(1, vec![store(r(3), r(2))]).get(&2), Some(&sure(64)));
+}
+
+#[test]
+fn a_register_other_code_sets_on_another_way_may_be_left_over_from_the_call() {
+    let read = |other: Vec<Stmt>, stored: u16| {
+        let block = |start, stmts| Block { start, stmts };
+        let branch = Stmt::brif(Cond::Eq, r(7), Expr::number(0), 0x30);
+        let mut ir = FunctionIr::single_block(Isa::X86_64, Vec::new());
+        ir.blocks = vec![
+            block(0x10, vec![branch]),
+            block(0x20, vec![call(0x40), Stmt::branch(0x40)]),
+            block(0x30, other),
+            block(0x40, vec![store(r(3), r(stored)), ret()]),
+        ];
+        results_read(&ir).remove(&0x40).unwrap_or_default()
+    };
+    let set = || vec![assign(2, 64, Expr::number(5))];
+    let maybe = Read {
+        bits: 64,
+        sure: false,
+    };
+    assert_eq!(read(set(), 2), BTreeMap::from([(2, maybe)]));
+    assert_eq!(read(vec![], 2), BTreeMap::from([(2, maybe)]));
+    assert_eq!(read(vec![call(0x50)], 2), BTreeMap::from([(2, sure(64))]));
+    assert_eq!(read(set(), 0), BTreeMap::from([(0, maybe)]));
 }

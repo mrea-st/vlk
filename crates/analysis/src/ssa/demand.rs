@@ -150,13 +150,20 @@ pub fn needed_as_words(ir: &FunctionIr, mut registers: FxHashSet<u16>) -> FxHash
 
 /// A store needs its width, a mask its bits, and the low bits of a sum, product or
 /// bitwise operation only the operands' bits up to the highest one needed. Anything
-/// else needs every bit.
+/// else needs every bit. Callees, signal handlers and the caller find the stack pointer
+/// whole without naming it.
 pub(crate) fn demanded_bits(
     ssa: &Ssa,
     returns: &[u64],
     stores: &FxHashMap<(usize, usize), u64>,
 ) -> FxHashMap<u16, u64> {
     let mut demand = Demand::default();
+    let sp = vlk_arch::arch::stack_pointer(ssa.ir.isa);
+    for (value, origin) in (vlk_ir::ir::VALUE_BASE..).zip(&ssa.origin) {
+        if *origin == sp {
+            demand.need(value, u64::MAX);
+        }
+    }
     // What an assignment or a φ needs of its operands is what its own uses
     // need of it, so the needs flow back from the uses until they settle.
     loop {

@@ -72,6 +72,7 @@ pub(super) fn stack_arguments(
         tracks_writes: matches!(
             convention,
             Convention::Aapcs32
+                | Convention::AppleArm32
                 | Convention::Aapcs64
                 | Convention::AppleArm64
                 | Convention::WindowsArm64

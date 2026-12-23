@@ -66,6 +66,8 @@ pub enum Compared {
     FramePointer,
     /// A caller reads it as a further result.
     Read,
+    /// A caller reads it, or what other code set there.
+    MayRead,
 }
 
 /// A result of which the rewritten side returns fewer bits.
@@ -577,6 +579,10 @@ fn check_reading(
     {
         verdict =
             verdict.unsure("the walk does not follow whether the function gives a register back");
+    }
+    if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::MAY_BE_READ)) {
+        verdict =
+            verdict.unsure("a caller reads a register that the call or other code may have set");
     }
     if matches!(&verdict, Verdict::NotProved { what, .. } if what.ends_with(run::FREE_VALUE)) {
         verdict = verdict.unsure("the state gives an unmodeled operation a value it may not have");

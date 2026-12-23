@@ -189,7 +189,6 @@ pub fn join<'u>(units: impl IntoIterator<Item = &'u Unit>) -> String {
 #[must_use]
 pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
     let units: Vec<&Unit> = units.into_iter().collect();
-    let globals = Shared::of(units.iter().map(|unit| (&unit.globals, unit.code.as_str())));
     let mut prototypes: FxHashMap<&str, &Prototype> = units
         .iter()
         .filter_map(|unit| unit.prototype.as_ref())
@@ -205,14 +204,24 @@ pub fn joined<'u>(units: impl IntoIterator<Item = &'u Unit>) -> Joined {
             .iter()
             .map(|(name, prototype)| (name.as_str(), prototype)),
     );
-    let functions = units
+    let closed: Vec<String> = units
         .iter()
         .map(|unit| {
-            let written = unit.open.closed(
-                globals.written(&unit.globals, &unit.code),
-                &unit.definitions.signatures(),
-                &prototypes,
-            );
+            let signatures = unit.definitions.signatures();
+            unit.open.closed(&unit.code, &signatures, &prototypes)
+        })
+        .collect();
+    let globals = Shared::of(
+        units
+            .iter()
+            .zip(&closed)
+            .map(|(unit, code)| (&unit.globals, code.as_str())),
+    );
+    let functions = units
+        .iter()
+        .zip(&closed)
+        .map(|(unit, code)| {
+            let written = globals.written(&unit.globals, code);
             let written = match &unit.origins {
                 Some(origins) => super::lines::with_addresses(&written, origins),
                 None => written,

@@ -830,6 +830,7 @@ fn every_applied_rewrite_keeps_what_the_function_does() {
     let mut unlisted = Vec::new();
     for (number, (fixture, share)) in fixtures.iter().enumerate() {
         let tag = fixture.to_string_lossy().into_owned();
+        eprintln!("{}/{} {tag}{share} starts", number + 1, fixtures.len());
         let begun = std::time::Instant::now();
         let found = kept.found();
         let mut statements = 0;

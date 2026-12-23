@@ -1476,7 +1476,7 @@ fn the_register_that_held_the_target_of_a_call_is_no_argument_of_it() {
         width: 8,
         signed: false,
     };
-    let left = |code: Vec<Stmt>, through| {
+    let kept = |code: Vec<Stmt>, through| {
         let position = code.len();
         let mut stmts = code;
         stmts.push(Stmt {
@@ -1488,8 +1488,10 @@ fn the_register_that_held_the_target_of_a_call_is_no_argument_of_it() {
         });
         stmts.push(Stmt::ret(Expr::reg(0, 64)));
         remove_call_target_assignments(&mut stmts, position, &Expr::reg(through, 64));
-        stmts.len() - 2
+        stmts.truncate(stmts.len() - 2);
+        stmts
     };
+    let left = |code: Vec<Stmt>, through| kept(code, through).len();
     // adrp x1, page; ldr x1, [x1, #8]; br x1
     let same = vec![assign(1, Expr::number(0x2000)), assign(1, load(1, 8))];
     assert_eq!(left(same, 1), 0);
@@ -1505,4 +1507,12 @@ fn the_register_that_held_the_target_of_a_call_is_no_argument_of_it() {
         assign(9, load(9, 8)),
     ];
     assert_eq!(left(method, 9), 1);
+    // What a register held goes with the target, what the function restores in it stays:
+    // adrp x19, page; ldr x8, [x19, #8]; ldr x19, [sp]; br x8
+    let restored = vec![
+        assign(19, Expr::number(0x2000)),
+        assign(8, load(19, 8)),
+        assign(19, load(31, 0)),
+    ];
+    assert_eq!(kept(restored, 8), [assign(19, load(31, 0))]);
 }

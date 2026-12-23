@@ -198,13 +198,13 @@ impl Tables<'_> {
         if whole.is_empty() {
             let first = estimated.into_iter().next();
             return first
-                .map(|(way, entries)| (way.index.clone(), entries))
+                .map(|(way, entries)| self.counted(way, width, entries))
                 .into_iter()
                 .collect();
         }
         whole
             .into_iter()
-            .map(|(way, entries)| counted(way, width, entries))
+            .map(|(way, entries)| self.counted(way, width, entries))
             .collect()
     }
 
@@ -263,6 +263,35 @@ impl Tables<'_> {
         })
     }
 
+    /// The index of `way` with its `entries`, of `width` bytes each: an address is counted
+    /// from where the table starts, and a distance in bytes that leads only to whole entries
+    /// is divided to count them.
+    fn counted(&self, way: &Indexed, width: u64, mut entries: Entries) -> (Expr, Entries) {
+        let image = self.program.image();
+        let start = entries.table.start;
+        let mut index = way.index.clone();
+        let address = entries
+            .cases
+            .first()
+            .is_some_and(|(value, _)| image.section_at(*value).is_some());
+        if address && image.section_at(way.base).is_none() {
+            index = Expr::bin(BinOp::Sub, index, Expr::address(start));
+            for (value, _) in &mut entries.cases {
+                *value = value.wrapping_sub(start);
+            }
+        }
+        let parts = width / way.scale;
+        let mut values = entries.cases.iter().map(|(value, _)| value);
+        if parts > 1 && values.all(|value| value.is_multiple_of(parts)) {
+            let by = Expr::number(parts.trailing_zeros().into());
+            index = Expr::bin(BinOp::Shr, index, by);
+            for (value, _) in &mut entries.cases {
+                *value /= parts;
+            }
+        }
+        (index, entries)
+    }
+
     /// Where the code computes the next address an entry of the table at `start` could have.
     fn next_table(&self, start: u64, width: u64) -> u64 {
         self.program
@@ -292,26 +321,6 @@ impl Tables<'_> {
             };
         (selected && image.is_code(case) && !self.between.contains(&case)).then_some(case)
     }
-}
-
-/// The index of `way` with its `entries`, of `width` bytes each: a distance in bytes that
-/// leads only to whole entries is divided to count them.
-fn counted(way: &Indexed, width: u64, mut entries: Entries) -> (Expr, Entries) {
-    let parts = width / way.scale;
-    let whole = way.base != 0
-        && parts > 1
-        && entries
-            .cases
-            .iter()
-            .all(|(value, _)| value.is_multiple_of(parts));
-    if !whole {
-        return (way.index.clone(), entries);
-    }
-    for (value, _) in &mut entries.cases {
-        *value /= parts;
-    }
-    let by = Expr::number(parts.trailing_zeros().into());
-    (Expr::bin(BinOp::Shr, way.index.clone(), by), entries)
 }
 
 /// Where the branch that limits `index` goes when the index is past the table.

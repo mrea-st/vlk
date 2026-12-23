@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
-use super::horn::{Asked, HORN_SECONDS};
+use super::horn::{Asked, HORN_MEGABYTES, HORN_SECONDS};
 use crate::{Replies, Strategy};
 use vlk_base::random;
 
@@ -36,7 +36,7 @@ pub(crate) struct Solver {
     /// When the process stops answering: z3 exits by itself then, and every
     /// query after it is undecided.
     deadline: Option<Instant>,
-    megabytes: Option<u32>,
+    megabytes: u32,
     /// A second process for samples, which need unsat cores: z3 keeps
     /// that option through a reset, and the tactics that reduce bit-vector
     /// sizes refuse to run with it.
@@ -82,15 +82,12 @@ pub struct Stats {
 }
 
 impl Process {
-    fn start(deadline: Option<Instant>, megabytes: Option<u32>) -> Option<Self> {
+    fn start(deadline: Option<Instant>, megabytes: u32) -> Option<Self> {
         let mut command = Command::new("z3");
-        command.args(["-in", "-smt2"]);
+        command.args(["-in", "-smt2", &format!("-memory:{megabytes}")]);
         if let Some(deadline) = deadline {
             let left = deadline.saturating_duration_since(Instant::now());
             command.arg(format!("-T:{}", left.as_secs() + 1));
-        }
-        if let Some(megabytes) = megabytes {
-            command.arg(format!("-memory:{megabytes}"));
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -170,13 +167,12 @@ impl Solver {
     }
 
     /// A process that answers until `deadline` and exits soon after it,
-    /// and that a query stops on taking more memory than a bounded check
-    /// is given.
+    /// and that a query stops on taking more memory than [`MEGABYTES`].
     pub(crate) fn start_until(deadline: Option<Instant>) -> Option<Self> {
-        Self::start_within(deadline, deadline.map(|_| MEGABYTES))
+        Self::start_within(deadline, MEGABYTES)
     }
 
-    pub(super) fn start_within(deadline: Option<Instant>, megabytes: Option<u32>) -> Option<Self> {
+    pub(super) fn start_within(deadline: Option<Instant>, megabytes: u32) -> Option<Self> {
         Some(Self {
             process: Process::start(deadline, megabytes)?,
             stats: Stats::default(),
@@ -228,18 +224,12 @@ impl Solver {
             self.process.counted = units;
             lines.pop();
         }
-        if lines.iter().any(|line| line.starts_with("(error")) {
-            return Err(lines.join(" "));
-        }
-        Ok(lines.join(" "))
+        whole(&lines)
     }
 
     fn reply(&mut self, request: &str) -> Result<String, String> {
         let lines = self.request(request).ok_or("z3 stopped")?;
-        if lines.iter().any(|line| line.starts_with("(error")) {
-            return Err(lines.join(" "));
-        }
-        Ok(lines.join(" "))
+        whole(&lines)
     }
 
     /// The reply to `query`, with the Booleans `names` in a model. A query
@@ -545,7 +535,7 @@ impl Solver {
         }
         let mut sampler = match self.sampler.take() {
             Some(sampler) => sampler,
-            None => Box::new(Self::start_within(self.deadline, self.megabytes)?),
+            None => Box::new(Self::start_within(self.deadline, SAMPLE_MEGABYTES)?),
         };
         let started = Instant::now();
         let values = sampler.sample_here(query, rlimit, names, seed);
@@ -866,6 +856,11 @@ fn pinned(query: &str, constants: &[&str], values: &str) -> Option<String> {
 /// z3 stops on a query that takes more, and the query is undecided. One query of the
 /// Rust fixtures took five gigabytes within its minute.
 const MEGABYTES: u32 = 1024;
+const SAMPLE_MEGABYTES: u32 = 512;
+
+// A machine of the workflow checks four applications at once in 16 gigabytes. One check may
+// run a process of each kind side by side, and four gigabytes are left for vlk and the system.
+const _: () = assert!(4 * (MEGABYTES + SAMPLE_MEGABYTES + HORN_MEGABYTES) <= 12 * 1024);
 
 const END: &str = "vlk-end";
 
@@ -874,6 +869,23 @@ impl Drop for Process {
         let _ = writeln!(self.stdin, "(exit)");
         let _ = self.stdin.flush();
         let _ = self.child.wait();
+    }
+}
+
+/// Whether z3 reports that it came where its own code says it cannot: it stops then, and
+/// what it printed before or after is no answer.
+pub(super) fn faulted(printed: &str) -> bool {
+    printed.contains("ASSERTION VIOLATION")
+}
+
+/// What z3 printed for a request, unless it reports an error or has [`faulted`].
+pub(super) fn whole<Line: AsRef<str>>(lines: &[Line]) -> Result<String, String> {
+    let lines: Vec<&str> = lines.iter().map(AsRef::as_ref).collect();
+    let printed = lines.join(" ");
+    if faulted(&printed) || lines.iter().any(|line| line.starts_with("(error")) {
+        Err(printed)
+    } else {
+        Ok(printed)
     }
 }
 

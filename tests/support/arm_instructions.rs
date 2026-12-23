@@ -180,7 +180,11 @@ pub fn run_printed(
         let parameters = &analysis.expect("the case is analyzed").ir.params;
         let arguments: Vec<String> = parameters
             .iter()
-            .map(|parameter| format!("c[{}]", parameter.index))
+            .map(|parameter| match parameter.ty.precision() {
+                // Its bits come in the register.
+                Some(_) => format!("float_of(c[{}])", parameter.index),
+                None => format!("c[{}]", parameter.index),
+            })
             .collect();
         let mut table = String::new();
         for mut row in inputs(case.arity) {
@@ -192,7 +196,7 @@ pub fn run_printed(
         }
         writeln!(
             checks,
-            "{{\n    static const uint32_t cases[][5] = {{\n{table}    }};\n    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {{\n        const uint32_t *c = cases[i];\n        if (!same({name}({}), c[4], {})) {{ printf(\"{name} %#x %#x %#x %#x\\n\", c[0], c[1], c[2], c[3]); return 1; }}\n    }}\n}}",
+            "{{\n    static const uint32_t cases[][5] = {{\n{table}    }};\n    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {{\n        const uint32_t *c = cases[i];\n        if (!same(bits({name}({})), c[4], {})) {{ printf(\"{name} %#x %#x %#x %#x\\n\", c[0], c[1], c[2], c[3]); return 1; }}\n    }}\n}}",
             arguments.join(", "),
             u32::from(case.float)
         )
@@ -201,6 +205,10 @@ pub fn run_printed(
     let program = format!(
         "#include <stddef.h>\n#include <stdint.h>\n#include <stdio.h>\n{}\n\
          static int nan_bits(uint32_t x) {{ return (x & 0x7fffffff) > 0x7f800000; }}\n\
+         static float float_of(uint32_t x) {{ union {{ uint32_t bits; float value; }} u = {{ x }}; return u.value; }}\n\
+         static uint32_t float_bits(float x) {{ union {{ float value; uint32_t bits; }} u = {{ x }}; return u.bits; }}\n\
+         static uint32_t word_bits(uint64_t x) {{ return (uint32_t)x; }}\n\
+         #define bits(x) _Generic((x), float: float_bits, default: word_bits)(x)\n\
          static int same(uint32_t result, uint32_t expected, int is_float) {{\n    \
          return result == expected || (is_float && nan_bits(result) && nan_bits(expected));\n}}\n\
          int main(void) {{\n{checks}return 0;\n}}\n",

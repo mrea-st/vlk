@@ -1,7 +1,7 @@
 //! Values of vector registers held as 64-bit halves and computed lane by lane.
 
 use vlk_ir::ir::semantics::mask;
-use vlk_ir::ir::{BinOp, Expr, LaneOp, Operation, Rounding};
+use vlk_ir::ir::{BinOp, Cond, Expr, LaneOp, Operation, Rounding};
 use vlk_types::types::Precision;
 
 /// The lanes of an instruction on floats of `bits` as the floats it is computed with: for
@@ -28,6 +28,18 @@ pub(super) fn computed_from(bits: u32, value: Expr, rounding: Rounding) -> Expr 
     }
     let op = Operation::FloatToHalf(Precision::Double).rounded(rounding);
     Expr::apply(op, vec![value])
+}
+
+/// A single that is subnormal as zero of its sign.
+pub(super) fn flushed(value: Expr) -> Expr {
+    let and = |bits| Expr::bin(BinOp::And, value.clone(), Expr::number(bits));
+    Expr::choice(
+        Cond::Eq,
+        and(0x7f80_0000),
+        Expr::number(0),
+        and(0x8000_0000),
+        value.clone(),
+    )
 }
 
 pub(super) fn replicated(lane: u64, bits: u8) -> u64 {

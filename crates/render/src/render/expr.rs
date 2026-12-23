@@ -28,7 +28,7 @@ pub(crate) use operation::{float, float_operand};
 use vlk_types::types::type_of;
 
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::render::int::{
     ALL, Form, Int, Printed, Range, ValueKind, converted, fit, value_width, wrapped,
@@ -186,7 +186,7 @@ fn datum(value: &Expr, ctx: &Ctx<'_>) -> Option<Printed> {
     let volatile = ctx.is_volatile(value);
     let ty = (!volatile).then(|| CType::int(1, false));
     Some(Printed {
-        form: Form::Converted(Rc::new(Printed::pointer(address, 13, None))),
+        form: Form::Converted(Arc::new(Printed::pointer(address, 13, None))),
         ..Printed::pointer(bytes, 13, ty)
     })
 }

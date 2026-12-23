@@ -2202,6 +2202,10 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     } else {
         None
     };
+    let undecided = ret.is_none() || partial;
+    let ret = float_as_bits(program, &blocks, address, depth)
+        .filter(|ret| ret.precision() != Some(Precision::Single) || !caller_evidence.high_result)
+        .or(ret);
     if let Some(floats) = evidence.floats.take()
         && let Some(declaration) = float_declaration(
             program,
@@ -2214,7 +2218,7 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
     {
         return Some(declaration);
     }
-    if ret.is_none() || partial {
+    if undecided {
         evidence.pairs &= evidence.parameter_pairs | evidence.carry_pairs;
         if ret.is_none() && evidence.pairs == 0 && evidence.stack_floats.is_empty() {
             return None;
@@ -2283,6 +2287,36 @@ fn infer(program: &Program, address: u64, size: u64, depth: u8) -> Option<Declar
         ret,
         homogeneous: None,
     })
+}
+
+/// The float the function at `address` returns as its bits in general registers.
+fn float_as_bits(
+    program: &Program,
+    blocks: &[vlk_ir::ir::Block],
+    address: u64,
+    depth: u8,
+) -> Option<CType> {
+    let image = program.image();
+    // The x87 stack returns a float on i386.
+    if image.isa == Isa::I386 {
+        return None;
+    }
+    let as_bits = |address: u64, ty: &CType| {
+        let abi = crate::lift::soft_float::float_abi_at(image, address);
+        super::passed_as(ty, abi) != *ty
+    };
+    let returned = |stmt: &Stmt| {
+        let target = crate::lift::called(image, stmt)?;
+        let ret = match super::declared_types(program, target) {
+            Some((_, ret)) => ret,
+            None => declaration(program, target, depth.checked_sub(1)?)?.ret?,
+        };
+        ret.precision().filter(|_| as_bits(target, &ret))
+    };
+    let convention = crate::lift::convention_of(program, address);
+    let (low, high) = super::result_registers(image);
+    let precision = super::stack_floats::result(convention, blocks, [low, high], &returned)?;
+    Some(super::vfp::float(precision)).filter(|float| as_bits(address, float))
 }
 
 /// `expr` without the mask that keeps it to a word.

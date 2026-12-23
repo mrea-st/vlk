@@ -274,7 +274,12 @@ impl Convention {
             Self::Elfv2 => (pointer, Some(general(Joined(32))), General),
             Self::O32 => (pointer, Some(general(Joined(0))), General),
             // The callee makes them just below its arguments on the stack.
-            Self::Aapcs32 | Self::WindowsArm64 | Self::Ilp32 | Self::Lp64 | Self::N64 => {
+            Self::Aapcs32
+            | Self::AppleArm32
+            | Self::WindowsArm64
+            | Self::Ilp32
+            | Self::Lp64
+            | Self::N64 => {
                 let below = -(self.arguments().len() as i64) * i64::from(word);
                 (pointer, Some(general(Joined(below))), General)
             }

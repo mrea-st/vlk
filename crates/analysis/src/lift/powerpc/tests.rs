@@ -52,6 +52,16 @@ fn run(ir: &FunctionIr, r3: u32, r4: u32) -> u64 {
 fn instructions_decode_to_their_usual_text() {
     for (word, wide, expected) in [
         (0x7c63_2214u32, false, "add 3, 3, 4"),
+        (0xfc82_1808, true, "xsaddqp 4, 2, 3"),
+        (0x1082_1f44, true, "vslv 4, 2, 3"),
+        (0x1082_1f04, true, "vsrv 4, 2, 3"),
+        (0x1082_1885, true, "vrlwmi 4, 2, 3"),
+        (0x1082_18c5, true, "vrldmi 4, 2, 3"),
+        (0x1082_1985, true, "vrlwnm 4, 2, 3"),
+        (0x1082_19c5, true, "vrldnm 4, 2, 3"),
+        (0xf082_1b0f, true, "xvmaddadp 36, 34, 35"),
+        (0xf082_1b4f, true, "xvmaddmdp 36, 34, 35"),
+        (0xf082_1fcf, true, "xvnmsubmdp 36, 34, 35"),
         (0x9421_fff0, false, "stwu 1, -16(1)"),
         (0x7c08_02a6, false, "mflr 0"),
         (0x9001_0014, false, "stw 0, 20(1)"),
@@ -610,4 +620,161 @@ fn every_word_that_decodes_can_be_lifted() {
             }
         }
     }
+}
+
+/// What an instruction on v2 and v3 leaves in v4, given the three.
+fn on_vectors(word: u32, [a, b, old]: [u128; 3]) -> u128 {
+    let bytes = [word, RETURN]
+        .into_iter()
+        .flat_map(|word| word.to_le_bytes());
+    let ir = testing::lifted(Isa::PowerPc64, bytes.collect());
+    let slots = |register| vlk_arch::arch::powerpc::doublewords(register);
+    let registers: Vec<(u16, u64)> = [(34, a), (35, b), (36, old)]
+        .into_iter()
+        .flat_map(|(register, value)| {
+            let (high, low) = slots(register);
+            [(high, (value >> 64) as u64), (low, value as u64)]
+        })
+        .collect();
+    let after = eval::registers_after(&ir, &testing::setup(&registers))
+        .unwrap_or_else(|error| panic!("{word:#x}: {error}\n{}", ir.render()));
+    let (high, low) = slots(36);
+    u128::from(after[&high]) << 64 | u128::from(after[&low])
+}
+
+/// The architecture's fused products give the NaN of an operand as it is, made quiet, and the
+/// default one for an invalid operation, whatever they negate.
+#[test]
+fn negated_fused_products_keep_the_sign_of_a_nan() {
+    const NAN: u64 = 0xfff8_0000_0000_0001;
+    const SIGNALING: u64 = 0x7ff0_0000_0000_0002;
+    let [one, two, three] = [1.0f64, 2.0, 3.0].map(f64::to_bits);
+    let (infinity, zero) = (f64::INFINITY.to_bits(), 0);
+    for (word, number) in FUSED {
+        for (a, b, old, expected) in [
+            (NAN, two, SIGNALING, NAN),
+            // The addend goes before the second factor.
+            (two, NAN, SIGNALING, SIGNALING | 1 << 51),
+            (two, NAN, one, NAN),
+            (infinity, zero, one, 0x7ff8_0000_0000_0000),
+            (two, three, one, f64::to_bits(number)),
+        ] {
+            let wide = |value: u64| u128::from(value) << 64;
+            let result = on_vectors(word, [a, b, old].map(wide));
+            assert_eq!((result >> 64) as u64, expected, "{word:#x} {a:#x} {b:#x}");
+        }
+    }
+}
+
+/// The scalar products of vs34 and vs35 and the addend in vs36, and what they give for 2, 3
+/// and 1: xsmaddadp, xsmsubadp, xsnmaddadp and xsnmsubadp.
+const FUSED: [(u32, f64); 4] = [
+    (0xf082_190f, 7.0),
+    (0xf082_198f, 5.0),
+    (0xf082_1d0f, -7.0),
+    (0xf082_1d8f, -5.0),
+];
+
+#[test]
+fn doubles_of_a_vector_are_multiplied_and_added_at_once() {
+    let pair = |[high, low]: [f64; 2]| u128::from(high.to_bits()) << 64 | u128::from(low.to_bits());
+    // The square of 1 + 2^-30 less its rounded value is exact only in one operation.
+    let near = 1.0 + 2f64.powi(-30);
+    let rounded = 1.0 + 2f64.powi(-29);
+    let (a, b) = ([2.0, near], [3.0, near]);
+    let rest = 2f64.powi(-60);
+    for (word, old, expected) in [
+        // xvmaddadp, xvmsubadp, xvnmaddadp, xvnmsubadp: a * b and the target.
+        (0xf082_1b0f, [1.0, -rounded], [7.0, rest]),
+        (0xf082_1b8f, [1.0, rounded], [5.0, rest]),
+        (0xf082_1f0f, [1.0, -rounded], [-7.0, -rest]),
+        (0xf082_1f8f, [1.0, rounded], [-5.0, -rest]),
+        // xvmaddmdp, xvmsubmdp, xvnmaddmdp, xvnmsubmdp: a * the target and b.
+        (0xf082_1b4f, [4.0, 1.0], [11.0, near + near]),
+        (0xf082_1bcf, [4.0, 1.0], [5.0, 0.0]),
+        (0xf082_1f4f, [4.0, 1.0], [-11.0, -near - near]),
+        (0xf082_1fcf, [4.0, 1.0], [-5.0, -0.0]),
+    ] {
+        let result = on_vectors(word, [a, b, old].map(pair));
+        assert_eq!(result, pair(expected), "{word:#x}: {result:#x}");
+    }
+}
+
+/// Against the operation of the manual, which numbers bits and bytes from the most
+/// significant one.
+#[test]
+fn vectors_shift_by_bytes_with_their_neighbours_and_rotate_under_a_mask() {
+    let values: [u128; 4] = [
+        0x8123_4567_89ab_cdef_fedc_ba98_7654_3210,
+        0x0102_0304_0506_0708_ff0f_1f3f_7e07_0600,
+        // The masks from bit 4 to 11, from 28 to 3 and of one bit, and counts of 8, 0 and 31.
+        0x0004_0b08_001c_0300_0011_111f_001f_1f01,
+        0xffff_ffff_ffff_ffff_0000_0000_0000_0000,
+    ];
+    let bytes_shifted = |value: u128, counts: u128, right: bool| {
+        let mut source = [0; 17];
+        let start = usize::from(right);
+        source[start..start + 16].copy_from_slice(&value.to_be_bytes());
+        let counts = counts.to_be_bytes();
+        u128::from_be_bytes(std::array::from_fn(|index| {
+            let pair = u16::from_be_bytes([source[index], source[index + 1]]);
+            let by = counts[index] & 7;
+            if right {
+                (pair >> by) as u8
+            } else {
+                (pair << by >> 8) as u8
+            }
+        }))
+    };
+    let rotated = |bits: u32, value: u128, control: u128, old: Option<u128>| {
+        let ones = u128::MAX >> (128 - bits);
+        (0..128 / bits).fold(0, |out, element| {
+            let of = |whole: u128| whole >> (element * bits) & ones;
+            let field = |byte: u32| (of(control) >> (8 * byte)) as u32 & (bits - 1);
+            let (count, end, start) = (field(0), field(1), field(2));
+            let turned = of(value) << count | of(value) >> (bits - count);
+            let mut bit = start;
+            let mut mask = 0;
+            loop {
+                mask |= 1 << (bits - 1 - bit);
+                if bit == end {
+                    break;
+                }
+                bit = (bit + 1) % bits;
+            }
+            let under = old.map_or(0, of) & !mask & ones;
+            out | (turned & mask | under) << (element * bits)
+        })
+    };
+    let old = 0x5555_aaaa_1234_5678_0f0f_f0f0_9abc_def0;
+    for a in values {
+        for b in values {
+            for (name, word, expected) in [
+                ("vslv", 0x1082_1f44, bytes_shifted(a, b, false)),
+                ("vsrv", 0x1082_1f04, bytes_shifted(a, b, true)),
+                ("vrlwnm", 0x1082_1985, rotated(32, a, b, None)),
+                ("vrldnm", 0x1082_19c5, rotated(64, a, b, None)),
+                ("vrlwmi", 0x1082_1885, rotated(32, a, b, Some(old))),
+                ("vrldmi", 0x1082_18c5, rotated(64, a, b, Some(old))),
+            ] {
+                let result = on_vectors(word, [a, b, old]);
+                assert_eq!(result, expected, "{name} {a:#x} {b:#x}: {result:#x}");
+            }
+        }
+    }
+}
+
+#[test]
+fn quadruple_floats_are_added_where_the_mode_is_to_nearest() {
+    // xsaddqp 4, 2, 3: one and the number after it, and halfway to the next.
+    const ADD: u32 = 0xfc82_1808;
+    let (one, half) = (0x3fff << 112, 0x3f8e << 112);
+    assert_eq!(on_vectors(ADD, [one | 1, half, 0]), one | 2);
+    assert_eq!(on_vectors(ADD, [one, half, 0]), one);
+    // mtfsb1 31 has what follows round toward zero.
+    let bytes = [0xffe0_004c, ADD, RETURN]
+        .iter()
+        .flat_map(|word: &u32| word.to_le_bytes());
+    let text = testing::lifted(Isa::PowerPc64, bytes.collect()).render();
+    assert!(text.contains("xsaddqp 4, 2, 3 at"), "{text}");
 }

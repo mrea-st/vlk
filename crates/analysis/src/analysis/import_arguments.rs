@@ -1234,7 +1234,7 @@ pub(super) fn results_of(
 /// The registers a call passes floats in. ARM's hold two singles each, both of which
 /// the whole register passes.
 fn float_registers(image: &Image, convention: Convention) -> &'static [u16] {
-    if convention != Convention::Aapcs32 {
+    if convention.platform() != Convention::Aapcs32 {
         convention.float_arguments()
     } else if image.float_abi == vlk_base::target::FloatAbi::Soft {
         &[]
@@ -1389,6 +1389,7 @@ fn sites_of(
     }
     let entries = entries(image, blocks, &registers);
     let frame = frame_registers(blocks, image.isa);
+    let doubles = crate::lift::pairs32::doubles_in_registers(image, convention, blocks);
     let mut kept: FxHashSet<(usize, usize)> = FxHashSet::default();
     let mut readers: FxHashMap<(usize, usize), Reader> = FxHashMap::default();
     let mut calls = Vec::new();
@@ -1481,6 +1482,16 @@ fn sites_of(
                     }
                 })
                 .collect();
+            // What is left of a double when its other word is overwritten passes nothing.
+            for words in &doubles {
+                let places = words.map(|word| registers.iter().position(|each| *each == word));
+                if let [Some(one), Some(other)] = places
+                    && (shown[one] == Register::Entered) != (shown[other] == Register::Entered)
+                {
+                    let left = if shown[one] == Register::Entered { one } else { other };
+                    shown[left] = Register::Lost;
+                }
+            }
             let result_address = convention.indirect_result().and_then(|_| shown.pop());
             let floats = shown.split_off(integers.len());
             Site {
@@ -1544,7 +1555,8 @@ fn reads(stmt: &Stmt, register: u16, convention: Convention) -> bool {
         StmtKind::BrIndirect { .. } | StmtKind::Unsupported { .. } => true,
         // The IR lists no floating-point register among those an ARM call reads.
         StmtKind::Call(Call { args: None, .. })
-            if convention == Convention::Aapcs32 && register >= vlk_arch::arch::arm32::D0 =>
+            if convention.platform() == Convention::Aapcs32
+                && register >= vlk_arch::arch::arm32::D0 =>
         {
             true
         }
@@ -1574,7 +1586,8 @@ fn pass(image: &Image, registers: &[u16], sources: &mut Sources, stmt: &Stmt, at
                     && (results[..words.min(results.len())].contains(register)
                         || convention.float_arguments().first() == Some(register))
                     && outputs.iter().any(|output| output.register == *register)
-                    || *convention == Convention::Aapcs32 && *register == vlk_arch::arch::arm32::D0;
+                    || convention.platform() == Convention::Aapcs32
+                        && *register == vlk_arch::arch::arm32::D0;
                 if result {
                     Source::Given
                 } else if convention.clobbers_register(*clobbers, *register) {

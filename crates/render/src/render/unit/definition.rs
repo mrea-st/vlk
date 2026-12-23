@@ -330,6 +330,7 @@ enum Named {
 
 fn records(ty: &CType, named: Named, visit: &mut dyn FnMut(&str, Named)) {
     match ty {
+        CType::Pointer(_) if ty.library_name().is_some() => {}
         CType::Pointer(target) => {
             let named = if named == Named::Held {
                 Named::Pointed
@@ -702,6 +703,17 @@ mod tests {
             printed([callee], Platform::Linux),
             "struct unknown;\n\nvoid f(const struct unknown *);\n"
         );
+    }
+
+    #[test]
+    fn a_pointer_that_differs_between_libraries_has_the_name_all_give_it() {
+        let thread = CType::pointer_to(named("struct _opaque_pthread_t"));
+        assert_eq!(thread.declaration("t"), "pthread_t t");
+        let threads = CType::pointer_to(thread.clone());
+        assert_eq!(threads.to_string(), "pthread_t *");
+        assert_eq!(threads.declaration("t"), "pthread_t *t");
+        let callee = Definition::function("f", "void f(pthread_t);", None, [&thread]);
+        assert_eq!(printed([callee], Platform::MacOs), "void f(pthread_t);\n");
     }
 
     #[test]

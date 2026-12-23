@@ -1,5 +1,6 @@
 use super::{called, definition};
 use crate::render::helpers::Helpers;
+use crate::render::unit::Definition;
 use vlk_ir::ir::{ChosenSign, Estimated, LaneOp, Operation, SignificandInterval, semantics};
 
 #[test]
@@ -509,7 +510,12 @@ fn run(name: &str, helpers: &Helpers, headers: &[&str], reads: &str, checks: &st
         .iter()
         .map(|header| format!("#include <{header}>\n"))
         .collect();
-    for definition in helpers.definitions(&kept) {
+    let definitions = helpers.definitions(&kept);
+    let quad = definitions
+        .iter()
+        .any(|definition| definition.text().contains("_Float128"))
+        .then(Definition::quad);
+    for definition in quad.iter().chain(&definitions) {
         source.push_str(definition.text());
         source.push('\n');
     }
@@ -541,4 +547,38 @@ fn run(name: &str, helpers: &Helpers, headers: &[&str], reads: &str, checks: &st
         "{} differs",
         String::from_utf8_lossy(&ran.stdout).trim_end()
     );
+}
+
+/// Only where the compiler has a quadruple float.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_sum_of_quadruple_floats_matches_the_interpreter() {
+    let helpers = Helpers::default();
+    let mut checks = String::new();
+    let values = [
+        [0u64, 0x3fff << 48],
+        [1, 0x3fff << 48],
+        [0, 0xbf8d << 48],
+        [1, 0x3f8e << 48],
+        [u64::MAX, 0x7ffe_ffff_ffff_ffff],
+        [3, 0],
+        [5, 1 << 63],
+        [0, 0xffff << 48],
+        [0x5455_6346_5432_1f00, 0x3fff_edcb_a524_4987],
+    ];
+    for high in [false, true] {
+        let op = Operation::QuadAdd { high };
+        let name = called(op, &helpers);
+        for a in values {
+            for b in values {
+                let args = [a[0], a[1], b[0], b[1]];
+                let expected = semantics::apply(op, &args);
+                let args = args.map(|word| format!("{word:#x}u")).join(", ");
+                checks.push_str(&format!(
+                    "    if ({name}({args}) != {expected:#x}u) return puts(\"{name}({args})\"), 1;\n"
+                ));
+            }
+        }
+    }
+    run("quadruple", &helpers, &["stdint.h", "stdio.h"], "", &checks);
 }
